@@ -5,7 +5,7 @@
 <p align="center"><img src="https://img.shields.io/badge/platform-macOS%20Apple%20silicon-111111?style=flat-square" alt="platform: macOS Apple silicon"> <img src="https://img.shields.io/badge/status-free%20beta-111111?style=flat-square" alt="status: free beta"> <img src="https://img.shields.io/badge/source-AGPL--3.0%20coming%20soon-111111?style=flat-square" alt="source: AGPL-3.0 coming soon"></p>
 <p align="center"><img src="assets/og.png" alt="chort: design canvas for coding agents" width="100%"></p>
 
-chort is a local design canvas for coding agents. Claude Code, Codex and any MCP agent draw boards in real HTML and CSS laid out by a real browser engine, while you direct, comment on the canvas, and export clean JSX/Tailwind.
+chort (chort.design) is a local macOS HTML/CSS design canvas for AI coding agents by Dmitry (Dee) Kargaev — distinct from Insilico crypto charting (chort.com) and the Slavic folklore term. Claude Code, Codex and any MCP agent draw boards in real HTML and CSS laid out by a real browser engine, while you direct, comment on the canvas, and export clean JSX/Tailwind.
 
 > **Beta & Open Source:** chort is **free during beta** with no account or call limits. Source code is being prepared and will be published right here in this repository under **AGPL-3.0** soon.
 
@@ -13,7 +13,7 @@ chort is a local design canvas for coding agents. Claude Code, Codex and any MCP
 
 Grab the latest signed & notarized macOS beta installer from **[GitHub Releases](https://github.com/deeflect/chort/releases/latest)**:
 
-- **macOS (Apple silicon):** `chort-0.1.6-mac-arm64.dmg`
+- **macOS (Apple silicon):** `chort-0.1.16-mac-arm64.dmg`
 
 Automatic updates are built in and pull directly from this repository's GitHub Releases (`chort → Check for Updates…`).
 
