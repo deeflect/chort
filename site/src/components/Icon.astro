@@ -1,0 +1,6 @@
+---
+// A 24-grid stroke icon from raw lucide path markup, for the drawn pages' exact icons.
+interface Props { paths: string; size?: number }
+const { paths, size = 16 } = Astro.props;
+---
+<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" set:html={paths} />

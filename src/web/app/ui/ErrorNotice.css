@@ -1,0 +1,7 @@
+/* A toast above the canvas dock (Editor.css .dock), in the message pill's look (board 35); fixed on Home, where there is no canvas. */
+.app-errors { position: fixed; bottom: var(--spacing-4); left: 50%; z-index: var(--z-tooltip); display: grid; justify-items: center; gap: var(--spacing-2); width: min(60ch, calc(100% - 2 * var(--spacing-4))); transform: translateX(-50%); }
+.canvas-area-inner .app-errors { position: absolute; bottom: calc(var(--spacing-4) * 2 + var(--container-float)); }
+.app-error { display: flex; align-items: center; gap: var(--spacing-1); min-height: var(--container-float); padding: var(--spacing-1) var(--spacing-1) var(--spacing-1) var(--spacing-4);
+  border: var(--line-width) solid var(--color-danger); border-radius: var(--radius-xl); background: var(--color-raised); color: var(--color-fg); box-shadow: var(--shadow-float); }
+.app-error span { flex: 1 1 auto; min-width: 0; margin-right: var(--spacing-2); overflow-wrap: anywhere; }
+.app-error .app-error-action { flex: none; height: var(--container-control); padding: 0 var(--spacing-3); border-radius: var(--radius-xl); background: none; box-shadow: none; --hover: var(--color-chip); --pressed: var(--color-chip); }

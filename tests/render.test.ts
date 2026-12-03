@@ -1,0 +1,456 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createServer, type ViteDevServer } from 'vite';
+import { launchBrowser } from '../src/core/worker/browser.ts';
+import { createWorkerManager } from '../src/core/worker/bridge.ts';
+import { emptyDoc } from '../src/core/doc/migrate.ts';
+import { createStore } from '../src/core/doc/store.ts';
+import type { Actor, Doc } from '../src/shared/types.ts';
+
+let vite: ViteDevServer, browser: Awaited<ReturnType<typeof launchBrowser>>, page: Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>['newPage']>>;
+beforeAll(async () => {
+  vite = await createServer({ server: { host: '127.0.0.1', port: 0 } });
+  await vite.listen();
+  browser = await launchBrowser();
+  page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${(vite.httpServer!.address() as { port: number }).port}/worker.html`);
+  await page.waitForFunction(() => !!window.chortWorker);
+}, 30000);
+afterAll(async () => { await page?.close(); await browser?.close(); await vite?.close(); });
+
+const human: Actor = { kind: 'human', id: 'local', name: 'You' };
+
+describe('renderer patches', () => {
+  it('keeps existing elements on insert and moves them on reparent and reorder', async () => {
+    const store = createStore({ file: 'test.chort', doc: emptyDoc() });
+    await store.commit(human, 't', { name: 'addPage', args: { name: 'Page' } });
+    const pageId = Object.keys(store.snapshot().pages)[0];
+    const [board] = (await store.commit(human, 't', { name: 'insertNodes', args: { parent: pageId, nodes: [{ type: 'frame', name: 'Board', styles: [['width', '200px'], ['height', '200px']] }] } })).created;
+    const [b, c] = (await store.commit(human, 't', { name: 'insertNodes', args: { parent: board, nodes: [{ type: 'frame', name: 'B', styles: [] }, { type: 'frame', name: 'C', styles: [] }] } })).created;
+    const [x, y] = (await store.commit(human, 't', { name: 'insertNodes', args: { parent: b, nodes: [{ type: 'text', name: 'X', styles: [], text: 'x' }, { type: 'text', name: 'Y', styles: [], text: 'y' }] } })).created;
+    const doc: Doc = store.snapshot();
+    const insert = await store.commit(human, 't', { name: 'insertNodes', args: { parent: c, nodes: [{ type: 'text', name: 'Z', styles: [], text: 'z' }] } });
+    expect(insert.patches.some(patch => patch.path.length === 1 && patch.path[0] === 'nextId')).toBe(true);
+    const [z] = insert.created;
+    const reparent = (await store.commit(human, 't', { name: 'moveNodes', args: { ids: [x], parent: c, before: z } })).patches;
+    const reorder = (await store.commit(human, 't', { name: 'moveNodes', args: { ids: [z], parent: c, before: x } })).patches;
+    const expected = (id: string) => Object.values(store.snapshot().nodes).filter(node => node.parent === id).sort((p, q) => p.order < q.order ? -1 : 1).map(node => node.id);
+
+    const result = await page.evaluate(async ({ doc, insert, reparent, reorder, ids }) => {
+      const { Renderer } = await (new Function('return import("/render/apply.ts")'))();
+      const container = document.createElement('div'); document.body.append(container);
+      const renderer = new Renderer(container);
+      try {
+        renderer.mount(doc);
+        const kids = (id: string) => Array.from(renderer.element(id)!.children).map(el => (el as HTMLElement).dataset.nodeId);
+        const before = { board: renderer.element(ids.board), x: renderer.element(ids.x) };
+        renderer.apply(insert);
+        const inserted = { board: renderer.element(ids.board) === before.board && before.board.isConnected, x: renderer.element(ids.x) === before.x && before.x.isConnected, z: !!renderer.element(ids.z)?.isConnected };
+        renderer.apply(reparent);
+        const moved = renderer.element(ids.x) === before.x && before.x.isConnected;
+        const afterReparent = { b: kids(ids.b), c: kids(ids.c) };
+        renderer.apply(reorder);
+        return { inserted, moved, afterReparent, afterReorder: kids(ids.c) };
+      } finally { renderer.clear(); container.remove(); }
+    }, { doc, insert: insert.patches, reparent, reorder, ids: { board, b, c, x, z } });
+
+    expect(result.inserted).toEqual({ board: true, x: true, z: true });
+    expect(result.moved).toBe(true);
+    expect(result.afterReparent).toEqual({ b: [y], c: [x, z] });
+    expect(result.afterReorder).toEqual(expected(c));
+    expect(result.afterReorder).toEqual([z, x]);
+  });
+
+  it('falls back per shader kind and clears the failure on mount', async () => {
+    const result = await page.evaluate(async () => {
+      const { ShaderPainter } = await (new Function('return import("/render/shaders.ts")'))();
+      const proto = WebGLRenderingContext.prototype;
+      const { shaderSource, getShaderParameter } = proto;
+      const sources = new WeakMap<WebGLShader, string>();
+      proto.shaderSource = function (shader, source) { sources.set(shader, source); return shaderSource.call(this, shader, source); };
+      proto.getShaderParameter = function (shader, name) { return sources.get(shader)?.includes('mat2 r = mat2') ? false : getShaderParameter.call(this, shader, name); }; // breaks only `dots`
+      const warn = console.warn; console.warn = () => {};
+      const painter = new ShaderPainter(); painter.editor = true;
+      const els = ['mesh', 'dots'].map(() => { const el = document.createElement('div'); el.style.cssText = 'width:30px;height:30px'; document.body.append(el); return el; });
+      try {
+        painter.sync('m', els[0], { kind: 'mesh', colors: ['#000000', '#ffffff'], speed: 1, scale: 1 });
+        painter.sync('d', els[1], { kind: 'dots', colors: ['#000000', '#ffffff'], speed: 1, scale: 1 });
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const state = { gl: !!painter.gl, failed: painter.failed, broken: [...painter.broken], running: painter.frame !== 0 };
+        const lose = painter.gl?.getExtension('WEBGL_lose_context');
+        painter.clear();
+        const cleared = painter.broken.size === 0 && !painter.failed;
+        if (!lose) return { ...state, cleared };
+        // Lost, then a remount clears `failed`: the loop must not keep requesting frames until the context is restored.
+        const frames = () => new Promise(resolve => setTimeout(resolve, 150));
+        lose.loseContext();
+        await frames();
+        painter.clear();
+        const raf = window.requestAnimationFrame;
+        let requested = 0;
+        window.requestAnimationFrame = callback => { requested++; return raf.call(window, callback); };
+        try {
+          painter.sync('m', els[0], { kind: 'mesh', colors: ['#000000', '#ffffff'], speed: 1, scale: 1 });
+          await frames();
+          const lost = { requested, failed: painter.failed };
+          lose.restoreContext();
+          await frames();
+          return { ...state, cleared, lost, restored: { drawing: requested > 0, gl: !!painter.gl && !painter.gl.isContextLost(), failed: painter.failed } };
+        } finally { window.requestAnimationFrame = raf; }
+      } finally { painter.clear(); els.forEach(el => el.remove()); proto.shaderSource = shaderSource; proto.getShaderParameter = getShaderParameter; console.warn = warn; }
+    });
+    console.info(`per-kind shader failure ${result.gl ? 'tested' : 'untested: no WebGL in this browser'}`);
+    if (result.gl) expect(result).toEqual({ gl: true, failed: false, broken: ['dots'], running: true, cleared: true, lost: { requested: 0, failed: true }, restored: { drawing: true, gl: true, failed: false } });
+    else expect(result.cleared).toBe(true);
+  });
+
+  it('caps the capture backing store and only animates shaders in view', async () => {
+    const result = await page.evaluate(async () => {
+      const { ShaderPainter } = await (new Function('return import("/render/shaders.ts")'))();
+      const shader = { kind: 'mesh', colors: ['#000000', '#ffffff'], speed: 1, scale: 1 };
+      const make = (css: string) => { const el = document.createElement('div'); el.style.cssText = css; document.body.append(el); return el; };
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const wide = make('width:6000px;height:60px'), near = make('position:fixed;left:0;top:0;width:30px;height:30px'), far = make('position:fixed;left:0;top:-5000px;width:30px;height:30px');
+      const capture = new ShaderPainter(), editor = new ShaderPainter(); editor.editor = true;
+      try {
+        capture.sync('w', wide, shader);
+        capture.drawAll(2);
+        const gl = document.createElement('canvas').getContext('webgl');
+        const cap = Math.min(8192, gl?.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 8192);
+        const box = [capture.entries.get('w').canvas.width, capture.entries.get('w').canvas.height];
+
+        const counts: Record<string, number> = { n: 0, f: 0 };
+        const draw = editor.draw;
+        editor.draw = function (id: string) { counts[id]++; return draw.call(this, id); };
+        editor.sync('n', near, shader);
+        editor.sync('f', far, shader);
+        await frame(); await new Promise(resolve => setTimeout(resolve, 100));
+        const settled = { ...counts };
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const offscreen = { n: counts.n - settled.n, f: counts.f - settled.f };
+        far.style.top = '40px';
+        await frame(); await frame();
+        const back = counts.f - settled.f;
+        far.style.top = '-5000px';
+        await frame(); await frame();
+        const before = counts.f;
+        editor.drawAll();
+        return { cap, box, offscreen, back, drawAll: counts.f - before };
+      } finally { capture.clear(); editor.clear(); [wide, near, far].forEach(el => el.remove()); }
+    });
+    expect(result.box).toEqual([result.cap, Math.round(120 * result.cap / 12000)]);
+    expect(result.offscreen.n).toBeGreaterThan(0);
+    expect(result.offscreen.f).toBe(0);
+    expect(result.back).toBeGreaterThan(0);
+    expect(result.drawAll).toBe(1);
+  });
+
+  it.each([
+    { property: 'left', styles: [['left', '-50%'], ['width', '800px']] },
+    { property: 'width', styles: [['left', '0px'], ['width', '600%'], ['min-width', '800px']] },
+  ])('moves a board beside percentage geometry on the editor canvas ($property)', async ({ property, styles }) => {
+    const store = createStore({ file: 'placement.chort', doc: emptyDoc() });
+    await store.commit(human, 'seed', { name: 'addPage', args: { name: 'Destination' } });
+    await store.commit(human, 'seed', { name: 'addPage', args: { name: 'Source' } });
+    const [target, source] = Object.keys(store.snapshot().pages);
+    const [existing] = (await store.commit(human, 'seed', { name: 'insertNodes', args: { parent: target, nodes: [
+      { type: 'frame', name: 'Existing', styles: [...styles as [string, string][], ['height', '400px']] },
+    ] } })).created;
+    const [incoming] = (await store.commit(human, 'seed', { name: 'insertNodes', args: { parent: source, nodes: [
+      { type: 'frame', name: 'Incoming', styles: [['width', '300px'], ['height', '400px']] },
+    ] } })).created;
+    const workers = createWorkerManager({ baseUrl: `http://127.0.0.1:${(vite.httpServer!.address() as { port: number }).port}`, launch: (async () => browser) as never });
+    const stage = workers.open('placement.chort', store.snapshot());
+    store.setStage(stage);
+    try {
+      const normal = (await stage.measure([existing]))[existing]!;
+      if (property === 'left') expect(normal.x).toBeLessThan(0);
+      else expect(normal.width).toBeGreaterThan(4800);
+      await store.commit(human, 'move', { name: 'moveToPage', args: { ids: [incoming], page: target } });
+      expect((await stage.measure([existing]))[existing]).toEqual(normal);
+      const editorBoxes = await page.evaluate(async (doc, ids) => {
+        const { Renderer } = await (new Function('return import("/render/apply.ts")'))();
+        const { default: css } = await (new Function('return import("/app/editor/Editor.css?inline")'))();
+        const style = document.createElement('style'); style.textContent = css; document.head.append(style);
+        const canvas = document.createElement('div'); canvas.className = 'editor-canvas'; document.body.append(canvas);
+        const editor = new Renderer(canvas);
+        try {
+          editor.mount(doc, { editor: true });
+          return ids.map(id => {
+            const { x, y, width, height } = editor.element(id).getBoundingClientRect();
+            return { x, y, width, height };
+          });
+        } finally { editor.clear(); canvas.remove(); style.remove(); }
+      }, store.snapshot(), [existing, incoming]);
+      expect(editorBoxes).toEqual([{ x: 0, y: 0, width: 800, height: 400 }, { x: 900, y: 0, width: 300, height: 400 }]);
+    } finally { await stage.close(); }
+  }, 30000);
+
+  it('a capture reports the shader kinds it drew as the fallback, only for the captured node', async () => {
+    const shader = (kind: string) => ({ kind, colors: ['#000000', '#ffffff'], speed: 0, scale: 1 });
+    const doc = { schema: 2, nextId: 9, pages: { p: { id: 'p', name: 'P', order: 'a', background: '#fff' } }, dividers: {}, tokens: {}, tokenMeta: {}, comments: {}, nodes: {
+      a: { id: 'a', type: 'frame', name: 'A', parent: 'p', order: 'a', styles: [['width', '100px'], ['height', '100px']] },
+      m: { id: 'm', type: 'frame', name: 'Mesh', parent: 'a', order: 'a', styles: [['width', '50px'], ['height', '50px']], shader: shader('mesh') },
+      t: { id: 't', type: 'text', name: 'T', parent: 'm', order: 'a', styles: [], text: 'x' },
+      b: { id: 'b', type: 'frame', name: 'B', parent: 'p', order: 'b', styles: [['width', '100px'], ['height', '100px']], shader: shader('dots') },
+    } } as unknown as Doc;
+    const workers = createWorkerManager({ baseUrl: `http://127.0.0.1:${(vite.httpServer!.address() as { port: number }).port}`, launch: (async () => browser) as never });
+    const stage = workers.open('shader.chort', doc);
+    try {
+      expect((await stage.capture('a', 'png')).bytes.length).toBeGreaterThan(0);
+      const worker = (await browser.pages()).find(item => item !== page && item.url().endsWith('/worker.html'))!;
+      const gl = await worker.evaluate(() => !!document.createElement('canvas').getContext('webgl'));
+      if (gl) expect((await stage.capture('a', 'png')).fallback).toBeUndefined();
+      // A lost context makes every shader draw the gradient, like a page with no WebGL.
+      await worker.evaluate(() => { WebGLRenderingContext.prototype.isContextLost = () => true; });
+      expect((await stage.capture('a', 'png')).fallback).toEqual(['mesh']);
+      expect((await stage.capture('t', 'png')).fallback).toEqual(['mesh']);
+      expect((await stage.capture('b', 'webp')).fallback).toEqual(['dots']);
+    } finally { await stage.close(); }
+  }, 30000);
+
+  it('updates CSS vars on token-only patches without remounting DOM nodes', async () => {
+    const result = await page.evaluate(async () => {
+      const { Renderer } = await (new Function('return import("/render/apply.ts")'))();
+      const container = document.createElement('div'); document.body.append(container);
+      const renderer = new Renderer(container);
+      const doc = { schema: 2, nextId: 3, pages: { p: { id: 'p', name: 'P', order: 'a', background: '#fff' } }, dividers: {}, tokens: { '--accent': '#ff0000' }, tokenMeta: {}, comments: {}, nodes: {
+        a: { id: 'a', type: 'frame', name: 'A', parent: 'p', order: 'a', styles: [['width', '40px'], ['height', '40px'], ['background-color', 'var(--accent)']] },
+      } };
+      try {
+        renderer.mount(doc as any, { editor: true });
+        const host = renderer.hosts.get('a');
+        const el = renderer.element('a')!;
+        const initial = getComputedStyle(el).backgroundColor;
+        renderer.apply([{ op: 'replace', path: ['tokens', '--accent'], value: '#008000' }]);
+        const single = { sameHost: renderer.hosts.get('a') === host, sameEl: renderer.element('a') === el, color: getComputedStyle(el).backgroundColor };
+        renderer.apply([{ op: 'replace', path: ['tokens'], value: { '--accent': '#0000ff' } }]);
+        const full = { sameHost: renderer.hosts.get('a') === host, sameEl: renderer.element('a') === el, color: getComputedStyle(el).backgroundColor };
+        return { initial, single, full };
+      } finally { renderer.clear(); container.remove(); }
+    });
+    expect(result).toEqual({
+      initial: 'rgb(255, 0, 0)',
+      single: { sameHost: true, sameEl: true, color: 'rgb(0, 128, 0)' },
+      full: { sameHost: true, sameEl: true, color: 'rgb(0, 0, 255)' },
+    });
+  });
+
+  it('cleans up visibilitychange listener and WebGL state on ShaderPainter.destroy()', async () => {
+    const result = await page.evaluate(async () => {
+      const { ShaderPainter } = await (new Function('return import("/render/shaders.ts")'))();
+      const added: EventListenerOrEventListenerObject[] = [];
+      const removed: EventListenerOrEventListenerObject[] = [];
+      const origAdd = document.addEventListener.bind(document);
+      const origRemove = document.removeEventListener.bind(document);
+      document.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: any) => {
+        if (type === 'visibilitychange') added.push(listener);
+        return origAdd(type, listener, options);
+      }) as typeof document.addEventListener;
+      document.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: any) => {
+        if (type === 'visibilitychange') removed.push(listener);
+        return origRemove(type, listener, options);
+      }) as typeof document.removeEventListener;
+      const el = document.createElement('div');
+      el.style.cssText = 'width:30px;height:30px';
+      document.body.append(el);
+      const painter = new ShaderPainter(); painter.editor = true;
+      try {
+        painter.sync('a', el, { kind: 'mesh', colors: ['#000000', '#ffffff'], speed: 1, scale: 1 });
+        painter.destroy();
+        document.dispatchEvent(new Event('visibilitychange'));
+        return {
+          addedCount: added.length,
+          removedCount: removed.length,
+          sameHandler: added.length === 1 && removed[0] === added[0],
+          entries: painter.entries.size,
+          frame: painter.frame,
+          gl: painter.gl,
+          contextCanvas: painter.contextCanvas,
+        };
+      } finally {
+        painter.destroy();
+        el.remove();
+        document.addEventListener = origAdd;
+        document.removeEventListener = origRemove;
+      }
+    });
+    expect(result).toEqual({ addedCount: 1, removedCount: 1, sameHandler: true, entries: 0, frame: 0, gl: null, contextCanvas: null });
+  });
+
+  it('mounts only the active page on setPage, keeps fit-content content-visibility auto, and sets media attrs', async () => {
+    const result = await page.evaluate(async () => {
+      const { Renderer } = await (new Function('return import("/render/apply.ts")'))();
+      const container = document.createElement('div'); document.body.append(container);
+      const renderer = new Renderer(container);
+      const doc = {
+        schema: 2, nextId: 10,
+        pages: { p1: { id: 'p1', name: 'P1', order: 'a', background: '#fff' }, p2: { id: 'p2', name: 'P2', order: 'b', background: '#fff' } },
+        dividers: {}, tokens: {}, tokenMeta: {}, comments: {},
+        nodes: {
+          a1: { id: 'a1', type: 'frame', name: 'A1', parent: 'p1', order: 'a', styles: [['width', '200px'], ['height', '100px']] },
+          img: { id: 'img', type: 'image', name: 'Img', parent: 'a1', order: 'a', styles: [['width', '20px'], ['height', '20px']], src: 'assets/a.png' },
+          vid: { id: 'vid', type: 'video', name: 'Vid', parent: 'a1', order: 'b', styles: [['width', '20px'], ['height', '20px']], src: 'assets/a.mp4' },
+          a2: { id: 'a2', type: 'frame', name: 'A2', parent: 'p2', order: 'a', styles: [['width', '320px'], ['height', 'fit-content']] },
+          t2: { id: 't2', type: 'text', name: 'T2', parent: 'a2', order: 'a', styles: [['height', '42px']], text: 'Hello' },
+        },
+      };
+      try {
+        renderer.setPage('p1');
+        renderer.mount(doc as any, { editor: true });
+        const onP1 = {
+          hosts: [...renderer.hosts.keys()],
+          hasA2: !!renderer.element('a2'),
+          decoding: (renderer.element('img') as HTMLImageElement).decoding,
+          preload: (renderer.element('vid') as HTMLVideoElement).preload,
+        };
+        renderer.setPage('p2');
+        const host2 = renderer.hosts.get('a2')!;
+        const onP2 = {
+          hosts: [...renderer.hosts.keys()],
+          hasA1: !!renderer.element('a1'),
+          hasT2: !!renderer.element('t2')?.isConnected,
+          cv: host2.style.contentVisibility,
+          cis: host2.style.containIntrinsicSize,
+          height: renderer.element('a2')!.offsetHeight,
+        };
+        renderer.setPage('p1');
+        renderer.setPage('p2');
+        const rememberedCis = renderer.hosts.get('a2')!.style.containIntrinsicSize;
+        renderer.setPage(null);
+        const all = [...renderer.hosts.keys()].sort();
+        return { onP1, onP2, rememberedCis, all };
+      } finally { renderer.clear(); container.remove(); }
+    });
+    expect(result.onP1).toEqual({ hosts: ['a1'], hasA2: false, decoding: 'async', preload: 'metadata' });
+    expect(result.onP2).toEqual({ hosts: ['a2'], hasA1: false, hasT2: true, cv: 'auto', cis: 'auto 320px auto 900px', height: 42 });
+    expect(result.rememberedCis).toBe('auto 320px auto 42px');
+    expect(result.all).toEqual(['a1', 'a2']);
+  });
+
+  it('keeps absolute fit-content artboards sized, visible, and hit-testable under content-visibility: auto', async () => {
+    const result = await page.evaluate(async () => {
+      const { Renderer } = await (new Function('return import("/render/apply.ts")'))();
+      const container = document.createElement('div');
+      container.style.cssText = 'position:fixed;left:0;top:0;width:800px;height:600px';
+      document.body.append(container);
+      const renderer = new Renderer(container);
+      const doc = {
+        schema: 2, nextId: 10,
+        pages: { p1: { id: 'p1', name: 'P1', order: 'a', background: '#fff' }, p2: { id: 'p2', name: 'P2', order: 'b', background: '#fff' } },
+        dividers: {}, tokens: {}, tokenMeta: {}, comments: {},
+        nodes: {
+          a1: { id: 'a1', type: 'frame', name: 'A1', parent: 'p1', order: 'a', styles: [['width', '200px'], ['height', '100px']] },
+          a2: { id: 'a2', type: 'frame', name: 'A2', parent: 'p2', order: 'a', styles: [['position', 'absolute'], ['left', '0px'], ['top', '0px'], ['width', '320px'], ['height', 'fit-content'], ['padding-top', '16px'], ['padding-bottom', '16px'], ['box-sizing', 'border-box'], ['background-color', '#224466']] },
+          t2: { id: 't2', type: 'text', name: 'T2', parent: 'a2', order: 'a', styles: [['height', '42px'], ['background-color', '#ff0000']], text: 'Hello' },
+        },
+      };
+      try {
+        renderer.setPage('p2');
+        renderer.mount(doc as any, { editor: true });
+        const host = renderer.hosts.get('a2')!;
+        const el = renderer.element('a2')!;
+        const child = renderer.element('t2')!;
+        const initialCis = host.style.containIntrinsicSize;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const hostHeight = host.offsetHeight;
+        const hostRectHeight = Math.round(host.getBoundingClientRect().height);
+        const childRect = child.getBoundingClientRect();
+        const cx = childRect.left + childRect.width / 2, cy = childRect.top + childRect.height / 2;
+        const docHit = document.elementsFromPoint(cx, cy).includes(host);
+        const shadowHit = host.shadowRoot!.elementsFromPoint(cx, cy).includes(child);
+        const elPos = el.style.position;
+        const cv = host.style.contentVisibility;
+        renderer.setPage('p1');
+        renderer.setPage('p2');
+        const rememberedCis = renderer.hosts.get('a2')!.style.containIntrinsicSize;
+        return { cv, initialCis, hostHeight, hostRectHeight, elPos, docHit, shadowHit, rememberedCis };
+      } finally { renderer.clear(); container.remove(); }
+    });
+    expect(result).toEqual({
+      cv: 'auto',
+      initialCis: 'auto 320px auto 900px',
+      hostHeight: 74,
+      hostRectHeight: 74,
+      elPos: 'relative',
+      docHit: true,
+      shadowHit: true,
+      rememberedCis: 'auto 320px auto 74px',
+    });
+  });
+
+  it('sizes the artboard host to el border-box so content-box padding is never clipped', async () => {
+    const result = await page.evaluate(async () => {
+      const { Renderer } = await (new Function('return import("/render/apply.ts")'))();
+      const container = document.createElement('div');
+      container.style.cssText = 'position:fixed;left:0;top:0;width:900px;height:700px';
+      document.body.append(container);
+      const renderer = new Renderer(container);
+      const doc = {
+        schema: 2, nextId: 4,
+        pages: { p1: { id: 'p1', name: 'P1', order: 'a', background: '#0A0A0A' } },
+        dividers: {}, tokens: {}, tokenMeta: {}, comments: {},
+        nodes: {
+          a1: { id: 'a1', type: 'frame', name: 'Padded', parent: 'p1', order: 'a', styles: [['width', '640px'], ['height', '440px'], ['padding', '40px'], ['background-color', '#0B0D14']] },
+        },
+      };
+      try {
+        renderer.setPage('p1');
+        renderer.mount(doc as any, { editor: true });
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const host = renderer.hosts.get('a1')!, el = renderer.element('a1')!;
+        return { hostW: host.offsetWidth, hostH: host.offsetHeight, elW: el.offsetWidth, elH: el.offsetHeight, cv: host.style.contentVisibility };
+      } finally { renderer.clear(); container.remove(); }
+    });
+    expect(result).toEqual({ hostW: 720, hostH: 520, elW: 720, elH: 520, cv: 'auto' });
+  });
+
+  it('pauses the glyph rAF loop when settled in idle or hidden and resumes on state or visibility change', async () => {
+    const result = await page.evaluate(async () => {
+      const { default: G } = await (new Function('return import("/app/ui/glyph/engine.ts")'))();
+      const origRaf = window.requestAnimationFrame;
+      const origCancel = window.cancelAnimationFrame;
+      let nextId = 1;
+      const queued = new Map<number, FrameRequestCallback>();
+      window.requestAnimationFrame = cb => { const id = nextId++; queued.set(id, cb); return id; };
+      window.cancelAnimationFrame = id => { queued.delete(id); };
+      const origClock = G.clock;
+      let now = 1000;
+      G.clock = () => now;
+      const host = document.createElement('div');
+      document.body.append(host);
+      let handle: { set(state: string): void; remove(): void } | null = null;
+      const runFrame = (dtMs: number) => {
+        now += dtMs;
+        const batch = [...queued.entries()];
+        queued.clear();
+        for (const [, cb] of batch) cb(now);
+      };
+      try {
+        const mounted = handle = G.mount(host, { state: 'idle', size: 24, fit: true });
+        const idleQueued = queued.size;
+        mounted.set('working');
+        const workingQueued = queued.size;
+        runFrame(16);
+        const stillWorking = queued.size;
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        const hiddenQueued = queued.size;
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+        document.dispatchEvent(new Event('visibilitychange'));
+        const resumedQueued = queued.size;
+        mounted.set('idle');
+        for (let i = 0; i < 40 && queued.size > 0; i++) runFrame(50);
+        const settledIdleQueued = queued.size;
+        return { idleQueued, workingQueued, stillWorking, hiddenQueued, resumedQueued, settledIdleQueued };
+      } finally {
+        delete (document as any).hidden;
+        handle?.remove();
+        host.remove();
+        G.clock = origClock;
+        window.requestAnimationFrame = origRaf;
+        window.cancelAnimationFrame = origCancel;
+      }
+    });
+    expect(result).toEqual({ idleQueued: 0, workingQueued: 1, stillWorking: 1, hiddenQueued: 0, resumedQueued: 1, settledIdleQueued: 0 });
+  });
+});

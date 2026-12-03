@@ -1,0 +1,98 @@
+import { z } from 'zod';
+import type { Actor } from '../../shared/types.ts';
+import type { Operation } from '../../shared/ops.ts';
+import { ASSET_PATH, NOTE_MAX } from '../../shared/config.ts';
+import { SCALE, SHADER_HEX, SHADER_KINDS, SPEED } from '../../shared/shader.ts';
+import { stateName } from '../../shared/states.ts';
+
+const id = z.string().min(1).max(100);
+const ids = z.array(id).min(1).max(10_000);
+const attachments = z.array(z.object({ url: z.string().regex(ASSET_PATH), name: z.string().min(1).max(200) }).strict()).min(1).max(8).optional();
+const commentText = z.string().max(100_000);
+const hasCommentBody = (args: { text: string; attachments?: unknown[] }) => args.text.length > 0 || (args.attachments?.length ?? 0) > 0;
+const styles = z.array(z.tuple([z.string().min(1).max(200), z.string().max(100_000)])).max(10_000);
+const disabled = z.array(z.union([z.tuple([z.string().min(1).max(200), z.string().max(100_000)]), z.tuple([z.string().min(1).max(200), z.string().max(100_000), z.number().int().nonnegative()])])).max(10_000);
+const video = z.object({ loop: z.boolean().optional(), muted: z.boolean().optional(), autoplay: z.boolean().optional() }).strict();
+const shader = z.object({ kind: z.enum(SHADER_KINDS), colors: z.array(z.string().regex(SHADER_HEX)).min(2).max(4), speed: z.number().min(SPEED[0]).max(SPEED[1]), scale: z.number().min(SCALE[0]).max(SCALE[1]) }).strict();
+const px = z.number().int().min(0).max(10_000);
+const guides = z.array(z.object({ axis: z.enum(['x', 'y']), at: z.number().int().min(-1e6).max(1e6) }).strict()).max(1000);
+const grids = z.array(z.union([z.object({ kind: z.enum(['columns', 'rows']), count: z.number().int().min(1).max(1000), gutter: px, margin: px }).strict(), z.object({ kind: z.literal('grid'), size: z.number().int().min(1).max(10_000) }).strict()])).max(20);
+const state = z.string().refine(stateName, 'State names are lowercase letters, digits and dashes, start with a letter, at most 32 characters, and not "default"');
+const states = z.record(state, styles);
+type InputNode = { type: 'frame' | 'text' | 'svg' | 'image' | 'video'; name: string; styles: [string, string][]; off?: [string, string, number?][]; id?: string; tag?: string; text?: string; svg?: string; src?: string; alt?: string; inputType?: string; placeholder?: string; video?: z.infer<typeof video>; shader?: z.infer<typeof shader>; guides?: z.infer<typeof guides>; grids?: z.infer<typeof grids>; source?: string; over?: string[]; states?: Record<string, [string, string][]>; state?: string; children?: InputNode[] };
+const node: z.ZodType<InputNode> = z.lazy(() => z.object({ type: z.enum(['frame', 'text', 'svg', 'image', 'video']), name: z.string(), styles, off: disabled.optional(), id: id.optional(), tag: z.string().optional(), text: z.string().optional(), svg: z.string().optional(), src: z.string().optional(), alt: z.string().optional(), inputType: z.string().optional(), placeholder: z.string().optional(), video: video.optional(), shader: shader.optional(), guides: guides.min(1).optional(), grids: grids.min(1).optional(), source: id.optional(), over: z.array(z.string().min(1).max(200)).optional(), states: states.optional(), state: state.optional(), children: z.array(node).optional() }).strict());
+const schemas = {
+  insertNodes: z.object({ parent: id, nodes: z.array(node).min(1), before: id.optional() }).strict(),
+  replaceNodes: z.object({ target: id, nodes: z.array(node) }).strict(),
+  removeNodes: z.object({ ids }).strict(),
+  moveNodes: z.object({ ids, parent: id, before: id.optional() }).strict(),
+  duplicateNodes: z.object({ ids, parent: id.optional(), before: id.optional(), styles: z.array(z.object({ set: styles.optional(), remove: z.array(z.string()).optional() }).strict()).optional() }).strict(),
+  lockNodes: z.object({ ids, locked: z.boolean() }).strict(),
+  groupNodes: z.object({ ids, name: z.string().min(1).max(1_000), styles, updates: z.array(z.object({ id, set: styles.optional(), remove: z.array(z.string()).optional() }).strict()).optional() }).strict(),
+  setStyles: z.object({ ids: ids.optional(), set: styles.optional(), remove: z.array(z.string()).optional(), off: disabled.optional(), updates: z.array(z.object({ id, set: styles.optional(), remove: z.array(z.string()).optional(), off: disabled.optional() }).strict()).optional(), state: state.optional() }).strict()
+    .refine(args => args.state === undefined || args.off === undefined && !args.updates?.some(update => update.off !== undefined), 'off cannot be combined with state'),
+  setText: z.object({ id, text: z.string().max(1_000_000) }).strict(),
+  setSvg: z.object({ id, svg: z.string().max(1_000_000) }).strict(),
+  setImage: z.object({ updates: z.array(z.object({ id, src: z.string().min(1).max(100_000), alt: z.string().max(10_000).optional() }).strict()).min(1).max(10_000) }).strict(),
+  setVideo: z.object({ ids, video }).strict(),
+  setShader: z.object({ ids, shader: shader.nullable() }).strict(),
+  renameNodes: z.object({ ids, name: z.string().min(1).max(1_000) }).strict(),
+  createComponent: z.object({ id }).strict(),
+  insertInstance: z.object({ component: id, parent: id, before: id.optional(), styles: z.object({ set: styles.optional(), remove: z.array(z.string()).optional() }).strict().optional() }).strict(),
+  detachInstance: z.object({ ids }).strict(),
+  editStates: z.object({ id, add: z.array(state).max(100).optional(), remove: z.array(state).max(100).optional() }).strict(),
+  pickState: z.object({ ids, state: state.nullable() }).strict(),
+  resetOverrides: z.object({ id, keys: z.array(z.string().min(1).max(200)).min(1).optional(), deep: z.boolean().optional() }).strict(),
+  setTokens: z.object({ set: z.record(z.string(), z.string()).optional(), remove: z.array(z.string()).optional(), rename: z.record(z.string(), z.string()).optional(), meta: z.record(z.string(), z.object({ type: z.string().optional(), description: z.string().optional() })).optional() }).strict(),
+  addPage: z.object({ name: z.string().min(1), background: z.string().optional(), icon: z.string().optional() }).strict(),
+  updatePage: z.object({ id, name: z.string().min(1).optional(), background: z.string().optional(), icon: z.string().nullable().optional() }).strict(),
+  removePage: z.object({ id }).strict(),
+  duplicatePage: z.object({ id }).strict(),
+  arrangePages: z.object({ order: z.array(z.union([id, z.object({ type: z.literal('divider') }).strict()])), removeDividerIds: z.array(id).optional() }).strict(),
+  moveToPage: z.object({ ids, page: id }).strict(),
+  setNote: z.object({ id, note: z.string().trim().max(NOTE_MAX) }).strict(),
+  setGuides: z.object({ id, guides }).strict(),
+  setGrids: z.object({ id, grids }).strict(),
+  setBrief: z.object({ brief: z.string().max(16_000) }).strict(),
+  setThumbnail: z.object({ nodeId: id.nullable() }).strict(),
+  setExports: z.object({ id, exports: z.array(z.object({ format: z.enum(['png', 'jpg', 'webp', 'pdf', 'svg', 'mp4', 'webm', 'handoff']), scale: z.string().regex(/^\d+(\.\d+)?[xwhp]$/), seconds: z.number().min(1).max(60).optional() }).strict()) }).strict(),
+  addComment: z.object({ nodeId: id, offset: z.object({ x: z.number().finite(), y: z.number().finite() }).strict(), text: commentText, attachments }).strict().refine(hasCommentBody, 'Comment needs text or an image'),
+  replyComment: z.object({ id, text: commentText, attachments }).strict().refine(hasCommentBody, 'Comment needs text or an image'),
+  setCommentStatus: z.object({ id, status: z.enum(['open', 'resolved']) }).strict(),
+  deleteComment: z.object({ id }).strict(),
+} as const;
+
+const MAX_NODE_DEPTH = 64;
+const MAX_NODE_COUNT = 20_000;
+
+function checkNodeTree(raw: unknown, budget: { count: number }): void {
+  if (!Array.isArray(raw)) return;
+  const stack: { item: unknown; depth: number }[] = [];
+  for (let i = raw.length - 1; i >= 0; i--) stack.push({ item: raw[i], depth: 1 });
+  while (stack.length) {
+    const { item, depth } = stack.pop()!;
+    if (depth > MAX_NODE_DEPTH) throw Error(`Node tree exceeds maximum depth of ${MAX_NODE_DEPTH}`);
+    if (++budget.count > MAX_NODE_COUNT) throw Error(`Node tree exceeds maximum of ${MAX_NODE_COUNT} nodes`);
+    if (item && typeof item === 'object' && Array.isArray((item as { children?: unknown }).children)) {
+      const children = (item as { children: unknown[] }).children;
+      for (let i = children.length - 1; i >= 0; i--) stack.push({ item: children[i], depth: depth + 1 });
+    }
+  }
+}
+
+function parseOne(name: string, args: unknown, actor: Actor, at: string, budget: { count: number }): Operation {
+  if (name === 'batch') {
+    const { operations } = z.object({ operations: z.array(z.object({ name: z.string(), args: z.unknown() }).strict()).min(1).max(100) }).strict().parse(args);
+    return { name, args: { operations: operations.map(item => { if (item.name === 'batch') throw Error('Nested batch'); return parseOne(item.name, item.args, actor, at, budget); }) } };
+  }
+  if (!Object.hasOwn(schemas, name)) throw Error(`Unknown operation: ${name}`);
+  if ((name === 'insertNodes' || name === 'replaceNodes') && args && typeof args === 'object') checkNodeTree((args as { nodes?: unknown }).nodes, budget);
+  const parsed = schemas[name as keyof typeof schemas].parse(args);
+  if (name === 'addComment' || name === 'replyComment') return { name, args: { ...parsed, author: actor, at } } as Operation;
+  if (name === 'setCommentStatus') return { name, args: { ...parsed, actor } } as Operation;
+  return { name, args: parsed } as Operation;
+}
+
+export function parseOperation(name: string, args: unknown, actor: Actor, at = new Date().toISOString()): Operation {
+  return parseOne(name, args, actor, at, { count: 0 });
+}

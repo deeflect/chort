@@ -1,0 +1,11 @@
+/* Page to page: native cross-document view transitions. The nav pill stays put and morphs between its states,
+   the page under it fades out fast and rises in. Same on every page. No script. */
+@view-transition { navigation: auto; }
+.nav { view-transition-name: nav; }
+::view-transition-group(*) { animation-duration: 280ms; animation-timing-function: cubic-bezier(.2, 0, 0, 1); }
+::view-transition-old(root) { animation: 120ms ease-out both page-out; }
+::view-transition-new(root) { animation: 280ms cubic-bezier(.2, 0, 0, 1) 60ms both page-in; }
+::view-transition-old(nav), ::view-transition-new(nav) { animation-duration: 200ms; }
+@keyframes page-out { to { opacity: 0; } }
+@keyframes page-in { from { opacity: 0; translate: 0 8px; } }
+@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }

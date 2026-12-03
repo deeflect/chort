@@ -1,0 +1,134 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { ViteDevServer } from 'vite';
+import { createReadStream } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { appRoot } from './root.ts';
+import { MAX_MESSAGE_BYTES } from '../shared/config.ts';
+import { assetLimit, isSupportedMediaMime } from './assets.ts';
+
+type Api = (method: string, args: unknown) => Promise<{ body: unknown; mime?: string }>;
+type Bytes = { bytes: Uint8Array; mime: string };
+type AssetResult = Bytes | { path: string; mime: string; size?: number };
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+export function guard(req: { headers: Record<string, string | string[] | undefined> }, port: number, browserOrigin?: string): boolean {
+  const host = req.headers.host;
+  if (typeof host !== 'string' || ![ `127.0.0.1:${port}`, `localhost:${port}`, browserOrigin && new URL(browserOrigin).host ].includes(host)) return false;
+  const origin = req.headers.origin;
+  return origin === undefined || (typeof origin === 'string' && [`http://127.0.0.1:${port}`, `http://localhost:${port}`, browserOrigin].includes(origin));
+}
+
+export function createHttp(deps: { port: number; root?: string; vite?: ViteDevServer; api?: Api; browserOrigin?: string; thumb?: (file: string) => Promise<Bytes>; asset?: (file: string, hash: string, ext?: string) => Promise<AssetResult>; upload?: (file: string, bytes: Uint8Array, mime: string) => Promise<unknown>; font?: (name: string) => Promise<Bytes>; mcp?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void> }): Promise<Server> {
+  const server = createServer((req, res) => {
+    if (!guard(req, (server.address() as AddressInfo)?.port ?? deps.port, deps.browserOrigin)) { res.writeHead(403); res.end('Forbidden'); return; }
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'");
+    if (req.url === '/health') { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('chort'); return; }
+    if (['/mcp', '/mcp/codex', '/mcp/claude', '/mcp/claude-code'].includes((req.url ?? '').split('?')[0]) && deps.mcp) { void deps.mcp(req, res).catch(error => { if (!res.headersSent) res.writeHead(500); res.end((error as Error).message); }); return; }
+    if (req.method === 'POST' && /^\/files\/[^/]+\/assets$/.test(req.url ?? '')) {
+      void (async () => {
+        try {
+          const mime = req.headers['content-type'];
+          const type = typeof mime === 'string' ? mime.split(';')[0].trim().toLowerCase() : '';
+          if (typeof mime !== 'string' || !isSupportedMediaMime(type)) throw Error('Unsupported image or video content type');
+          const limit = assetLimit(type.startsWith('video/'));
+          const chunks: Buffer[] = []; let size = 0;
+          for await (const chunk of req) { size += chunk.length; if (size > limit.max) throw Error(limit.error); chunks.push(chunk); }
+          const file = decodeURIComponent(req.url!.split('/')[2]);
+          const result = await deps.upload?.(file, Buffer.concat(chunks), mime);
+          if (!result) throw Error('Upload unavailable');
+          res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result));
+        } catch (error) { res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: (error as Error).message })); }
+      })(); return;
+    }
+    if (req.method === 'GET' && (req.url?.startsWith('/api/thumb?') || req.url?.startsWith('/files/') || req.url?.startsWith('/fonts/'))) {
+      void (async () => {
+        try {
+          const url = new URL(req.url!, `http://127.0.0.1:${deps.port}`);
+          if (url.pathname.startsWith('/files/')) {
+            const match = /^\/files\/([^/]+)\/assets\/([a-f0-9]{64})\.(png|jpg|webp|gif|svg|ico|mp4|webm|mov)$/.exec(url.pathname);
+            const asset = match ? await deps.asset?.(decodeURIComponent(match[1]), match[2], match[3]) : undefined;
+            if (!asset) throw Error('Not found');
+            if (asset.mime === 'image/svg+xml') res.setHeader('content-security-policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:");
+            const range = req.headers.range;
+            if ('path' in asset) {
+              const size = asset.size ?? (await stat(asset.path)).size;
+              if (range === undefined) {
+                res.writeHead(200, { 'content-type': asset.mime, 'accept-ranges': 'bytes', 'cache-control': IMMUTABLE_CACHE, 'content-length': String(size) });
+                const stream = createReadStream(asset.path);
+                res.on('close', () => stream.destroy());
+                stream.on('error', () => { if (!res.headersSent) res.writeHead(500); res.destroy(); });
+                stream.pipe(res);
+                return;
+              }
+              const parts = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+              let start = NaN, end = size - 1;
+              if (parts?.[1]) { start = Number(parts[1]); if (parts[2]) end = Math.min(Number(parts[2]), size - 1); }
+              else if (parts?.[2] && Number(parts[2]) > 0) start = Math.max(0, size - Number(parts[2]));
+              if (!Number.isSafeInteger(start) || start >= size || start > end) { res.writeHead(416, { 'content-range': `bytes */${size}`, 'accept-ranges': 'bytes' }); res.end(); return; }
+              res.writeHead(206, { 'content-type': asset.mime, 'accept-ranges': 'bytes', 'cache-control': IMMUTABLE_CACHE, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': String(end - start + 1) });
+              const stream = createReadStream(asset.path, { start, end });
+              res.on('close', () => stream.destroy());
+              stream.on('error', () => { if (!res.headersSent) res.writeHead(500); res.destroy(); });
+              stream.pipe(res);
+              return;
+            }
+            const bytes = Buffer.from(asset.bytes), size = bytes.length;
+            if (range === undefined) { res.writeHead(200, { 'content-type': asset.mime, 'accept-ranges': 'bytes', 'cache-control': IMMUTABLE_CACHE, 'content-length': String(size) }); res.end(bytes); return; }
+            const parts = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+            let start = NaN, end = size - 1;
+            if (parts?.[1]) { start = Number(parts[1]); if (parts[2]) end = Math.min(Number(parts[2]), size - 1); }
+            else if (parts?.[2] && Number(parts[2]) > 0) start = Math.max(0, size - Number(parts[2]));
+            if (!Number.isSafeInteger(start) || start >= size || start > end) { res.writeHead(416, { 'content-range': `bytes */${size}`, 'accept-ranges': 'bytes' }); res.end(); return; }
+            res.writeHead(206, { 'content-type': asset.mime, 'accept-ranges': 'bytes', 'cache-control': IMMUTABLE_CACHE, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': String(end - start + 1) }); res.end(bytes.subarray(start, end + 1));
+            return;
+          }
+          let result: Bytes | undefined;
+          if (url.pathname === '/api/thumb') result = await deps.thumb?.(url.searchParams.get('file') ?? '');
+          else if (url.pathname.startsWith('/fonts/')) result = await deps.font?.(decodeURIComponent(url.pathname.slice(7)));
+          if (!result) throw Error('Not found');
+          const bytes = Buffer.from(result.bytes);
+          res.writeHead(200, url.pathname.startsWith('/fonts/') ? { 'content-type': result.mime, 'cache-control': IMMUTABLE_CACHE } : { 'content-type': result.mime });
+          res.end(bytes);
+        } catch { res.writeHead(404); res.end('Not found'); }
+      })(); return;
+    }
+    if (req.url?.startsWith('/api/')) {
+      if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') { res.writeHead(403); res.end('JSON POST required'); return; }
+      void (async () => {
+        try {
+          const method = decodeURIComponent(req.url!.slice(5));
+          // Starts another program: only the app's own page may ask, so a missing Origin (curl, other local tools) is refused too.
+          if (method === 'agents.connect' && req.headers.origin === undefined) { res.writeHead(403); res.end('Forbidden'); return; }
+          const chunks: Buffer[] = []; let size = 0;
+          for await (const chunk of req) { size += chunk.length; if (size > MAX_MESSAGE_BYTES) throw Error('Request too large'); chunks.push(chunk); }
+          const args = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const result = await deps.api?.(method, args);
+          if (!result) throw Error('API unavailable');
+          res.writeHead(200, { 'content-type': result.mime ?? 'application/json' });
+          res.end(result.mime ? Buffer.from(result.body as Uint8Array) : JSON.stringify(result.body));
+        } catch (error) { res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: (error as Error).message })); }
+      })();
+      return;
+    }
+    if (deps.vite) { deps.vite.middlewares(req, res, () => { res.writeHead(404); res.end('Not found'); }); return; }
+    void (async () => {
+      const file = req.url === '/' ? 'index.html' : req.url?.replace(/^\//, '');
+      if (!file || !/^(?:index|dev|worker)\.html$|^assets\/[A-Za-z0-9._-]+$/.test(file)) { res.writeHead(404); res.end('Not found'); return; }
+      try {
+        const bytes = await readFile(join(appRoot(deps.root), 'dist', file));
+        const mime = file.endsWith('.html') ? 'text/html' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.png') ? 'image/png' : file.endsWith('.woff2') ? 'font/woff2' : file.endsWith('.woff') ? 'font/woff' : 'text/css';
+        const headers: Record<string, string> = { 'content-type': mime };
+        if (/^assets\/.+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/.test(file)) headers['cache-control'] = IMMUTABLE_CACHE;
+        res.writeHead(200, headers);
+        res.end(bytes);
+      }
+      catch { res.writeHead(404); res.end('Not found'); }
+    })();
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(deps.port, '127.0.0.1', () => { server.off('error', reject); resolve(server); });
+  });
+}

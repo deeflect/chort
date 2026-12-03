@@ -1,0 +1,442 @@
+import type { Doc, Patch } from '../../shared/types.ts';
+import type { Box, WorkerBridge } from '../../shared/worker.ts';
+import { gotoWorker, launchBrowser } from './browser.ts';
+import { captureUrl, snapshotPage } from './snapshot.ts';
+import { BROWSER_RECYCLE_CAPTURES } from '../../shared/config.ts';
+import { fontKey } from '../../shared/font-family.ts';
+import { isBoundary } from '../../shared/states.ts';
+import { checkVideo, encodeVideo, VIDEO_FPS, type VideoFormat } from '../export.ts';
+
+type Page = Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>['newPage']>>;
+type CaptureOptions = { maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string };
+// The fonts a page needs change only with added nodes, tokens, or a node's fontKey fields; a resize, reorder or colour change keeps them.
+export const fontsMayChange = (previous: Doc, next: Doc, patches: Patch[]) => patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : fontKey(previous.nodes[path[1]]) !== fontKey(next.nodes[path[1]])));
+
+function stateBoundary(doc: Doc, nodeId: string): string {
+  for (let at = doc.nodes[nodeId]; at; at = doc.nodes[at.parent]) if (isBoundary(doc.nodes, at)) return at.id;
+  return nodeId;
+}
+
+export function createWorkerManager(deps: { baseUrl: string; launch?: typeof launchBrowser; assetPrefix?: (file: string) => string; ensureFonts?: (fonts: { family: string; weight: number }[]) => Promise<string> }) {
+  let browserPromise: ReturnType<typeof launchBrowser> | undefined;
+  let localFontPromise: Promise<{ family: string; weights: number[]; styles: string[] }[]> | undefined;
+  let captureCount = 0;
+  let activeOps = 0;
+  let recycling: Promise<void> | undefined;
+  const pages = new Map<string, ReturnType<typeof open>>();
+  async function withOp<T>(fn: () => Promise<T>): Promise<T> {
+    activeOps++;
+    try { return await fn(); }
+    finally { activeOps--; }
+  }
+  async function recycleBrowser(force = false) {
+    if (recycling) return recycling;
+    if (!force && activeOps > 0) return;
+    const stale = browserPromise;
+    browserPromise = undefined; localFontPromise = undefined; captureCount = 0;
+    recycling = (async () => { try { await (await stale)?.close(); } catch { /* crashed browser */ } })();
+    try { await recycling; } finally { recycling = undefined; }
+  }
+  const browser = async () => {
+    if (recycling) await recycling;
+    if (browserPromise) {
+      try { const existing = await browserPromise; if (existing.connected) return existing; }
+      catch { /* relaunch below */ }
+    }
+    browserPromise = (deps.launch ?? launchBrowser)();
+    return browserPromise;
+  };
+  async function syncPageFonts(target: Page, currentFaces: string): Promise<string> {
+    if (!deps.ensureFonts) return currentFaces;
+    const found = await target.evaluate(() => {
+      const pairs = new Map<string, { family: string; weight: number }>();
+      for (const host of document.querySelectorAll('[data-artboard-id]')) for (const element of host.shadowRoot?.querySelectorAll('[data-node-id]') ?? []) {
+        const style = getComputedStyle(element);
+        const family = style.fontFamily.split(',')[0]?.trim().replace(/^['"]|['"]$/g, '');
+        const weight = Number(style.fontWeight);
+        if (family && Number.isInteger(weight)) pairs.set(`${family}\0${weight}`, { family, weight });
+      }
+      return [...pairs.values()];
+    });
+    const updated = await deps.ensureFonts(found);
+    if (updated !== currentFaces) await target.evaluate(css => window.chortWorker.setFontFaces(css), updated);
+    await target.evaluate(async () => { void document.documentElement.offsetHeight; await document.fonts.ready; return true; });
+    return updated;
+  }
+  async function preparePage(target: Page, nodeId: string, scale: number) {
+    await target.evaluate(async id => {
+      await document.fonts.ready;
+      const images = [...document.querySelectorAll('[data-artboard-id]')].flatMap(host => [...(host.shadowRoot?.querySelectorAll('img') ?? [])]);
+      await Promise.all(images.map(image => image.decode().catch(() => {})));
+      // A video paints nothing until it has a frame (readyState 2); capped so a broken file cannot hang an export.
+      const root = [...document.querySelectorAll('[data-artboard-id]')].map(host => host.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(id)}"]`)).find(Boolean);
+      const videos = root ? [root, ...root.querySelectorAll('video')].filter((el): el is HTMLVideoElement => el instanceof HTMLVideoElement && Boolean(el.getAttribute('src'))) : [];
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline && videos.some(video => !video.error && (video.readyState < 2 || video.seeking))) await new Promise(done => setTimeout(done, 50));
+      if (videos.length) await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    }, nodeId);
+    // Shaders draw at the export scale (time 0 unless setTime froze another) before the screenshot.
+    const fallback = await target.evaluate((ratio, id) => window.chortWorker.drawShaders(ratio, id), scale, nodeId);
+    const box = await target.evaluate(id => window.chortWorker.rect(id), nodeId);
+    if (!box || box.width <= 0 || box.height <= 0) throw Error('Node has no rendered box');
+    return { box, fallback };
+  }
+  // Every page mounts into one world, so boards on other pages at the same spot would paint into the clip.
+  async function isolatePage(target: Page, doc: Doc, nodeId: string) {
+    let node = doc.nodes[nodeId];
+    while (node && doc.nodes[node.parent]) node = doc.nodes[node.parent];
+    if (!node) return;
+    const keep = Object.values(doc.nodes).filter(other => other.parent === node!.parent).map(other => other.id);
+    await target.evaluate(keep => { for (const host of document.querySelectorAll<HTMLElement>('[data-artboard-id]')) host.hidden = !keep.includes(host.dataset.artboardId!); }, keep);
+  }
+  const revealPage = (target: Page) => target.evaluate(() => { for (const host of document.querySelectorAll<HTMLElement>('[data-artboard-id]')) host.hidden = false; }).catch(() => { /* page closed or crashed */ });
+  async function shootBox(target: Page, box: Box, format: 'png' | 'jpg' | 'webp', scale: number, options: CaptureOptions, quality?: number) {
+    let clip = box;
+    if (options.region) {
+      const region = options.region;
+      if (![region.x, region.y, region.width, region.height].every(Number.isFinite) || region.width <= 0 || region.height <= 0) throw Error('Invalid screenshot region');
+      const left = Math.max(0, region.x), top = Math.max(0, region.y);
+      const right = Math.min(box.width, region.x + region.width), bottom = Math.min(box.height, region.y + region.height);
+      if (right <= left || bottom <= top) throw Error('Screenshot region outside node');
+      clip = { x: box.x + left, y: box.y + top, width: right - left, height: bottom - top };
+    }
+    if (options.maxAspect) clip = { ...clip, height: Math.min(clip.height, clip.width * options.maxAspect) }; // top of a tall board
+    const ratio = options.maxLongEdge ? Math.min(scale, options.maxLongEdge / Math.max(clip.width, clip.height)) : scale;
+    return new Uint8Array(await target.screenshot({ type: format === 'jpg' ? 'jpeg' : format, quality, clip: { ...clip, scale: ratio }, captureBeyondViewport: true }));
+  }
+  function open(file: string, initial: Doc) {
+    let currentFile = file;
+    let page: Page | undefined;
+    let published = structuredClone(initial);
+    let stagedDoc: Doc | undefined;
+    let faces = '', publishedFaces = '';
+    let opening: Promise<Page> | undefined;
+    const mountOptions = () => ({ assetPrefix: deps.assetPrefix?.(currentFile), fontFaces: faces });
+    // Callers share one in-flight start, so a warm-up and the first write never open two pages.
+    const ensure = () => opening ??= start().finally(() => { opening = undefined; });
+    async function run<T>(fn: (target: Page) => Promise<T>): Promise<T> {
+      if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
+      return withOp(async () => fn(await ensure()));
+    }
+    async function start() {
+      if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
+      if (recycling) await recycling;
+      if (page && !page.isClosed() && page.browser().connected) return page;
+      return withOp(async () => {
+        if (page && !page.isClosed() && page.browser().connected) return page;
+        const created = await (await browser()).newPage();
+        page = created;
+        try {
+          await gotoWorker(created, `${deps.baseUrl}/worker.html`, { waitUntil: 'domcontentloaded' });
+          await created.waitForFunction(() => Boolean((window as any).chortWorker));
+          await created.evaluate((doc, options) => window.chortWorker.mount(doc, options), published, mountOptions());
+          await syncFonts(created);
+          await created.evaluate(() => document.fonts.ready.then(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
+          publishedFaces = faces;
+          return created;
+        } catch (error) {
+          await created.close().catch(() => {});
+          if (page === created) page = undefined;
+          throw error;
+        }
+      });
+    }
+    async function syncFonts(target: Page) { faces = await syncPageFonts(target, faces); }
+    const prepare = (target: Page, nodeId: string, scale: number) => preparePage(target, nodeId, scale);
+    const isolate = (target: Page, nodeId: string) => isolatePage(target, stagedDoc ?? published, nodeId);
+    const reveal = revealPage;
+    const shoot = shootBox;
+    const stage = {
+      async apply(next: Doc, patches: Patch[], signal: AbortSignal) {
+        if (signal.aborted) throw signal.reason ?? Error('Aborted');
+        return run(async target => {
+          const previous = stagedDoc ?? published;
+          await target.evaluate(patches => window.chortWorker.apply(patches), patches);
+          if (fontsMayChange(previous, next, patches)) await syncFonts(target);
+          stagedDoc = next;
+          if (signal.aborted) throw signal.reason ?? Error('Aborted');
+        });
+      },
+      async rollback(inverse: Patch[]) {
+        return run(async target => {
+          try { await target.evaluate(patches => window.chortWorker.apply(patches), inverse); }
+          catch { /* remount below */ }
+          faces = publishedFaces;
+          stagedDoc = undefined;
+          await target.evaluate((doc, options) => window.chortWorker.mount(doc, options), published, mountOptions());
+        });
+      },
+      async mount(doc: Doc) {
+        return run(async target => {
+          await target.evaluate((next, options) => window.chortWorker.mount(next, options), doc, mountOptions());
+          await syncFonts(target);
+          published = doc; publishedFaces = faces;
+        });
+      },
+      // Background start on open; a failure resurfaces on the next ensure().
+      warm() { ensure().catch(() => {}); },
+      commit(doc: Doc) { published = doc; stagedDoc = undefined; publishedFaces = faces; },
+      async rekey(to: string) {
+        if (to === currentFile) return;
+        const prev = currentFile;
+        pages.delete(prev);
+        currentFile = to;
+        pages.set(to, stage);
+        if (page && !page.isClosed() && page.browser().connected && deps.assetPrefix?.(prev) !== deps.assetPrefix?.(to)) {
+          const doc = stagedDoc ?? published;
+          await run(target => target.evaluate((next, options) => window.chortWorker.mount(next, options), doc, mountOptions()));
+        }
+      },
+      async normalize(html: string, target: Parameters<WorkerBridge['normalize']>[1]) { return run(page => page.evaluate((html, target) => window.chortWorker.normalize(html, target), html, target)); },
+      async normalizeBatch(items: Parameters<WorkerBridge['normalizeBatch']>[0]) { return items.length ? run(page => page.evaluate(items => window.chortWorker.normalizeBatch(items), items)) : []; },
+      async sanitizeMarkup(markup: Parameters<WorkerBridge['sanitizeMarkup']>[0]) { return run(page => page.evaluate(markup => window.chortWorker.sanitizeMarkup(markup), markup)); },
+      async sanitizeMarkupBatch(items: Parameters<WorkerBridge['sanitizeMarkupBatch']>[0]) { return items.length ? run(page => page.evaluate(items => window.chortWorker.sanitizeMarkupBatch(items), items)) : {}; },
+      async measure(ids: string[]) { return run(page => page.evaluate(ids => window.chortWorker.measure(ids), ids)); },
+      async measureCanvas(ids: string[]) { return run(page => page.evaluate(ids => window.chortWorker.measureCanvas(ids), ids)); },
+      async computed(ids: string[]) { return run(page => page.evaluate(ids => window.chortWorker.computed(ids), ids)); },
+      async textValues(ids: string[]) {
+        return run(page => page.evaluate(ids => Object.fromEntries(ids.map(id => {
+          for (const host of document.querySelectorAll('[data-artboard-id]')) {
+            const node = host.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(id)}"]`);
+            if (node) return [id, node.textContent ?? ''];
+          }
+          return [id, ''];
+        })), ids));
+      },
+      async fontFamilies(artboardIds: string[]) {
+        return run(page => page.evaluate(artboardIds => {
+          const families = new Set<string>();
+          const first = (element: Element) => getComputedStyle(element).fontFamily.split(',')[0]?.trim().replace(/^['"]|['"]$/g, '');
+          for (const host of document.querySelectorAll('[data-artboard-id]')) {
+            if (!artboardIds.includes((host as HTMLElement).dataset.artboardId ?? '')) continue;
+            // Nodes with no font-family inherit the browser default ("Times"); that is not a font the file uses.
+            const inherited = first(host);
+            for (const element of host.shadowRoot?.querySelectorAll('*') ?? []) {
+              const family = first(element);
+              if (family && family !== inherited) families.add(family);
+            }
+          }
+          return [...families];
+        }, artboardIds));
+      },
+      async imageJpeg(source: string) {
+        const url = `${deps.assetPrefix?.(currentFile) ?? `/files/${encodeURIComponent(currentFile)}/assets/`}${source.slice('assets/'.length)}`;
+        return run(page => page.evaluate(async url => {
+          const image = new Image(); image.src = url; await image.decode();
+          const width = image.naturalWidth || 300, height = image.naturalHeight || 150;
+          const ratio = Math.min(1, 1200 / Math.max(width, height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(width * ratio)); canvas.height = Math.max(1, Math.round(height * ratio));
+          canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
+          return { data: canvas.toDataURL('image/jpeg').split(',')[1], width, height };
+        }, url));
+      },
+      async supportsAvif() { return run(page => page.evaluate(() => document.createElement('canvas').toDataURL('image/avif').startsWith('data:image/avif'))); },
+      // nodes: report only issues on these nodes, so a write looks up fonts for what it wrote instead of the whole board.
+      async check(id: string, nodes?: string[], widths?: number[]) {
+        return run(async target => {
+          const doc = stagedDoc ?? published;
+          const only = nodes && new Set(nodes);
+          const children = new Map<string, string[]>();
+          for (const node of Object.values(doc.nodes)) { const list = children.get(node.parent); if (list) list.push(node.id); else children.set(node.parent, [node.id]); }
+          // The worker reads platform fonts only for text nodes under id.
+          const wanted = new Set<string>();
+          for (const queue = doc.nodes[id] ? [id] : []; queue.length;) { const at = queue.pop()!; if (doc.nodes[at].type === 'text' && (!only || only.has(at))) wanted.add(at); queue.push(...children.get(at) ?? []); }
+          const platformFonts: Record<string, string[]> = Object.create(null);
+          if (wanted.size) {
+            const session = await target.createCDPSession();
+            try {
+              await session.send('DOM.enable'); await session.send('CSS.enable');
+              const { root } = await session.send('DOM.getDocument', { depth: -1, pierce: true });
+              type Tree = (typeof root);
+              const attribute = (node: Tree, name: string) => { const at = node.attributes?.indexOf(name) ?? -1; return at >= 0 && at % 2 === 0 ? node.attributes![at + 1] : undefined; };
+              // Same element as host.shadowRoot.querySelector per board in order: first match in tree order, not inside nested shadow roots.
+              const found = new Map<string, number>();
+              const inBoard = (node: Tree) => { const id = attribute(node, 'data-node-id'); if (id !== undefined && wanted.has(id) && !found.has(id)) found.set(id, node.nodeId); for (const child of node.children ?? []) inBoard(child); };
+              const hosts = (node: Tree) => { if (attribute(node, 'data-artboard-id') !== undefined) for (const shadow of node.shadowRoots ?? []) if (shadow.shadowRootType === 'open') inBoard(shadow); for (const child of node.children ?? []) hosts(child); };
+              hosts(root);
+              // One round trip for the batch: the protocol has no multi-node font call, so the requests are pipelined.
+              const results = await Promise.allSettled([...found].map(async ([id, nodeId]) => [id, (await session.send('CSS.getPlatformFontsForNode', { nodeId })).fonts.map(font => font.familyName)] as const));
+              for (const result of results) if (result.status === 'fulfilled') platformFonts[result.value[0]] = result.value[1];
+            } catch { /* browser may not expose platform font data */ }
+            finally { await session.detach(); }
+          }
+          const report = await target.evaluate((id, fonts, widths) => window.chortWorker.check(id, fonts, widths), id, platformFonts, widths);
+          return only ? { ...report, issues: report.issues.filter(issue => only.has(issue.nodeId)) } : report;
+        });
+      },
+      async rect(id: string) { return run(page => page.evaluate(id => window.chortWorker.rect(id), id)); },
+      async combinedPdf(nodeIds: string[]) {
+        return withOp(async () => {
+          const images = [];
+          for (const id of nodeIds) {
+            const box = await stage.rect(id);
+            if (!box || box.width <= 0 || box.height <= 0) throw Error(`Node has no rendered box: ${id}`);
+            images.push({ box, data: Buffer.from((await stage.capture(id, 'png')).bytes).toString('base64') });
+          }
+          // shortcut: pages share the largest node size; use per-page PDF assembly if mixed native sizes are needed.
+          const width = Math.max(...images.map(item => item.box.width)), height = Math.max(...images.map(item => item.box.height));
+          const printable = await (await browser()).newPage();
+          try {
+            await printable.setContent(`<style>@page{size:${width}px ${height}px;margin:0}body{margin:0}section{width:${width}px;height:${height}px;display:grid;place-items:center;break-after:page}section:last-child{break-after:auto}img{max-width:100%;max-height:100%}</style>${images.map(item => `<section><img src="data:image/png;base64,${item.data}" width="${item.box.width}" height="${item.box.height}"></section>`).join('')}`, { waitUntil: 'load' });
+            return new Uint8Array(await printable.pdf({ width: `${width}px`, height: `${height}px`, preferCSSPageSize: true, printBackground: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } }));
+          } finally { await printable.close(); }
+        });
+      },
+      async interrupt() { const stale = page; page = undefined; try { await stale?.close(); } catch { /* canceled or crashed page */ } },
+      async capture(nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale = 1, options: CaptureOptions = {}): Promise<{ bytes: Uint8Array; mime: string; fallback?: string[] }> {
+        return run(async target => {
+          const doc = stagedDoc ?? published;
+          const previewed = options.state !== undefined;
+          try {
+            if (previewed) {
+              const targetState = options.state === 'default' ? undefined : options.state;
+              await target.evaluate((id, state) => window.chortWorker.previewState(id, state), stateBoundary(doc, nodeId), targetState);
+            }
+            await isolate(target, nodeId);
+            const { box, fallback } = await prepare(target, nodeId, scale);
+            if (format === 'svg') {
+              if (published.nodes[nodeId]?.type !== 'svg') throw Error('SVG export requires an SVG node');
+              const svg = await target.evaluate((id, scale, width, height) => {
+                for (const host of document.querySelectorAll('[data-artboard-id]')) {
+                  const node = host.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(id)}"]`);
+                  const svg = node?.querySelector('svg');
+                  if (svg) {
+                    const copy = svg.cloneNode(true) as SVGSVGElement;
+                    if (!copy.hasAttribute('viewBox')) copy.setAttribute('viewBox', `0 0 ${width} ${height}`);
+                    copy.setAttribute('width', String(width * scale)); copy.setAttribute('height', String(height * scale));
+                    return copy.outerHTML;
+                  }
+                }
+                return null;
+              }, nodeId, scale, box.width, box.height);
+              if (!svg) throw Error('SVG export requires an SVG node');
+              captureCount++;
+              return { bytes: new TextEncoder().encode(svg), mime: 'image/svg+xml' };
+            }
+            if (format === 'pdf') {
+              const previous = await target.evaluate(({ x, y, width, height, scale }) => {
+                const world = document.getElementById('world')!;
+                const old = { transform: world.style.transform, transformOrigin: world.style.transformOrigin, position: world.style.position, width: document.body.style.width, height: document.body.style.height, overflow: document.body.style.overflow, margin: document.body.style.margin, htmlOverflow: document.documentElement.style.overflow };
+                world.style.transform = `translate(${-x * scale}px, ${-y * scale}px) scale(${scale})`;
+                world.style.transformOrigin = '0 0';
+                world.style.position = 'fixed';
+                document.body.style.width = `${width * scale}px`;
+                document.body.style.height = `${height * scale}px`;
+                document.body.style.overflow = 'hidden';
+                document.body.style.margin = '0';
+                document.documentElement.style.overflow = 'hidden';
+                return old;
+              }, { ...box, scale });
+              try {
+                const bytes = await target.pdf({ width: `${box.width * scale}px`, height: `${box.height * scale}px`, printBackground: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } });
+                captureCount++;
+                return { bytes, mime: 'application/pdf' };
+              } finally { await target.evaluate(old => { const world = document.getElementById('world')!; world.style.transform = old.transform; world.style.transformOrigin = old.transformOrigin; world.style.position = old.position; document.body.style.width = old.width; document.body.style.height = old.height; document.body.style.overflow = old.overflow; document.body.style.margin = old.margin; document.documentElement.style.overflow = old.htmlOverflow; }, previous); }
+            }
+            const bytes = await shoot(target, box, format, scale, options);
+            captureCount++;
+            return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, ...(fallback.length ? { fallback } : {}) };
+          } finally {
+            if (previewed) await target.evaluate(() => window.chortWorker.previewState(null)).catch(() => { /* page closed or crashed */ });
+            await reveal(target);
+          }
+        });
+      },
+      // One frame per 1/30 s: freeze the clock (shaders and video positions), shoot the raster path as JPEG, pipe to ffmpeg.
+      async record(nodeId: string, format: VideoFormat, scale: number, seconds: number) {
+        checkVideo(seconds, scale);
+        return run(async target => {
+          try {
+            await isolate(target, nodeId);
+            const { box } = await prepare(target, nodeId, scale);
+            checkVideo(seconds, scale, Math.max(box.width, box.height));
+            const bytes = await encodeVideo(format, async write => {
+              for (let frame = 0; frame < Math.round(seconds * VIDEO_FPS); frame++) {
+                await target.evaluate(async (time, ratio, id) => {
+                  await window.chortWorker.setTime(time);
+                  window.chortWorker.drawShaders(ratio, id);
+                }, frame / VIDEO_FPS, scale, nodeId);
+                await write(await shoot(target, box, 'jpg', scale, {}, 95));
+              }
+            });
+            captureCount++;
+            return { bytes, mime: `video/${format}` };
+          } finally {
+            await reveal(target);
+            await target.evaluate(() => window.chortWorker.setTime(null)).catch(() => { /* page closed or crashed */ });
+          }
+        });
+      },
+      async close() {
+        try { await page?.close(); }
+        catch (error) { if (page?.browser().connected && !page.isClosed()) throw error; }
+        pages.delete(currentFile);
+      },
+    };
+    pages.set(currentFile, stage);
+    return stage;
+  }
+  return {
+    open,
+    get: (file: string) => pages.get(file),
+    browserPid: async () => (await browserPromise)?.process()?.pid ?? null,
+    recycle: () => recycleBrowser(),
+    snapshot: async (url: string, width: number) => withOp(async () => snapshotPage(await browser(), url, width)),
+    captureUrl: async (url: string, width: number, height?: number) => withOp(async () => captureUrl(await browser(), url, width, height)),
+    async captureDoc(file: string, doc: Doc, nodeId: string, scale = 1): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }> {
+      if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
+      return withOp(async () => {
+        const target = await (await browser()).newPage();
+        try {
+          await gotoWorker(target, `${deps.baseUrl}/worker.html`, { waitUntil: 'domcontentloaded' });
+          await target.waitForFunction(() => Boolean((window as any).chortWorker));
+          await target.evaluate((next, options) => window.chortWorker.mount(next, options), doc, { assetPrefix: deps.assetPrefix?.(file), fontFaces: '' });
+          await syncPageFonts(target, '');
+          await target.evaluate(() => document.fonts.ready.then(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
+          await isolatePage(target, doc, nodeId);
+          const { box } = await preparePage(target, nodeId, scale);
+          const bytes = await shootBox(target, box, 'png', scale, {});
+          captureCount++;
+          return { bytes, mime: 'image/png', width: Math.round(box.width * scale), height: Math.round(box.height * scale) };
+        } finally {
+          await target.close().catch(() => {});
+        }
+      });
+    },
+    localFonts: () => localFontPromise ??= withOp(async () => {
+      const target = await (await browser()).newPage();
+      try {
+        await gotoWorker(target, `${deps.baseUrl}/worker.html`, { waitUntil: 'domcontentloaded' });
+        const session = await target.createCDPSession();
+        await session.send('Browser.grantPermissions', { origin: new URL(deps.baseUrl).origin, permissions: ['localFonts'] });
+        return await target.evaluate(async () => {
+          const query = (window as Window & { queryLocalFonts?: () => Promise<{ family: string; style: string }[]> }).queryLocalFonts;
+          if (!query) return [];
+          const fonts = await query();
+          const families = new Map<string, { family: string; weights: number[]; styles: string[] }>();
+          for (const font of fonts) {
+            const entry = families.get(font.family) ?? { family: font.family, weights: [], styles: [] };
+            const weight = Number(font.style.match(/\b([1-9]00)\b/)?.[1] ?? 400);
+            if (!entry.weights.includes(weight)) entry.weights.push(weight);
+            if (!entry.styles.includes(font.style)) entry.styles.push(font.style);
+            families.set(font.family, entry);
+          }
+          return [...families.values()];
+        });
+      } catch { return []; }
+      finally { await target.close(); }
+    }),
+    async capture(file: string, nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale = 1, options?: CaptureOptions) {
+      const page = pages.get(file);
+      if (!page) throw Error(`File not loaded: ${file}`);
+      return page.capture(nodeId, format, scale, options);
+    },
+    async record(file: string, nodeId: string, format: VideoFormat, scale: number, seconds: number) {
+      const page = pages.get(file);
+      if (!page) throw Error(`File not loaded: ${file}`);
+      return page.record(nodeId, format, scale, seconds);
+    },
+    async close() { for (const page of pages.values()) await page.close(); pages.clear(); await recycleBrowser(true); },
+  };
+}

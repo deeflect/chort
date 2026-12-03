@@ -1,0 +1,144 @@
+{
+  "name": "chort",
+  "productName": "chort",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "version": "0.1.16",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "dev": "node --experimental-strip-types src/core/main.ts",
+    "start": "node --experimental-strip-types tools/start.mjs",
+    "build": "vite build && node tools/copy-licenses.mjs",
+    "site:dev": "astro dev --root site",
+    "site:build": "astro build --root site",
+    "test": "vitest run --root .",
+    "e2e": "node --experimental-strip-types tools/e2e.ts",
+    "typecheck": "astro sync --root site && tsc --noEmit",
+    "check:fidelity": "node --experimental-strip-types tools/fidelity.ts",
+    "check:tailwind": "node --experimental-strip-types tools/check-tailwind.ts",
+    "bench:canvas": "npm run build && node --experimental-strip-types bench/canvas.ts",
+    "build:core": "rolldown src/core/main.ts -p node -f esm -e vite -e puppeteer-core -e ws --no-codeSplitting -o dist-core/core.mjs && node -e \"const fs = require('node:fs'), p = JSON.parse(fs.readFileSync('package.json', 'utf8')); try { p.commit = require('node:child_process').execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(); } catch {} fs.writeFileSync('dist-core/package.json', JSON.stringify(p, null, 2))\"",
+    "app:dev": "npm run build && npm run build:core && electron .",
+    "app:build": "npm run build && npm run build:core && node tools/prepare-renderer.mjs && electron-builder --mac",
+    "app:release:mac": "bash tools/release-mac.sh"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "dompurify": "^3.0.0",
+    "fractional-indexing": "^4.0.0",
+    "lucide-react": "^1.73.0",
+    "mutative": "^2.0.2",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0",
+    "puppeteer-core": "^25.17.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "ws": "^8.23.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@astrojs/markdown-satteri": "^0.4.10",
+    "@astrojs/react": "^7.1.9",
+    "@tailwindcss/cli": "^4.3.5",
+    "@types/node": "^22.0.0",
+    "@types/pngjs": "^6.0.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "astro": "^7.4.12",
+    "electron": "^45.3.2",
+    "electron-builder": "^26.18.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.0.0",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.0"
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "minimatch@^10.2.5": "11.0.1"
+    },
+    "@electron/universal": {
+      "minimatch@^9.0.3": "11.0.1"
+    }
+  },
+  "build": {
+    "appId": "design.chort.app",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "package.json",
+      "LICENSE",
+      "electron/**",
+      "dist-core/core.mjs",
+      "!node_modules/{lucide-react,react,react-dom,dompurify,@fontsource-variable,@types}/**"
+    ],
+    "extraResources": [
+      {
+        "from": "dist",
+        "to": "dist"
+      },
+      {
+        "from": "skills",
+        "to": "skills"
+      },
+      {
+        "from": "dist-core/package.json",
+        "to": "package.json"
+      },
+      {
+        "from": "build/chromium",
+        "to": "chromium"
+      }
+    ],
+    "npmRebuild": false,
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "design/installer/chort.icon",
+      "category": "public.app-category.graphics-design",
+      "signIgnore": "/Contents/Resources/chromium/",
+      "identity": null
+    },
+    "dmg": {
+      "artifactName": "chort-${version}-mac-arm64.${ext}",
+      "title": "chort",
+      "writeUpdateInfo": false,
+      "background": "design/installer/background.tiff",
+      "window": {
+        "width": 660,
+        "height": 400
+      },
+      "iconSize": 128,
+      "contents": [
+        {
+          "x": 170,
+          "y": 190,
+          "type": "file"
+        },
+        {
+          "x": 490,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    }
+  },
+  "repository": "https://github.com/deeflect/chort",
+  "homepage": "https://chort.design",
+  "bugs": "https://github.com/deeflect/chort/issues"
+}

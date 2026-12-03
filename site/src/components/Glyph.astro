@@ -1,0 +1,5 @@
+---
+// The glyph as a mask (public/glyph/<state>.svg) so it takes the mark colour
+interface Props { state: 'working' | 'waiting' }
+---
+<span class="glyph" style={`--src: url(/glyph/${Astro.props.state}.svg)`} aria-hidden="true"></span>

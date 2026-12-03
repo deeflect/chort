@@ -1,0 +1,38 @@
+---
+import Doc from '../layouts/Doc.astro';
+import Rows from '../components/Rows.astro';
+import { articles } from '../articles.ts';
+
+const description = 'Guides and comparisons for designing UI with coding agents, written by the maker of chort.';
+const all = await articles();
+const group = (folder: string) => all.filter(entry => entry.id.startsWith(`${folder}/`)).sort((a, b) => a.data.list.order - b.data.list.order)
+  .map(entry => ({ href: entry.href, title: entry.data.list.title, description: entry.data.list.description }));
+---
+<Doc path="/guides" title="Articles · chort" ogTitle="Guides · chort" ogType="website" description={description} call={false}>
+  <header class="head">
+    <h1>Designing UI with coding agents</h1>
+    <p class="lead">{description}</p>
+  </header>
+  <section class="group" aria-labelledby="guides-title">
+    <h2 id="guides-title">Guides</h2>
+    <Rows rows={group('guides')} />
+  </section>
+  <section class="group" aria-labelledby="alternatives-title">
+    <h2 id="alternatives-title">Alternatives and comparisons</h2>
+    <Rows rows={group('alternatives')} />
+  </section>
+</Doc>
+
+<style is:global>
+  .head { gap: 16px; padding: 96px 0 32px; }
+  .lead { margin: 0; color: var(--fg-2); text-wrap: pretty; }
+  .group { padding-top: 40px; }
+  .group + .group { padding-top: 64px; }
+  .group h2 { margin: 0 0 8px; font-size: 26px; line-height: 32px; font-weight: 500; letter-spacing: -0.02em; }
+  @media (max-width: 760px) {
+    .head { gap: 20px; padding: 56px 0 32px; }
+    .group h2 { font-size: 22px; line-height: 28px; }
+    .group { padding-top: 32px; }
+    .group + .group { padding-top: 48px; }
+  }
+</style>

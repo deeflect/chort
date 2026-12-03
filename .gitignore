@@ -1,0 +1,31 @@
+node_modules/
+dist/
+build/
+.next/
+.astro/
+.wrangler/
+.turbo/
+*.tar
+*.tar.gz
+*.zip
+*.asar
+
+fixtures/corpus/
+.aiui/
+.chort/
+.chort-state*/
+*.chort/.history/
+*.chort/.cache/
+*.aiui/.history/
+*.aiui/.cache/
+
+# Local dev workspace for the editor preview
+.dev-workspace/
+
+# Electron shell build output
+dist-core/
+/core.mjs
+release/
+
+# Canvas benchmark results
+.bench/

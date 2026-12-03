@@ -1,0 +1,101 @@
+import { useEffect, useState } from 'react';
+import { CircleAlert, Copy, Check, FileText, Image, Lock, Monitor, TriangleAlert, X } from 'lucide-react';
+import type { ReportInput, SystemInfo } from '../../../../shared/api.ts';
+import { Button, Field, IconButton, Switch, TextArea, useCopy } from '../controls.tsx';
+import { Dialog } from '../Dialog.tsx';
+import { Glyph } from '../glyph/Glyph.tsx';
+import './report.css';
+
+export const systemLine = (system: SystemInfo, commit = true) => `chort ${system.version}${commit ? ` (${system.commit})` : ''} · ${system.os} · ${system.arch}`;
+
+// Quiet text button that copies and says so for 1.5 s; both labels share one grid cell, so the width never changes.
+export function CopyText({ text, label, className = '', disabled }: { text: string; label: string; className?: string; disabled?: boolean }) {
+  const [copied, copy] = useCopy(text);
+  return <Button className={`copy-text ${className}`} icon={copied ? Check : Copy} disabled={disabled} onClick={() => copy()}>
+    <span className="copy-text-labels"><span aria-hidden={copied}>{label}</span><span aria-hidden={!copied}>Copied</span></span>
+  </Button>;
+}
+
+type Props = {
+  send: (input: ReportInput) => Promise<{ ref: string }>; system?: SystemInfo; loadLogs?: () => Promise<string>; capture?: string; crash?: string; onClose: () => void;
+};
+
+// Report a bug (Paper B10, states B11). The caller starts capture before mounting this dialog.
+export function ReportDialog({ send, system, loadLogs, capture, crash, onClose }: Props) {
+  const [text, setText] = useState(''), [email, setEmail] = useState('');
+  const [logs, setLogs] = useState(true), [shoot, setShoot] = useState(false), [viewing, setViewing] = useState(false);
+  const [logText, setLogText] = useState<string | null>(null);
+  const [phase, setPhase] = useState<'edit' | 'sending' | 'failed' | 'sent'>('edit'), [ref, setRef] = useState('');
+  useEffect(() => {
+    let live = true;
+    loadLogs?.().then(data => { if (live) setLogText(data); }, () => { if (live) setLogText(''); });
+    return () => { live = false; };
+  }, []);
+
+  const input = (): ReportInput => ({ text: text.trim(), ...(email.trim() && { email: email.trim() }), logs, ...(shoot && capture && { screenshot: capture }), ...(crash && { crash }) });
+  const submit = () => {
+    if (phase === 'sending' || !text.trim()) return;
+    setPhase('sending');
+    send(input()).then(result => { setRef(result.ref); setPhase('sent'); }, () => setPhase('failed'));
+  };
+  const asText = [text.trim(), email.trim() && `Email: ${email.trim()}`, system && systemLine(system), crash && `Crash:\n${crash}`, logs && logText && `Logs:\n${logText}`].filter(Boolean).join('\n\n');
+
+  if (phase === 'sent') return <Dialog label="Report a bug" className="shortcuts report" onClose={onClose}>
+    <div className="report-head is-plain"><IconButton icon={X} label="Close" onClick={onClose} /></div>
+    <div className="report-sent" role="status">
+      <span className="report-sent-glyph"><Glyph state="done" size={64} /></span>
+      <div className="report-sent-copy"><h2 className="report-sent-title">Report sent</h2><p className="report-sent-sub">Thanks. That helps more than you'd think</p></div>
+      <span className="report-ref mono">Ref {ref}</span>
+    </div>
+    <div className="report-foot is-end"><Button variant="primary" className="report-primary" autoFocus onClick={onClose}>Done</Button></div>
+  </Dialog>;
+
+  const sending = phase === 'sending';
+  return <Dialog label="Report a bug" className="shortcuts report" onClose={onClose}>
+    <div className="report-head"><h2 className="report-title">Report a bug</h2><IconButton icon={X} label="Close" onClick={onClose} /></div>
+    <div className={`report-body${sending ? ' is-sending' : ''}`} inert={sending}>
+      <TextArea className="report-text" autoFocus aria-label="What happened" value={text} onChange={event => setText(event.currentTarget.value)}
+        placeholder={crash ? 'What were you doing when it stopped?' : 'What happened, and what did you expect?'} />
+      <Field className="report-email" type="email" aria-label="Email" placeholder="Email, if you want a reply" value={email} onChange={event => setEmail(event.currentTarget.value)} />
+    </div>
+    <div className={`report-attached${sending ? ' is-sending' : ''}`} inert={sending}>
+      <span className="report-label">Sent with it</span>
+      {system && <div className="report-row"><Monitor size={16} strokeWidth={1.5} aria-hidden /><span className="report-system mono">{systemLine(system)}</span></div>}
+      <div className="report-row">
+        <FileText size={16} strokeWidth={1.5} aria-hidden />
+        <span>Recent logs</span>
+        {loadLogs && <button type="button" className="report-view interactive" aria-expanded={viewing} onClick={() => setViewing(!viewing)}>View</button>}
+        <span className="report-fill" />
+        <Switch label="Recent logs" checked={logs} onChange={setLogs} />
+      </div>
+      {viewing && <pre className="report-logs mono" tabIndex={0} aria-label="Recent logs">{logText ?? ''}</pre>}
+      {capture && <div className="report-row">
+        <Image size={16} strokeWidth={1.5} aria-hidden />
+        <span className="report-fill">Screenshot of this window</span>
+        <Switch label="Screenshot of this window" checked={shoot} onChange={setShoot} />
+      </div>}
+      {crash && <div className="report-row">
+        <TriangleAlert size={16} strokeWidth={1.5} aria-hidden />
+        <span>Crash</span>
+        <span className="report-crash mono" title={crash}>{crash.split('\n')[0]}</span>
+        <Lock size={16} strokeWidth={1.5} className="report-dim" aria-label="Always sent" />
+      </div>}
+    </div>
+    {phase === 'failed'
+      ? <div className="report-foot" role="alert">
+        <CircleAlert size={14} strokeWidth={1.5} className="report-alert" aria-hidden />
+        <span className="report-note is-failed">Couldn't reach chort.design</span>
+        <CopyText className="report-quiet" text={asText} label="Copy report" />
+        <Button variant="primary" className="report-primary" onClick={submit}>Try again</Button>
+      </div>
+      : <div className="report-foot">
+        <Lock size={14} strokeWidth={1.5} className="report-dim" aria-hidden />
+        <span className="report-note">Private</span>
+        <Button className="report-quiet" onClick={onClose}>Cancel</Button>
+        <button type="button" className={`button button-primary interactive report-primary${sending ? ' is-sending' : ''}`} disabled={!text.trim()} onClick={submit}>
+          {sending && <Glyph state="working" size={16} />}
+          <span>{sending ? 'Sending' : 'Send report'}</span>
+        </button>
+      </div>}
+  </Dialog>;
+}

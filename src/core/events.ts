@@ -1,0 +1,27 @@
+import type { Commit, Turn } from '../shared/types.ts';
+
+export type Events = {
+  commit: { file: string; commit: Commit };
+  turn: { file: string; turn: Turn | null };
+  agents: { list: { id: string; name: string; firstSeen: string; lastSeen: string; turn: { file: string } | null }[] };
+  files: Record<string, never>;
+  fileMoved: { from: string; to: string | null };
+  history: { file: string; undo: boolean; redo: boolean };
+  opened: { file: string; by: string };
+  reloaded: { file: string };
+  saveError: { file: string; state: { message: string; conflict: boolean } | null };
+};
+
+export function createEvents() {
+  const listeners = new Map<keyof Events, Set<(data: never) => void>>();
+  return {
+    on<K extends keyof Events>(name: K, fn: (data: Events[K]) => void) {
+      const set = listeners.get(name) ?? new Set();
+      set.add(fn as (data: never) => void); listeners.set(name, set);
+      return () => set.delete(fn as (data: never) => void);
+    },
+    emit<K extends keyof Events>(name: K, data: Events[K]) {
+      for (const fn of listeners.get(name) ?? []) fn(data as never);
+    },
+  };
+}

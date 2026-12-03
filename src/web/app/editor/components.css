@@ -1,0 +1,56 @@
+/* Components (Paper boards 31-35, 37-39): inspector sections, canvas chip, insert popover, message pill. */
+
+/* Inspector: Component and Instance sections. */
+.comp-row { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-row); }
+.comp-field { display: flex; align-items: center; flex: 1; min-width: 0; gap: var(--spacing-2); height: var(--container-row); padding: 0 var(--spacing-2);
+  border-radius: var(--radius-md); background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-line); color: var(--color-fg-3); } /* hairline, as .field */
+.comp-field-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg); }
+.comp-actions { display: flex; gap: var(--spacing-2); }
+.comp-actions .button { flex: 1; justify-content: center; }
+.comp-changes { display: flex; flex-direction: column; margin: 0 calc(-1 * var(--spacing-2)); }
+.comp-changes-head { display: flex; align-items: center; justify-content: space-between; height: var(--container-row); padding: 0 var(--spacing-2); color: var(--color-fg-2); }
+.comp-changes-head .mono { color: var(--color-fg-3); }
+.comp-change { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-row); padding-left: var(--spacing-2); border-radius: var(--radius-md);
+  transition: background-color var(--duration-fast) var(--ease); }
+.comp-change:hover { background: var(--color-chip); }
+.comp-change-icon { flex: none; color: var(--color-fg-3); }
+.comp-change-name { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg); }
+.comp-change-key { flex: 1; min-width: 0; color: var(--color-fg-3); }
+
+/* Layers: the ring sits before the agent's dot. */
+.layer-trailing:has(.reset-ring) { gap: var(--spacing-1); }
+
+/* Canvas chip: top-left above the main or instance. */
+.comp-chip { position: absolute; display: flex; align-items: center; gap: var(--spacing-1); height: var(--leading-ui); padding: 0 6px; transform: translateY(calc(-100% - 6px)); /* board 31: 6 inset, 6 above the node */
+  border-radius: 5px; background: var(--color-canvas); box-shadow: 0 0 0 1px #FFFFFF; color: #FFFFFF; /* board 31: radius 5, the white outline reads on any board */
+  font-size: var(--text-mono); line-height: var(--leading-mono); white-space: nowrap; pointer-events: none; }
+.overlay .comp-chip > * { position: static; } /* the overlay makes its grandchildren absolute */
+.comp-chip .mono { color: var(--color-fg-3); }
+
+/* Insert popover above the dock. */
+.ins-pop.comp-pop { gap: 0; width: var(--container-panel); padding: var(--spacing-1); }
+.comp-search { flex: none; margin-bottom: var(--spacing-1); }
+.comp-thumb { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-control); height: var(--spacing-6); border-radius: var(--spacing-1);
+  position: relative; overflow: hidden; background: var(--color-chip); color: var(--color-fg-2); }
+.comp-empty { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-2); padding: var(--spacing-6) var(--spacing-4); color: var(--color-fg); }
+.comp-empty > svg { color: var(--color-fg-2); }
+.comp-empty .comp-create { width: auto; height: var(--container-row); padding: 0 var(--spacing-1) 0 var(--spacing-2); color: var(--color-fg-2); }
+
+/* Message pill, top centre. */
+.comp-message-slot { position: absolute; top: var(--spacing-4); left: 50%; z-index: var(--z-overlay); transform: translateX(-50%); }
+.comp-message { display: flex; align-items: center; gap: var(--spacing-1); height: var(--container-float); padding: 0 var(--spacing-1) 0 var(--spacing-4);
+  border-radius: var(--radius-pill); background: var(--color-raised); box-shadow: var(--shadow-float); white-space: nowrap; }
+.comp-message-text { margin-right: var(--spacing-2); color: var(--color-fg); }
+.comp-message .comp-message-action { height: var(--container-control); padding: 0 var(--spacing-3); border-radius: var(--radius-xl); background: none; box-shadow: none; --hover: var(--color-chip); --pressed: var(--color-chip); }
+
+/* States (board 36): Default and the main's states; the remove button covers the count on hover and focus. */
+.comp-states { display: flex; flex-direction: column; margin: 0 calc(-1 * var(--spacing-2)); }
+.comp-state { position: relative; display: flex; align-items: center; }
+.comp-state .item-row { height: var(--container-row); padding: 0 var(--spacing-2); }
+.comp-state .item-row.is-selected { background: var(--color-chip); }
+.comp-state-remove { position: absolute; right: 0; visibility: hidden; } /* swaps with the count at once: a fade left both half-drawn ("-1") */
+.comp-state:is(:hover, :focus-within) .comp-state-remove { visibility: visible; }
+.comp-state:is(:hover, :focus-within) .item-row .mono { visibility: hidden; }
+.comp-states .field-row { margin: 0 var(--spacing-2); }
+.comp-label { flex: 1; color: var(--color-fg-2); }
+.comp-state-select { width: var(--container-field); }

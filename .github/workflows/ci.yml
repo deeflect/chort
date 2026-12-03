@@ -1,0 +1,59 @@
+name: CI
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.4'
+          cache: npm
+      - uses: browser-actions/setup-chrome@v2
+        id: chrome
+        if: runner.os != 'macOS'
+        with:
+          install-dependencies: ${{ runner.os == 'Linux' }}
+      - name: Allow Chrome user namespaces (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          cat <<EOF | sudo tee /etc/apparmor.d/chort-ci-chrome
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile chort-ci-chrome "$CHROME_PATH" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          sudo apparmor_parser -r /etc/apparmor.d/chort-ci-chrome
+      - name: Install media tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg poppler
+      - name: Install media tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg poppler-utils
+      - name: Install media tools (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg poppler -y
+      - run: pdfinfo -v
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Check runner Chrome (macOS)
+        if: runner.os == 'macOS'
+        run: test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      - run: npm test
+        env:
+          CHORT_CHROME: ${{ runner.os == 'macOS' && '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' || steps.chrome.outputs.chrome-path }}
+      - run: npm test -- tests/production.test.ts
+        env:
+          CHORT_CHROME: ${{ runner.os == 'macOS' && '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' || steps.chrome.outputs.chrome-path }}
+          CHORT_PRODUCTION_SMOKE: '1'

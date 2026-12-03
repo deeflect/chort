@@ -1,0 +1,251 @@
+import { describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { installed, resolveBin, runConnect, searchDirs, windowsCommand } from '../src/core/connect.ts';
+import { apps, clients, command, createAgents } from '../src/core/agents.ts';
+import { connectSteps } from '../src/web/app/ui/settings/steps.ts';
+import { createEvents } from '../src/core/events.ts';
+import { createWorkspaceState } from '../src/core/workspace/state.ts';
+import { createHttp } from '../src/core/http.ts';
+
+const home = join(tmpdir(), 'chort-connect-home');
+const env = { PATH: [join(home, 'usr-bin'), join(home, 'bin')].join(delimiter) };
+const spec = { bin: 'claude', args: ['mcp', 'add', 'chort', 'http://127.0.0.1:1/mcp/claude-code'] };
+// Every run goes through an injected exec, so no real CLI runs and no real config is written.
+const found = (path: string) => path === join(home, '.local/bin/claude');
+const run = (exec: NonNullable<Parameters<typeof runConnect>[1]>['exec']) => runConnect(spec, { env, home, exists: found, exec });
+const fail = (fields: object) => () => Promise.reject(Object.assign(Error('Command failed'), fields));
+
+describe('one-click connect', () => {
+  it('quotes a Windows npm CLI path with spaces without a shell option', () => {
+    expect(windowsCommand('C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\codex.cmd', ['mcp', 'add', 'chort', '--url', 'http://127.0.0.1:4117/mcp/codex']))
+      .toBe('""C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\codex.cmd" mcp add chort --url http://127.0.0.1:4117/mcp/codex"');
+    expect(() => windowsCommand('C:\\Users\\%USERNAME%\\codex.cmd', ['mcp'])).toThrow('Unsafe CLI command');
+    expect(() => windowsCommand('C:\\codex.cmd', ['mcp', '&calc'])).toThrow('Unsafe CLI command');
+  });
+
+  if (process.platform === 'win32') it('runs a batch CLI from a Windows path with spaces', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'chort cli space '));
+    const batch = join(dir, 'probe.cmd');
+    try {
+      await writeFile(batch, '@echo off\r\nif not "%~1"=="mcp" exit /b 2\r\nif not "%~4"=="--url" exit /b 3\r\nif not "%~5"=="http://127.0.0.1:4117/mcp/codex" exit /b 4\r\n');
+      expect(await runConnect({ bin: 'probe', args: ['mcp', 'add', 'chort', '--url', 'http://127.0.0.1:4117/mcp/codex'] }, { env: { PATH: dir }, home: dir, exists: path => path === batch })).toEqual({ outcome: 'connected' });
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  it('resolves the CLI from PATH first, then the usual install places', () => {
+    const a = join(home, 'a'), b = join(home, 'b');
+    expect(resolveBin('claude', { PATH: [a, b].join(delimiter) }, home, path => path === join(b, 'claude') || path === join('/opt/homebrew/bin', 'claude'))).toBe(join(b, 'claude'));
+    expect(resolveBin('claude', { PATH: a }, home, path => path === join(home, '.claude/local/claude'))).toBe(join(home, '.claude/local/claude'));
+    expect(resolveBin('codex', {}, home, path => path === join('/usr/local/bin', 'codex'))).toBe(join('/usr/local/bin', 'codex'));
+    expect(resolveBin('codex', { npm_config_prefix: join(home, 'npm') }, home, path => path === join(home, 'npm/bin/codex'))).toBe(join(home, 'npm/bin/codex'));
+    expect(resolveBin('codex', { PATH: a }, home, () => false)).toBeNull();
+    if (process.platform === 'darwin') {
+      const app = '/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex';
+      const userApp = join(home, 'Applications/Codex.app/Contents/Resources/codex-cli/bin/codex');
+      expect(resolveBin('codex', { PATH: a }, home, path => path === app)).toBe(app);
+      expect(resolveBin('codex', { PATH: a }, home, path => path === userApp)).toBe(userApp);
+      expect(resolveBin('codex', { PATH: a }, home, path => path === join(a, 'codex') || path === app)).toBe(join(a, 'codex'));
+      expect(resolveBin('claude', { PATH: a }, home, path => path === app)).toBeNull();
+    }
+  });
+
+  it('maps the CLI result to an outcome', async () => {
+    const exec = vi.fn(async () => ({ stdout: 'Added', stderr: '' }));
+    expect(await run(exec)).toEqual({ outcome: 'connected' });
+    expect(exec).toHaveBeenCalledWith(join(home, '.local/bin/claude'), spec.args, expect.objectContaining({ timeout: 15_000, cwd: home }));
+    expect(((exec.mock.calls[0] as unknown[])[2] as { env: { PATH: string } }).env.PATH.startsWith(join(home, '.local/bin') + delimiter)).toBe(true);
+    expect(await run(fail({ code: 1, stderr: 'MCP server chort already exists in local config\n' }))).toEqual({ outcome: 'failed', message: 'Could not verify existing Claude Code MCP server' });
+    expect(await runConnect(spec, { env, home, exists: () => false, exec: vi.fn() })).toEqual({ outcome: 'missing' });
+    expect(await run(fail({ code: 'ENOENT' }))).toEqual({ outcome: 'missing' });
+    expect(await run(fail({ code: 2, stderr: '\nerror: unknown option --transport\nusage: ...' }))).toEqual({ outcome: 'failed', message: 'error: unknown option --transport' });
+    expect(await run(fail({ killed: true, signal: 'SIGTERM', stderr: '' }))).toEqual({ outcome: 'failed', message: 'Timed out' });
+  });
+
+  it.each(['claude', 'codex'])('installs the bundled skill for %s without overwriting an edited copy', async bin => {
+    const root = await mkdtemp(join(tmpdir(), 'chort-skill-'));
+    const skillSource = join(root, 'SKILL.md');
+    const config = join(root, bin);
+    const target = join(config, 'skills/chort/SKILL.md');
+    const calls: string[][] = [];
+    const exec = vi.fn(async (_path: string, args: string[]) => {
+      calls.push(args);
+      if (args[1] === 'get') throw Object.assign(Error(`No MCP server named '${args[2]}' found.`), { code: 1 });
+      return { stdout: 'Added', stderr: '' };
+    });
+    const options = { env: { ...env, CODEX_HOME: config, CLAUDE_CONFIG_DIR: config }, home: root, exists: () => true, exec, skillSource };
+    const args = bin === 'codex' ? ['mcp', 'add', 'chort', '--url', 'http://x/mcp'] : ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://x/mcp'];
+    try {
+      await writeFile(skillSource, '---\nname: chort\n---\n');
+      expect(await runConnect({ bin, args }, options)).toEqual({ outcome: 'connected' });
+      expect(await readFile(target, 'utf8')).toBe('---\nname: chort\n---\n');
+      await writeFile(skillSource, '---\nname: chort\n---\nupdated');
+      expect(await runConnect({ bin, args }, options)).toEqual({ outcome: 'connected' });
+      expect(await readFile(target, 'utf8')).toBe('---\nname: chort\n---\nupdated');
+      await writeFile(target, 'user edits');
+      expect(await runConnect({ bin, args }, options)).toEqual({ outcome: 'failed', message: `MCP configured; customized chort skill kept at ${target}` });
+      expect(await readFile(target, 'utf8')).toBe('user edits');
+      if (bin === 'codex') expect(calls[0]).toEqual(['mcp', 'get', 'chort', '--json']);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('leaves an existing Codex registration untouched and reports a skill write failure', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chort-skill-'));
+    const source = join(root, 'SKILL.md');
+    const config = join(root, 'codex');
+    const args = ['mcp', 'add', 'chort', '--url', 'http://x/mcp'];
+    const exec = vi.fn(async (_path: string, _args: string[]) => ({ stdout: '{"name":"chort","transport":{"url":"http://x/mcp"}}', stderr: '' }));
+    try {
+      await writeFile(source, 'skill');
+      await mkdir(join(config, 'skills'), { recursive: true });
+      await writeFile(join(config, 'skills/chort'), 'blocked');
+      const result = await runConnect({ bin: 'codex', args }, { env: { ...env, CODEX_HOME: config }, home: root, exists: () => true, exec, skillSource: source });
+      expect(result.outcome).toBe('failed');
+      expect(result.message).toBe(`MCP configured; existing chort skill could not be read at ${join(config, 'skills/chort/SKILL.md')}`);
+      expect(exec).toHaveBeenCalledTimes(1);
+      expect(exec.mock.calls[0][1]).toEqual(['mcp', 'get', 'chort', '--json']);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('rejects stale MCP URLs while preserving the existing registrations', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chort-existing-'));
+    const config = join(root, 'claude');
+    const claudeExec = vi.fn(async () => { throw Object.assign(Error('exists'), { code: 1, stderr: 'MCP server chort already exists in user config' }); });
+    const codexExec = vi.fn(async () => ({ stdout: '{"transport":{"url":"http://127.0.0.1:1/old"}}', stderr: '' }));
+    try {
+      await mkdir(config);
+      await writeFile(join(config, '.claude.json'), JSON.stringify({ mcpServers: { chort: { type: 'http', url: 'http://127.0.0.1:1/old' }, unrelated: { command: 'keep' } } }));
+      const claude = await runConnect({ bin: 'claude', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:2/mcp'] }, { env: { ...env, CLAUDE_CONFIG_DIR: config }, home: root, exists: () => true, exec: claudeExec });
+      const codex = await runConnect({ bin: 'codex', args: ['mcp', 'add', 'chort', '--url', 'http://127.0.0.1:2/mcp'] }, { env, home: root, exists: () => true, exec: codexExec });
+      expect(claude).toMatchObject({ outcome: 'failed', message: expect.stringContaining('claude mcp remove chort') });
+      expect(codex).toMatchObject({ outcome: 'failed', message: expect.stringContaining('codex mcp remove chort') });
+      expect(codexExec).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(await readFile(join(config, '.claude.json'), 'utf8')).mcpServers.unrelated).toEqual({ command: 'keep' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('reuses legacy aiui registrations without adding a duplicate server', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chort-existing-'));
+    const claudeExec = vi.fn();
+    const codexExec = vi.fn(async (_path: string, args: string[]) => {
+      if (args[2] === 'chort') throw Object.assign(Error("No MCP server named 'chort' found."), { code: 1 });
+      return { stdout: '{"transport":{"url":"http://127.0.0.1:2/mcp"}}', stderr: '' };
+    });
+    try {
+      await writeFile(join(root, '.claude.json'), JSON.stringify({ mcpServers: { aiui: { type: 'http', url: 'http://127.0.0.1:2/mcp' } } }));
+      const claude = await runConnect({ bin: 'claude', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:2/mcp/claude-code'] }, { env, home: root, exists: () => true, exec: claudeExec });
+      const codex = await runConnect({ bin: 'codex', args: ['mcp', 'add', 'chort', '--url', 'http://127.0.0.1:2/mcp/codex'] }, { env, home: root, exists: () => true, exec: codexExec });
+      expect(claude).toEqual({ outcome: 'already' });
+      expect(codex).toEqual({ outcome: 'already' });
+      expect(claudeExec).not.toHaveBeenCalled();
+      expect(codexExec).toHaveBeenCalledTimes(2);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('derives today\'s copy commands from the argument arrays', () => {
+    const url = 'http://127.0.0.1:4100/mcp';
+    expect(clients.map(client => command(client, url))).toEqual([
+      'claude mcp add --scope user --transport http chort http://127.0.0.1:4100/mcp/claude-code',
+      'codex mcp add chort --url http://127.0.0.1:4100/mcp/codex',
+    ]);
+  });
+
+  it('builds install links and configs from fixed templates and the server URL', () => {
+    const url = 'http://127.0.0.1:4100/mcp';
+    const byId = Object.fromEntries(apps.map(app => [app.id, app]));
+    const cursor = new URL(byId.cursor.link!(url));
+    expect(`${cursor.protocol}//${cursor.host}${cursor.pathname}`).toBe('cursor://anysphere.cursor-deeplink/mcp/install');
+    expect(cursor.searchParams.get('name')).toBe('chort');
+    expect(JSON.parse(Buffer.from(cursor.searchParams.get('config')!, 'base64').toString())).toEqual({ url });
+    expect(byId.vscode.link!(url)).toBe(`vscode:mcp/install?${encodeURIComponent('{"name":"chort","type":"http","url":"http://127.0.0.1:4100/mcp"}')}`);
+    expect(JSON.parse(byId.vscode.config(url))).toEqual({ servers: { chort: { type: 'http', url } } });
+    expect(JSON.parse(byId.opencode.config(url)).mcp.servers.chort).toEqual({ type: 'remote', url, oauth: false });
+    expect(JSON.parse(byId['gemini-cli'].config(url))).toEqual({ mcpServers: { chort: { httpUrl: url } } });
+    expect(installed({ app: 'Cursor.app' }, { home, exists: path => path === join(home, 'Applications/Cursor.app') })).toBe(true);
+    expect(installed({ bin: 'gemini' }, { env: { PATH: join(home, 'a') }, home, exists: () => false })).toBe(false);
+  });
+
+  it('includes version-manager bin directories in searchDirs and expands nvm/fnm newest-first', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chort-dirs-'));
+    try {
+      await mkdir(join(root, '.nvm/versions/node/v18.19.0/bin'), { recursive: true });
+      await mkdir(join(root, '.nvm/versions/node/v22.14.0/bin'), { recursive: true });
+      await mkdir(join(root, '.local/share/fnm/node-versions/v20.11.0/installation/bin'), { recursive: true });
+      await mkdir(join(root, 'Library/Application Support/fnm/node-versions/v22.0.0/installation/bin'), { recursive: true });
+      const dirs = searchDirs({}, root);
+      expect(dirs).toContain(join(root, '.volta/bin'));
+      expect(dirs).toContain(join(root, '.local/share/mise/shims'));
+      expect(dirs).toContain(join(root, '.asdf/shims'));
+      expect(dirs).toContain(join(root, '.bun/bin'));
+      const nvm22 = dirs.indexOf(join(root, '.nvm/versions/node/v22.14.0/bin'));
+      const nvm18 = dirs.indexOf(join(root, '.nvm/versions/node/v18.19.0/bin'));
+      expect(nvm22).toBeGreaterThan(-1);
+      expect(nvm18).toBeGreaterThan(nvm22);
+      expect(dirs).toContain(join(root, '.local/share/fnm/node-versions/v20.11.0/installation/bin'));
+      expect(dirs).toContain(join(root, 'Library/Application Support/fnm/node-versions/v22.0.0/installation/bin'));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('tells new agents apart by the client name they send', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chort-connect-'));
+    try {
+      const state = createWorkspaceState(root); await state.load();
+      const agents = createAgents({ events: createEvents(), state, installed: () => false });
+      expect([
+        'cursor-vscode', 'Visual Studio Code', 'opencode', 'gemini-cli-mcp-client', 'claude-code',
+        'Antigravity', 'antigravity-vscode', 'Windsurf', 'windsurf-vscode',
+        'Claude Desktop', 'claude-ai', 'Zed', 'zed-editor', 'customized-tool',
+      ].map(name => agents.identify(name).id)).toEqual([
+        'cursor', 'vscode', 'opencode', 'gemini-cli', 'claude-code',
+        'antigravity', 'antigravity', 'windsurf', 'windsurf',
+        'claude-desktop', 'claude-desktop', 'zed', 'zed', 'agent',
+      ]);
+      expect(agents.connect('http://x/mcp').map(row => row.found)).toEqual([false, false]);
+      const byId = Object.fromEntries(agents.apps('http://127.0.0.1:4117/mcp').map(app => [app.id, app]));
+      expect(JSON.parse(byId.antigravity.config)).toEqual({ mcpServers: { chort: { serverUrl: 'http://127.0.0.1:4117/mcp' } } });
+      expect(JSON.parse(byId.windsurf.config)).toEqual({ mcpServers: { chort: { serverUrl: 'http://127.0.0.1:4117/mcp' } } });
+      expect(JSON.parse(byId['claude-desktop'].config)).toEqual({ mcpServers: { chort: { type: 'http', url: 'http://127.0.0.1:4117/mcp' } } });
+      expect(JSON.parse(byId.zed.config)).toEqual({ context_servers: { chort: { url: 'http://127.0.0.1:4117/mcp' } } });
+      expect(byId.zed.lastSeen).toBeNull();
+      await agents.seen(agents.identify('Zed'));
+      expect(agents.apps('http://127.0.0.1:4117/mcp').find(app => app.id === 'zed')?.lastSeen).toEqual(expect.any(String));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('ticks a connect step only on evidence, and a later step proves the earlier ones', () => {
+    expect(connectSteps(false, false, false)).toEqual(['current', 'todo', 'todo']);
+    expect(connectSteps(true, false, false)).toEqual(['done', 'current', 'todo']);
+    expect(connectSteps(false, true, false)).toEqual(['done', 'done', 'current']);
+    expect(connectSteps(false, false, true)).toEqual(['done', 'done', 'done']);
+  });
+
+  it('refuses unknown ids and runs only the known client with the server URL', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chort-connect-'));
+    try {
+      const state = createWorkspaceState(root); await state.load();
+      const fake = vi.fn(async () => ({ outcome: 'connected' as const }));
+      const agents = createAgents({ events: createEvents(), state, root, run: fake });
+      await expect(agents.register('rm', 'http://127.0.0.1:1/mcp')).rejects.toThrow('Unknown agent');
+      await expect(agents.register('__proto__', 'http://127.0.0.1:1/mcp')).rejects.toThrow('Unknown agent');
+      expect(fake).not.toHaveBeenCalled();
+      await agents.register('codex', 'http://127.0.0.1:1/mcp');
+      expect(fake).toHaveBeenCalledWith({ bin: 'codex', args: ['mcp', 'add', 'chort', '--url', 'http://127.0.0.1:1/mcp/codex'] }, { skillSource: join(root, 'skills/chort/SKILL.md') });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('accepts agents.connect only from the app\'s own origin', async () => {
+    const api = vi.fn(async () => ({ body: { outcome: 'connected' } }));
+    const server = await createHttp({ port: 0, api });
+    const port = (server.address() as AddressInfo).port;
+    const post = (path: string, headers: Record<string, string>) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{"id":"codex"}' });
+    try {
+      expect((await post('/api/agents.connect', {})).status).toBe(403);
+      expect((await post('/api/agents%2Econnect', {})).status).toBe(403);
+      expect((await post('/api/agents.connect', { origin: 'https://evil.test' })).status).toBe(403);
+      expect(api).not.toHaveBeenCalled();
+      expect((await post('/api/agents.connect', { origin: `http://127.0.0.1:${port}` })).status).toBe(200);
+      expect((await post('/api/agents.list', {})).status).toBe(200);
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
+});

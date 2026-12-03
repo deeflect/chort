@@ -1,0 +1,64 @@
+import { McpServer, createMcpHandler, CLIENT_INFO_META_KEY } from '@modelcontextprotocol/server';
+import { toNodeHandler } from '@modelcontextprotocol/node';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { createToolRegistry } from './tools/registry.ts';
+import type { createAgents } from './agents.ts';
+import { capText } from './tools/contract.ts';
+import { READ_BUDGET } from '../shared/config.ts';
+
+const instructions = 'chort is a design canvas whose document is real HTML and CSS; sizes are CSS pixels. A call without fileId uses the session or editor focused file; once you know the .chort fileId, pass fileId explicitly on every file-scoped call. A new project gets its own named file (open_file({name}) creates and opens it; manage_resources renames or organizes files/folders) and named pages (update_pages); never leave work in an Untitled file or a "Page 1". Loop: get_basic_info, then follow its hints and the file\'s tokens, fonts and boards. Save or update tokens with set_tokens (upserts, supports bind: true; prefer shadcn semantic names like --background, --foreground, --primary, --border, --radius) or import_tokens from an app\'s CSS, and call get_font_family_info before styling type. Build one section per write_html: HTML with inline CSS under an artboard or frame, not JSX; name sections with layer-name. The warnings a write returns are the design check for what it wrote. Then get_screenshot (WebP by default) and fix in place — batch related edits into one update_styles, set_text_content, set_image, rename_nodes, manage_states or write_html replace (keeps IDs, works on leaf nodes too). Batch reads with get_node_info({nodeIds}) and get_computed_styles. Before finishing, run check_design on the whole board; it also flags spread, off-token colours and component instance restyles. To port boards to code, call export_handoff (pass nodeId for one board or nodeIds for many in one bundle, and format: "shadcn" for Tailwind v4 / shadcn/ui targets) and follow its HANDOFF.md. Writes are atomic, cancellable, and accept expectedRev for conflict safety. A rejected call lists the accepted keys and an example; a cut read lists the next calls. Read get_guide({topic: "guide"}) only if the chort skill is not loaded.';
+
+export const CORE_TOOLS = new Set([
+  'open_file', 'get_basic_info', 'get_tree_summary', 'get_node_info', 'get_computed_styles',
+  'find_nodes', 'get_screenshot', 'get_jsx', 'get_guide', 'get_font_family_info',
+  'create_artboard', 'write_html', 'update_styles', 'set_text_content', 'set_image',
+  'duplicate_nodes', 'move_nodes', 'delete_nodes', 'rename_nodes', 'set_tokens', 'check_design',
+  'export_handoff', 'set_notes', 'import_tokens', 'list_comment_threads', 'get_comment_thread',
+  'set_comment_thread_status', 'create_component', 'create_instance', 'manage_states', 'get_tokens',
+  'create_page', 'update_pages', 'list_resources', 'manage_resources',
+]);
+
+const mutatingReads = new Set(['open_file', 'export', 'export_handoff', 'finish_working_on_nodes']);
+const destructive = new Set(['delete_nodes', 'archive_nodes', 'restore_checkpoint', 'manage_resources', 'detach_instance', 'write_html', 'set_tokens']);
+const idempotent = new Set(['finish_working_on_nodes', 'rename_nodes', 'set_notes', 'set_text_content', 'set_image', 'update_styles', 'set_comment_thread_status', 'update_pages', 'arrange_pages']);
+const openWorld = new Set(['snapshot_url', 'compare_url', 'write_html', 'update_styles', 'set_image', 'import_paper', 'get_font_family_info', 'export_handoff']);
+
+function annotations(tool: ReturnType<typeof createToolRegistry>['tools'][number]) {
+  const readOnlyHint = tool.kind !== 'write' && !mutatingReads.has(tool.name);
+  return { readOnlyHint, destructiveHint: destructive.has(tool.name), idempotentHint: readOnlyHint || idempotent.has(tool.name), openWorldHint: openWorld.has(tool.name) };
+}
+
+const pathClient = (pathname: string) => pathname.endsWith('/codex') ? 'Codex' : /\/claude(?:-code)?$/.test(pathname) ? 'Claude Code' : undefined;
+
+export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry>; agents?: ReturnType<typeof createAgents>; version?: string }) {
+  const handler = createMcpHandler(request => {
+    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.1.0' }, { instructions, capabilities: { tools: {} } });
+    const url = request.requestInfo ? new URL(request.requestInfo.url) : undefined;
+    const exposed = url?.searchParams.get('profile') === 'core'
+      ? deps.registry.tools.filter(tool => CORE_TOOLS.has(tool.name))
+      : deps.registry.tools;
+    const sessionId = request.requestInfo?.headers.get('mcp-session-id')?.trim() || undefined;
+    // Publish the tool's JSON Schema but let every argument through: the registry's call path validates and explains failures.
+    for (const tool of exposed) server.registerTool(tool.name, { description: tool.description, annotations: annotations(tool), inputSchema: { '~standard': { ...tool.schema['~standard'], validate: (value: unknown) => ({ value }) } } as typeof tool.schema }, async (args, ctx) => {
+      const envelope = ctx.mcpReq.envelope as Record<string, { name?: string }> | undefined;
+      const pathname = url?.pathname ?? '';
+      const client = envelope?.[CLIENT_INFO_META_KEY]?.name ?? pathClient(pathname);
+      try {
+        const result = await deps.registry.call(tool.name, args, client, ctx.mcpReq.signal, sessionId);
+        return { content: [{ type: 'text' as const, text: result.text }, ...(result.images ?? []).map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }))] };
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text' as const, text: capText((error as Error).message, READ_BUDGET) }] };
+      }
+    });
+    return server;
+  });
+  const node = toNodeHandler(handler);
+  let loggedSeen = false;
+  return (req: IncomingMessage, res: ServerResponse) => {
+    // Opening a session counts as connected, not only the first tool call: Claude Code loads tools lazily and may never call one.
+    // Apps on the base URL are still named at their first call, since only their clientInfo identifies them.
+    const client = req.method === 'POST' ? pathClient(new URL(req.url ?? '/', 'http://local').pathname) : undefined;
+    if (client && deps.agents) void deps.agents.seen(deps.agents.identify(client)).catch(error => { if (!loggedSeen) console.error('Agent registration failed:', error); loggedSeen = true; });
+    return node(req, res);
+  };
+}

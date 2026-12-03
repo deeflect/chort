@@ -1,0 +1,333 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { ASSET_MAX_BYTES, ASSET_FETCH_TIMEOUT, VIDEO_MAX_BYTES } from '../shared/config.ts';
+import { isDocumentPath } from '../shared/document-path.ts';
+import { assertPublicUrl, pinnedLookup } from './network.ts';
+
+const mimeByExt: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
+  svg: 'image/svg+xml', ico: 'image/x-icon',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+};
+const mimeAliases: Record<string, keyof typeof mimeByExt> = {
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg',
+  'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg',
+  'image/x-icon': 'ico', 'image/vnd.microsoft.icon': 'ico', 'image/ico': 'ico', 'image/icon': 'ico',
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
+};
+export const isSupportedMediaMime = (mime: string) => Object.hasOwn(mimeAliases, mime.split(';')[0].trim().toLowerCase());
+const STYLE_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi;
+// Size cap by kind: video files get the larger one; the message names the cap that was hit.
+export const assetLimit = (video: boolean) => video ? { max: VIDEO_MAX_BYTES, error: 'Video exceeds 100 MB' } : { max: ASSET_MAX_BYTES, error: 'Image exceeds 10 MB' };
+type Fetch = typeof fetch;
+
+function pinnedFetch(url: URL, addresses: string[], signal: AbortSignal): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
+      agent: false,
+      ...{ autoSelectFamily: true },
+      signal,
+      lookup: pinnedLookup(addresses),
+    }, response => {
+      try {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(response.headers)) {
+          if (Array.isArray(value)) for (const item of value) headers.append(name, item);
+          else if (value !== undefined) headers.set(name, value);
+        }
+        const status = response.statusCode ?? 500;
+        resolve(new Response([204, 205, 304].includes(status) ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers }));
+      } catch (error) {
+        response.destroy();
+        reject(error);
+      }
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+function isSvgBytes(bytes: Uint8Array): boolean {
+  if (bytes.length === 0 || bytes.length > ASSET_MAX_BYTES || bytes.includes(0)) return false;
+  const text = Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, '');
+  if (/<!entity\b/i.test(text)) return false;
+  let head = text.replace(/^(?:\s+|<\?xml\b[^?]*\?>|<!--[\s\S]*?-->)+/i, '');
+  if (/^<!doctype\s+svg\b[^>\[]*>/i.test(head)) head = head.replace(/^<!doctype\s+svg\b[^>\[]*>/i, '').replace(/^(?:\s+|<!--[\s\S]*?-->)+/, '');
+  if (!/^<svg(?:\s|>|\/)/i.test(head)) return false;
+  return /<\/svg\s*>/i.test(head) || /^<svg\b[^>]*\/>/i.test(head);
+}
+
+function sanitizeSvgCss(css: string): string {
+  return css
+    .replace(/@import[^;]*;?/gi, '')
+    .replace(/expression\s*\([^)]*\)/gi, 'none')
+    .replace(/(?:javascript|vbscript)\s*:/gi, '')
+    .replace(/(?:behavior|-moz-binding)\s*:[^;]*;?/gi, '')
+    .replace(STYLE_URL, (full, q1?: string, q2?: string, q3?: string) => {
+      const target = (q1 ?? q2 ?? q3 ?? '').trim();
+      return /^#[\w-]+$/.test(target) ? full : 'none';
+    });
+}
+
+function sanitizeSvgBytes(bytes: Uint8Array): Uint8Array {
+  let svg = Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, '');
+  if (/<!entity\b/i.test(svg) || /<!doctype\b[^>\[]*\[/i.test(svg)) throw new Error('Unsupported image or video');
+  svg = svg.replace(/<!doctype\b[^>]*>/gi, '').replace(/<\?(?!xml(?:\s|\?>))[\s\S]*?\?>/gi, '');
+  const forbidden = ['script', 'foreignObject', 'iframe', 'object', 'embed', 'applet', 'base', 'meta', 'link', 'handler', 'listener'];
+  for (let pass = 0; pass < 10; pass++) {
+    const before = svg;
+    for (const tag of forbidden) {
+      svg = svg.replace(new RegExp(`<(?:[\\w-]+:)?${tag}\\b[^>]*>[\\s\\S]*?<\\/(?:[\\w-]+:)?${tag}\\s*>`, 'gi'), '');
+      svg = svg.replace(new RegExp(`<(?:[\\w-]+:)?${tag}\\b[^>]*\\/?>`, 'gi'), '');
+    }
+    svg = svg.replace(/<(?:[\w-]+:)?(?:animate|set)\b[^>]*attributeName\s*=\s*(?:"[^"]*(?:href|^on)[^"]*"|'[^']*(?:href|^on)[^']*'|[^\s>]*(?:href|^on)[^\s>]*)[^>]*\/?>(?:<\/(?:[\w-]+:)?(?:animate|set)\s*>)?/gi, '');
+    if (svg === before) break;
+  }
+  svg = svg.replace(/<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi, (_all, attrs: string, css: string) => `<style${attrs}>${sanitizeSvgCss(css)}</style>`);
+  svg = svg.replace(/<([a-zA-Z][\w:-]*)((?:\s+[^<>]*?)?)(\s*\/?)>/g, (_all, tag: string, rawAttrs: string, close: string) => {
+    if (!rawAttrs) return `<${tag}${close}>`;
+    let attrs = '';
+    for (const match of rawAttrs.matchAll(/([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+      const name = match[1], lower = name.toLowerCase();
+      const val = match[2] ?? match[3] ?? match[4];
+      if (/^on[\w-]*$/.test(lower)) continue;
+      if (lower === 'style' && val !== undefined) { attrs += ` style="${sanitizeSvgCss(val).replace(/"/g, '&quot;')}"`; continue; }
+      if (['href', 'xlink:href', 'src', 'action', 'formaction'].includes(lower)) {
+        const trimmed = (val ?? '').trim();
+        const safeRef = /^#[\w-]+$/.test(trimmed) || /^data:image\/(?:png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon|ico|icon);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed);
+        if (!safeRef) continue;
+      } else if (val !== undefined && /url\s*\(/i.test(val)) {
+        const urls = [...val.matchAll(STYLE_URL)];
+        if (!urls.length || !urls.every(m => /^#[\w-]+$/.test((m[1] ?? m[2] ?? m[3] ?? '').trim()))) continue;
+      }
+      attrs += val === undefined ? ` ${name}` : ` ${name}="${val.replace(/"/g, '&quot;')}"`;
+    }
+    return `<${tag}${attrs}${close}>`;
+  });
+  svg = svg.replace(/<svg\b([^>]*)>/i, (full, attrs: string) => /\bxmlns\s*=/i.test(attrs) ? full : `<svg xmlns="http://www.w3.org/2000/svg"${attrs}>`);
+  const cleaned = Buffer.from(svg, 'utf8');
+  if (!isSvgBytes(cleaned)) throw new Error('Unsupported image or video');
+  return cleaned;
+}
+
+function decodeDataImage(src: string): { bytes: Uint8Array; mime: string } {
+  const comma = src.indexOf(',');
+  if (comma < 0) throw new Error('Invalid data image URL');
+  const parts = src.slice(5, comma).split(';');
+  const mime = parts[0].trim().toLowerCase();
+  if (!mime.startsWith('image/') || !Object.hasOwn(mimeAliases, mime)) throw new Error('Unsupported image content type');
+  const base64 = parts.slice(1).some(part => part.trim().toLowerCase() === 'base64');
+  const payload = src.slice(comma + 1);
+  let bytes: Uint8Array;
+  if (base64) {
+    const unescaped = payload.includes('%')
+      ? payload.replace(/(?:%[0-9a-fA-F]{2})+/g, m => { try { return decodeURIComponent(m); } catch { return m; } })
+      : payload;
+    const clean = unescaped.replace(/\s+/g, '');
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean) || clean.length % 4 === 1) throw new Error('Invalid data image URL');
+    if (Math.floor(clean.length * 3 / 4) > ASSET_MAX_BYTES) throw new Error('Image exceeds 10 MB');
+    bytes = Buffer.from(clean, 'base64');
+  } else {
+    if (payload.length > ASSET_MAX_BYTES * 3) throw new Error('Image exceeds 10 MB');
+    // Percent escapes are bytes, and unescaped text is UTF-8.
+    const decoded = Buffer.from(payload, 'utf8');
+    const hex = '0123456789abcdef';
+    let end = 0;
+    for (let i = 0; i < decoded.length; i++) {
+      if (decoded[i] === 0x25 && i + 2 < decoded.length) {
+        const high = hex.indexOf(String.fromCharCode(decoded[i + 1]).toLowerCase());
+        const low = hex.indexOf(String.fromCharCode(decoded[i + 2]).toLowerCase());
+        if (high >= 0 && low >= 0) {
+          decoded[end++] = high * 16 + low;
+          i += 2;
+          continue;
+        }
+      }
+      decoded[end++] = decoded[i];
+    }
+    bytes = decoded.subarray(0, end);
+  }
+  if (bytes.length > ASSET_MAX_BYTES) throw new Error('Image exceeds 10 MB');
+  return { bytes, mime };
+}
+
+export async function ingestStyleUrls(value: string, ingest: (url: string) => Promise<{ url: string }>, options?: { dataOnly?: boolean }): Promise<string> {
+  const matches = [...value.matchAll(STYLE_URL)];
+  if (!matches.length) return value;
+  let out = '', last = 0;
+  for (const match of matches) {
+    const start = match.index!, raw = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    out += value.slice(last, start);
+    if (!raw || raw.startsWith('assets/') || raw.startsWith('#') || raw.startsWith('var(') || (options?.dataOnly && !/^data:image\//i.test(raw))) {
+      out += match[0];
+    } else {
+      const ingested = await ingest(raw);
+      out += `url(${ingested.url})`;
+    }
+    last = start + match[0].length;
+  }
+  return out + value.slice(last);
+}
+
+function imageType(bytes: Uint8Array): keyof typeof mimeByExt | null {
+  if (bytes.length >= 8 && bytes.subarray(0, 8).every((byte, i) => byte === [137, 80, 78, 71, 13, 10, 26, 10][i])) return 'png';
+  if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'jpg';
+  if (bytes.length >= 12 && String.fromCharCode(...bytes.subarray(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.subarray(8, 12)) === 'WEBP') return 'webp';
+  if (bytes.length >= 6 && /^GIF8[79]a$/.test(String.fromCharCode(...bytes.subarray(0, 6)))) return 'gif';
+  if (bytes.length >= 22 && bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0) {
+    const count = bytes[4] | (bytes[5] << 8);
+    if (count >= 1 && bytes.length >= 6 + count * 16) return 'ico';
+  }
+  if (bytes.length >= 12 && String.fromCharCode(...bytes.subarray(4, 8)) === 'ftyp') return String.fromCharCode(...bytes.subarray(8, 12)) === 'qt  ' ? 'mov' : 'mp4';
+  // EBML is shared with Matroska; the DocType string near the start tells webm apart.
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3 && String.fromCharCode(...bytes.subarray(4, 64)).includes('webm')) return 'webm';
+  if (isSvgBytes(bytes)) return 'svg';
+  return null;
+}
+
+function inside(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+export function createAssets({ root, fetch: request, resolveHost }: { root: string; fetch?: Fetch; resolveHost?: (host: string) => Promise<string[]> }) {
+  const workspace = resolve(root);
+  const realWorkspace = realpath(workspace);
+  async function fileDirectory(fileDir: string) {
+    const dir = await realpath(fileDir);
+    if (!inside(await realWorkspace, dir) || !isDocumentPath(dir)) throw new Error('File is outside the workspace');
+    return dir;
+  }
+  async function ingestBytes(bytes: Uint8Array, fileDir: string, mime?: string) {
+    const ext = imageType(bytes);
+    const cleanMime = mime?.split(';')[0].trim().toLowerCase();
+    if (!ext || (cleanMime && mimeAliases[cleanMime] !== ext)) throw new Error('Unsupported image or video');
+    const limit = assetLimit(mimeByExt[ext].startsWith('video/'));
+    if (bytes.length > limit.max) throw new Error(limit.error);
+    if (ext === 'svg') {
+      bytes = sanitizeSvgBytes(bytes);
+      if (bytes.length > limit.max) throw new Error(limit.error);
+    }
+    const dir = join(await fileDirectory(fileDir), 'assets');
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    const path = join(dir, `${hash}.${ext}`);
+    await mkdir(dir, { recursive: true });
+    if (await realpath(dir) !== dir) throw new Error('Asset directory is a symlink');
+    try {
+      if (await realpath(path) === path && (await stat(path)).isFile()) {
+        return { hash, path, mime: mimeByExt[ext], url: `assets/${hash}.${ext}` };
+      }
+    } catch { /* file does not exist yet */ }
+    const temp = join(dir, `.${randomUUID()}.tmp`);
+    try {
+      await writeFile(temp, bytes, { flag: 'wx' });
+      await rename(temp, path);
+    } finally { await rm(temp, { force: true }); }
+    return { hash, path, mime: mimeByExt[ext], url: `assets/${hash}.${ext}` };
+  }
+  async function ingest(src: string, fileDir: string, signal?: AbortSignal, allowedLocalOrigin?: string) {
+    if (/^data:/i.test(src)) {
+      const { bytes, mime } = decodeDataImage(src);
+      return ingestBytes(bytes, fileDir, mime);
+    }
+    if (/^https?:\/\//i.test(src)) {
+      let url = new URL(src);
+      const deadline = AbortSignal.timeout(ASSET_FETCH_TIMEOUT);
+      const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+      for (let redirects = 0; redirects <= 5; redirects++) {
+        const addresses = await assertPublicUrl(url, allowedLocalOrigin, resolveHost);
+        const response = request ? await request(url, { redirect: 'manual', signal: combined }) : await pinnedFetch(url, addresses, combined);
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location');
+          await response.body?.cancel();
+          if (!location) throw new Error('Image redirect has no location');
+          url = new URL(location, url);
+          continue;
+        }
+        if (!response.ok) { await response.body?.cancel(); throw new Error(`Image fetch failed: ${response.status}`); }
+        const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+        if (!mime || !Object.hasOwn(mimeAliases, mime)) { await response.body?.cancel(); throw new Error('Unsupported image content type'); }
+        const limit = assetLimit(mime.startsWith('video/'));
+        if (Number(response.headers.get('content-length')) > limit.max) { await response.body?.cancel(); throw new Error(limit.error); }
+        const reader = response.body?.getReader();
+        if (!reader) throw new Error('Image response has no body');
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.length;
+            if (size > limit.max) throw new Error(limit.error);
+            chunks.push(value);
+          }
+        } finally { await reader.cancel().catch(() => {}); }
+        return ingestBytes(Buffer.concat(chunks), fileDir, mime);
+      }
+      throw new Error('Too many image redirects');
+    }
+    let localSrc = src;
+    if (/^file:/i.test(src)) {
+      try { localSrc = fileURLToPath(src); }
+      catch { throw new Error(`Unsupported image source "${src}"; use a file path inside the chort workspace (${workspace}), a data:image/... URL, or a public https:// URL`); }
+    } else if (/^[a-z][a-z0-9+.-]*:/i.test(src) && !isAbsolute(src)) {
+      throw new Error(`Unsupported image source "${src}"; use a file path inside the chort workspace (${workspace}), a data:image/... URL, or a public https:// URL`);
+    }
+    const ws = await realWorkspace;
+    const dir = await fileDirectory(fileDir);
+    let source: string;
+    if (isAbsolute(localSrc)) {
+      source = await realpath(localSrc);
+    } else {
+      try { source = await realpath(resolve(dir, localSrc)); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        source = await realpath(resolve(ws, localSrc));
+      }
+    }
+    if (!inside(ws, source)) throw new Error(`Image is outside the chort workspace (${workspace}); copy it into the workspace or pass a data:image/... URL or public https:// URL`);
+    const head = new Uint8Array(64);
+    const handle = await open(source);
+    try { await handle.read(head, 0, 64, 0); } finally { await handle.close(); }
+    const limit = assetLimit(!!mimeByExt[imageType(head) ?? '']?.startsWith('video/'));
+    if ((await stat(source)).size > limit.max) throw new Error(limit.error);
+    return ingestBytes(await readFile(source), dir);
+  }
+  async function resolveAsset(fileDir: string, hash: string, ext?: string) {
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('Invalid asset hash');
+    const dir = join(await fileDirectory(fileDir), 'assets');
+    if (ext !== undefined) {
+      if (!Object.hasOwn(mimeByExt, ext)) throw new Error('Asset not found');
+      const path = join(dir, `${hash}.${ext}`);
+      try {
+        const actual = await realpath(path);
+        if (actual === path) return { path: actual, mime: mimeByExt[ext] };
+      } catch { /* not found with this extension */ }
+      throw new Error('Asset not found');
+    }
+    for (const candidate of Object.keys(mimeByExt)) {
+      const path = join(dir, `${hash}.${candidate}`);
+      try {
+        const actual = await realpath(path);
+        if (actual === path) return { path: actual, mime: mimeByExt[candidate] };
+      } catch { /* try the next supported format */ }
+    }
+    throw new Error('Asset not found');
+  }
+  // The file's `.cache/exports`, refused when the file, `.cache` or `exports` leads outside through a link.
+  async function exportsDir(fileDir: string) {
+    const cache = join(await fileDirectory(fileDir), '.cache');
+    try { if ((await lstat(cache)).isSymbolicLink()) throw Error('Unsafe export path'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const folder = join(cache, 'exports');
+    await mkdir(folder, { recursive: true });
+    if (await realpath(folder) !== folder) throw Error('Unsafe export path');
+    return folder;
+  }
+  return { ingest, ingestBytes, resolve: resolveAsset, exportsDir };
+}

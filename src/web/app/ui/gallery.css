@@ -1,0 +1,20 @@
+/* Dev gallery (/#gallery), not product UI. */
+.gallery { display: flex; flex-direction: column; gap: var(--spacing-6); height: 100%; overflow: auto; padding: var(--spacing-8); background: var(--color-canvas); }
+.gallery-group { display: flex; flex-direction: column; gap: var(--spacing-3); }
+.gallery-title { margin: 0; font: inherit; color: var(--color-fg-3); }
+.gallery-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--spacing-4); }
+.gallery-cell { display: flex; flex-direction: column; gap: var(--spacing-2); min-width: 0; }
+.gallery-sample { display: flex; align-items: center; min-height: var(--container-float); }
+.gallery-label { color: var(--color-fg-3); font-family: var(--font-code); font-size: var(--text-mono); line-height: var(--leading-mono); }
+.gallery-slot { grid-column: 1 / -1; height: calc(12 * var(--container-row)); }
+.gallery-board { position: relative; width: var(--container-layers); height: calc(4 * var(--container-row)); background: var(--color-bg); }
+.gallery-dialog { width: var(--container-panel); }
+.gallery-dialog .shortcuts-title { flex: 1; }
+.gallery-row-field { width: var(--container-field); }
+.gallery-slider { display: flex; align-items: center; gap: var(--spacing-2); }
+.gallery-slider .slider { flex: 1; }
+.swatch.gallery-swatch-empty { box-shadow: inset 0 0 0 1px var(--color-line-strong); } /* gallery only: the app's empty swatch is all but invisible, this marks where it sits */
+.gallery-lead { color: var(--color-fg-3); font-size: var(--text-mono); }
+.gallery-tabs { display: flex; }
+.gallery-area, .gallery-tabs { width: 240px; } /* gallery demo width */
+.gallery-inline { width: var(--container-field); height: var(--container-tile); border-radius: var(--radius-xs); }

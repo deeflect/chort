@@ -1,0 +1,283 @@
+// Electron shell: runs the core in a utility process and shows its local page in one window.
+import { app, autoUpdater, BrowserWindow, Menu, dialog, ipcMain, shell, utilityProcess } from 'electron';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, release } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { setupUpdates } from './updates.mjs';
+import { menuTemplate, readMenuState, rendererOwnsShortcut } from './menu.mjs';
+import { acquireWorkspaceLock, releaseWorkspaceLock } from './lock.mjs';
+import { closeCore } from './close.mjs';
+import { createCoreLog } from './core-log.mjs';
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+// `npm run app:dev` runs as "chort Dev": its own profile and window, the same files and agent port as chort.
+if (!app.isPackaged) { app.setName('chort Dev'); app.setPath('userData', join(app.getPath('appData'), 'chort Dev')); }
+const root = app.isPackaged ? process.resourcesPath : join(here, '..');
+const workspace = (process.env.CHORT_WORKSPACE ?? process.env.AIUI_WORKSPACE) || join(app.getPath('documents'), 'chort');
+const stateFile = () => join(app.getPath('userData'), 'window.json');
+// Launch splash (#splash) and crash screen (#stopped), built by Vite next to the app page.
+const desktopPage = join(root, 'dist', 'desktop.html');
+const desktopUrl = pathToFileURL(desktopPage).href;
+
+const DEFAULT_PORT = 4117;
+const CLOSE_TIMEOUT_MS = 5_000;
+
+let server = null;
+let url = null;
+let boundPort = null;
+let win = null;
+let quitting = false;
+let checkForUpdates = null;
+let stderrTail = [];
+let workspaceMenu = null, canvasMenu = null, recent = [], stoppedMenu = false;
+let pendingMenuCommands = [];
+let menuSnapshot = '';
+const closing = new WeakSet();
+const coreLog = createCoreLog(() => app.getPath('logs'));
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => show());
+  app.on('window-all-closed', () => {}); // macOS: keep the app and the server running
+  app.on('activate', () => show());
+  app.on('before-quit', event => { if (server) { event.preventDefault(); closeServer(() => app.quit()); } });
+  app.whenReady().then(() => {
+    mkdirSync(workspace, { recursive: true });
+    if (!claimWorkspace()) return;
+    ipcHandlers();
+    startServer();
+    show();
+    refreshMenu();
+    checkForUpdates = setupUpdates({ app, autoUpdater, dialog, closeServer: done => closeServer(done, 'update') });
+  }).catch(error => { dialog.showErrorBox('chort could not start', error.message); app.exit(1); });
+}
+
+// chort and chort Dev share the workspace; two servers on the same files would overwrite each other's saves.
+function claimWorkspace() {
+  const lock = join(workspace, '.chort-open');
+  const held = acquireWorkspaceLock(lock, process.pid, app.getName());
+  if (held) {
+    dialog.showMessageBoxSync({ type: 'warning', message: `${held.name} is already open`, detail: `Quit ${held.name} first; both use the files in ${workspace}.`, buttons: ['OK'] });
+    app.exit(0); return false;
+  }
+  app.on('will-quit', () => releaseWorkspaceLock(lock, process.pid));
+  return true;
+}
+
+// Gives the open editor a brief window to commit any active text/inspector edit before the core shuts down.
+function flushWindow() {
+  if (!win || win.isDestroyed() || !workspaceMenu) return;
+  const id = String(Date.now()) + '-' + Math.random().toString(36).slice(2);
+  const target = win.webContents;
+  return new Promise(resolve => {
+    const finish = () => { clearTimeout(timer); ipcMain.off('chort:before-close-done', done); target.off('destroyed', finish); resolve(); };
+    const done = (event, token) => { if (event.sender === target && token === id) finish(); };
+    const timer = setTimeout(finish, 2_000);
+    ipcMain.on('chort:before-close-done', done);
+    target.once('destroyed', finish);
+    try { target.send('chort:before-close', id); } catch { finish(); }
+  });
+}
+
+// Both a normal quit and an update wait for the core to save and exit cleanly before closing the app.
+function closeServer(done, reason = 'quit') {
+  if (!server) { done(); return; }
+  if (quitting) return;
+  quitting = true;
+  coreLog(`Shutdown requested (${reason})`);
+  const child = server;
+  let exitCode;
+  const onExit = code => { exitCode = code; };
+  child.once('exit', onExit);
+  void closeCore(child, { dialog, show, beforeClose: flushWindow, timeout: CLOSE_TIMEOUT_MS }).then(result => {
+    child.off('exit', onExit);
+    if (result !== 'failed') {
+      closing.add(child);
+      if (server === child) server = null;
+      url = null;
+      boundPort = null;
+    }
+    quitting = false;
+    if (result === 'closed' || result === 'forced') done();
+    else if (result === 'crashed') dialog.showErrorBox('chort stopped', stderrTail.at(-1) || `The chort server exited with code ${exitCode}.`);
+  });
+}
+
+// The window shows #splash until the server reports its URL, and #stopped if it exits on its own (also before it was ever ready).
+function startServer() {
+  coreLog(`Starting core for chort ${app.getVersion()}`);
+  stderrTail = [];
+  boundPort = null;
+  const child = server = utilityProcess.fork(join(here, 'server.mjs'), [], {
+    env: { ...process.env, CHORT_WORKSPACE: workspace, CHORT_ROOT: root, CHORT_DESKTOP_LOCKED: '1', ...app.isPackaged && { CHORT_CHROME: join(root, 'chromium', 'Chromium.app', 'Contents', 'MacOS', 'Chromium') }, NODE_ENV: 'production' },
+    stdio: 'pipe', serviceName: 'chort server',
+  });
+  child.stdout.on('data', chunk => process.stdout.write(chunk));
+  child.stderr.on('data', chunk => process.stderr.write(chunk));
+  createInterface({ input: child.stderr, crlfDelay: Infinity }).on('line', line => {
+    coreLog(`stderr: ${line}`);
+    if (line.trim()) stderrTail.push(line.trim());
+    stderrTail.splice(0, stderrTail.length - 40);
+  });
+  child.once('error', (type, location) => coreLog(`Core crash: ${type} at ${location}`));
+  child.once('message', message => {
+    url = message.url;
+    try { boundPort = Number(new URL(message.url).port) || DEFAULT_PORT; } catch { boundPort = null; }
+    if (boundPort && boundPort !== DEFAULT_PORT) console.warn(`chort port ${DEFAULT_PORT} is in use; running on ${boundPort}`);
+    if (win) page(); else show();
+  });
+  child.once('exit', code => {
+    coreLog(`Core exited with code ${code} (${quitting || closing.has(child) ? 'shutdown requested' : 'unexpected exit'})`);
+    if (server === child) server = null;
+    if (quitting || closing.has(child)) return;
+    // A killed or crashed server may write nothing, so the exit code is the one line the Details card always has.
+    stderrTail.push(`Server exited with code ${code}`);
+    url = null;
+    boundPort = null;
+    refreshMenu();
+    if (BrowserWindow.getAllWindows().length === 0) return;
+    if (win) page(); else show();
+  });
+}
+
+function page() {
+  resetMenu();
+  if (url) void win.loadURL(url);
+  else void win.loadFile(desktopPage, { hash: server ? 'splash' : 'stopped' });
+}
+
+const appPage = target => { try { return target.split('#')[0] === desktopUrl || (!!url && new URL(target).origin === new URL(url).origin); } catch { return false; } };
+const redact = text => text.split(homedir()).join('~');
+
+function system() {
+  const run = (command, args, cwd) => { try { return execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).trim(); } catch { return ''; } };
+  let pkg = {};
+  try { pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch {}
+  const commit = (existsSync(join(root, '.git')) && run('git', ['rev-parse', '--short', 'HEAD'], root)) || (typeof pkg.commit === 'string' && pkg.commit) || 'unknown';
+  const name = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }[process.platform] ?? process.platform;
+  return { version: app.getVersion(), commit, os: `${name} ${(process.platform === 'darwin' && run('sw_vers', ['-productVersion'])) || release()}`, arch: process.arch };
+}
+
+// Same checks and payload as src/shared/report.ts + src/core/report.ts, so a report works while the server is down; the crash log rides along.
+async function report(raw) {
+  const value = raw && typeof raw === 'object' ? raw : {};
+  const text = typeof value.text === 'string' ? value.text.trim() : '';
+  if (!text || text.length > 5000) throw Error('Describe the bug in 1 to 5000 characters');
+  const optional = (key, max, ok) => {
+    const item = typeof value[key] === 'string' ? value[key].trim() : value[key];
+    if (item === undefined || item === null || item === '') return undefined;
+    if (typeof item !== 'string' || item.length > max || !ok(item)) throw Error(`Invalid ${key}`);
+    return item;
+  };
+  const email = optional('email', 200, item => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item));
+  const screenshot = optional('screenshot', 4 * 1024 * 1024, item => /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(item));
+  const crash = optional('crash', 20_000, () => true) ?? (redact(stderrTail.join('\n')).slice(-20_000) || undefined);
+  try {
+    const response = await fetch(process.env.CHORT_REPORT_URL ?? 'https://chort.design/api/report', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({ text, email, system: system(), crash, screenshot }),
+    });
+    const ref = response.ok ? (await response.json()).ref : undefined;
+    if (typeof ref === 'string') return { ref };
+  } catch {}
+  throw Error("Couldn't reach chort.design");
+}
+
+// Only our window's main frame, on the desktop page or the app origin, may call in.
+function ipcHandlers() {
+  const trusted = event => !!win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame && appPage(event.senderFrame.url);
+  const handle = (channel, fn) => ipcMain.handle(channel, (event, ...args) => { if (!trusted(event)) throw Error('Forbidden'); return fn(...args); });
+  handle('chort:capture', async () => (await win.webContents.capturePage()).toDataURL());
+  handle('chort:crash', () => ({ log: redact(stderrTail.join('\n')).slice(-20_000), system: system() }));
+  handle('chort:report', report);
+  handle('chort:check-for-updates', () => { checkForUpdates?.(true); });
+  handle('chort:server-info', () => ({ port: boundPort, defaultPort: DEFAULT_PORT, url }));
+  ipcMain.on('chort:menu-state', (event, value) => {
+    if (!trusted(event)) return;
+    const state = readMenuState(value), sender = event.senderFrame.url;
+    if (state?.mode === 'stopped') {
+      if (sender !== `${desktopUrl}#stopped`) return;
+      stoppedMenu = true;
+      flushMenuCommands();
+      return;
+    }
+    if (!state || !url || sender !== new URL(url).href) return;
+    if (state.mode === 'workspace') {
+      workspaceMenu = state;
+      recent = state.recent;
+      flushMenuCommands();
+    } else canvasMenu = state;
+    refreshMenu();
+  });
+  ipcMain.on('chort:restart', event => { if (!trusted(event) || server) return; startServer(); page(); });
+}
+
+function readBounds() {
+  try { const { x, y, width, height } = JSON.parse(readFileSync(stateFile(), 'utf8')); return Number.isFinite(width + height) ? { x, y, width, height } : {}; }
+  catch { return {}; }
+}
+
+function show() {
+  if (win) { if (win.isMinimized()) win.restore(); win.focus(); return win; }
+  win = new BrowserWindow({
+    width: 1440, height: 900, ...readBounds(), minWidth: 900, minHeight: 600, show: false,
+    backgroundColor: '#0A0A0A', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 14 }, // 12px lights centred in the 40px tab bar, 14px in like the tab bar's edge
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, preload: join(here, 'preload.cjs') },
+  });
+  // Besides web links, only the two MCP install links Settings → Agents builds (src/core/agents.ts apps).
+  const external = target => { if (/^(https?|mailto):|^cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?|^vscode:mcp\/install\?/.test(target)) void shell.openExternal(target); };
+  win.webContents.setWindowOpenHandler(({ url: target }) => { if (!appPage(target)) external(target); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', event => { if (!appPage(event.url)) { event.preventDefault(); external(event.url); } });
+  win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => { if (isMainFrame && !isSameDocument) resetMenu(); });
+  win.webContents.on('render-process-gone', resetMenu);
+  win.webContents.on('before-input-event', (_, input) => {
+    win.webContents.setIgnoreMenuShortcuts(rendererOwnsShortcut(input));
+  });
+  win.webContents.setUserAgent(`${win.webContents.getUserAgent()} chort-desktop`);
+  win.once('ready-to-show', () => win?.show());
+  win.on('close', () => { try { writeFileSync(stateFile(), JSON.stringify(win.getNormalBounds())); } catch {} });
+  win.on('closed', () => { win = null; pendingMenuCommands = []; resetMenu(); });
+  if (process.env.CHORT_CAPTURE) win.webContents.on('did-finish-load', function loaded() {
+    if (!url || !win.webContents.getURL().startsWith(url)) return; // skip the splash
+    win.webContents.off('did-finish-load', loaded);
+    setTimeout(async () => writeFileSync(process.env.CHORT_CAPTURE, (await win.webContents.capturePage()).toPNG()), 3000);
+  });
+  page();
+  return win;
+}
+
+function resetMenu() {
+  workspaceMenu = canvasMenu = null;
+  stoppedMenu = false;
+  refreshMenu();
+}
+
+function flushMenuCommands() {
+  if (!win || !(workspaceMenu || stoppedMenu)) return;
+  const commands = pendingMenuCommands;
+  pendingMenuCommands = [];
+  for (const [id, file] of commands) {
+    if (workspaceMenu || id === 'report') win.webContents.send('chort:menu-command', id, file);
+  }
+}
+
+function sendMenuCommand(id, file) {
+  if (['newFile', 'openFile', 'recent', 'workspace', 'settings', 'shortcuts', 'connectAgent', 'report'].includes(id)) {
+    show();
+    pendingMenuCommands.push([id, file]);
+    flushMenuCommands();
+  } else if (win && workspaceMenu) win.webContents.send('chort:menu-command', id, file);
+}
+
+function refreshMenu() {
+  const state = { name: app.name, mac: process.platform === 'darwin', online: !!url, hasWindow: !!win, workspace: workspaceMenu, canvas: canvasMenu, recent };
+  const snapshot = JSON.stringify(state);
+  if (snapshot === menuSnapshot) return;
+  menuSnapshot = snapshot;
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({
+    ...state, send: sendMenuCommand, webEdit: id => win?.webContents[id](), checkForUpdates: () => checkForUpdates?.(),
+  })));
+}

@@ -1,0 +1,325 @@
+import type { Doc, Node, Patch } from '../../shared/types.ts';
+import type { MountOptions } from '../../shared/worker.ts';
+import { safeCssValue, safeInline, safeSvg } from '../worker/normalize.ts';
+import { ShaderPainter } from './shaders.ts';
+import { shownState, stateStyles } from '../../shared/states.ts';
+
+export class Renderer {
+  doc!: Doc;
+  readonly elements = new Map<string, HTMLElement>();
+  readonly hosts = new Map<string, HTMLElement>();
+  private fontStyle: HTMLStyleElement;
+  private assetPrefix = '';
+  private editor = false;
+  private shaders = new ShaderPainter();
+  private preview: { root: string; name?: string } | null = null;
+  private kids = new Map<string, Set<string>>(); // parent id -> child ids, kept in step with this.doc
+  private svgMarkup = new WeakMap<HTMLElement, string>();
+  private textMarkup = new WeakMap<HTMLElement, string>();
+  private activePage: string | null = null;
+  private measuredHeights = new Map<string, number>();
+
+  constructor(readonly container: HTMLElement) {
+    this.fontStyle = document.createElement('style');
+    document.head.append(this.fontStyle);
+  }
+
+  mount(doc: Doc, options: MountOptions = {}): void {
+    this.doc = structuredClone(doc);
+    this.assetPrefix = options.assetPrefix ?? '';
+    this.editor = this.shaders.editor = options.editor ?? false;
+    this.clear();
+    this.kids.clear();
+    for (const node of Object.values(this.doc.nodes)) this.adopt(node.id, node.parent);
+    this.fontStyle.textContent = options.fontFaces ?? '';
+    for (const node of Object.values(this.doc.nodes)) if (this.isVisibleArtboard(node)) this.createArtboard(node);
+    this.updateTokens();
+    for (const id of this.hosts.keys()) this.reconcile(id);
+  }
+
+  setPage(pageId: string | null): void {
+    if (this.activePage === pageId) return;
+    this.activePage = pageId;
+    if (!this.doc) return;
+    for (const id of [...this.hosts.keys()]) if (!this.isVisibleArtboard(this.doc.nodes[id])) this.remove(id);
+    for (const page of this.visiblePages()) for (const id of this.kids.get(page) ?? []) {
+      const node = this.doc.nodes[id];
+      if (this.isVisibleArtboard(node) && !this.hosts.has(id)) { this.createArtboard(node); this.reconcile(id); }
+    }
+  }
+
+  clear(): void {
+    this.shaders.destroy();
+    this.elements.clear();
+    this.hosts.clear();
+    this.measuredHeights.clear();
+    this.container.replaceChildren();
+  }
+
+  apply(patches: Patch[]): void {
+    // Only replacing the document or a collection the renderer draws from needs a remount; other root keys (nextId, tokens) update in place.
+    if (patches.some(patch => patch.path.length === 0 || patch.path.length === 1 && ['nodes', 'pages'].includes(patch.path[0] as string))) {
+      for (const patch of patches) this.patchData(patch);
+      this.mount(this.doc, { assetPrefix: this.assetPrefix, fontFaces: this.fontStyle.textContent ?? '', editor: this.editor });
+      return;
+    }
+    const affected = new Set<string>(), deep = new Set<string>(); // deep: a picked state changed, so the whole subtree restyles
+    let tokens = false;
+    for (const patch of patches) {
+      const [head, id] = patch.path;
+      if (head === 'nodes' && typeof id === 'string') {
+        const previous = this.doc.nodes[id];
+        affected.add(id);
+        if (previous) affected.add(previous.parent);
+        const changed = patch.path.length === 2 && patch.value as Node | undefined;
+        if (previous && changed && (previous.type !== changed.type || (previous.tag === 'input') !== (changed.tag === 'input'))) this.remove(id);
+        if (changed) affected.add(changed.parent);
+        if (patch.path[2] === 'state' || patch.path[2] === 'component' || patch.path.length === 2 && (changed && (changed.state !== undefined || changed.component) || previous?.state !== undefined || previous?.component)) deep.add(id); // a pick or a boundary changed
+      }
+      if (head === 'pages' && typeof id === 'string') for (const child of this.kids.get(id) ?? []) affected.add(child);
+      if (head === 'tokens') tokens = true;
+      this.patchData(patch);
+      if (head === 'nodes' && typeof id === 'string' && this.doc.nodes[id]) affected.add(this.doc.nodes[id].parent);
+    }
+    if (tokens) this.updateTokens();
+    for (const id of affected) if (this.hosts.has(id) && !this.isVisibleArtboard(this.doc.nodes[id])) this.remove(id);
+    for (const id of affected) {
+      const node = this.doc.nodes[id];
+      if (this.isVisibleArtboard(node) && !this.hosts.has(id)) this.createArtboard(node);
+    }
+    for (const id of affected) {
+      const node = this.doc.nodes[id];
+      if (node && this.elements.has(id)) this.updateElement(node);
+    }
+    for (const id of affected) if (this.doc.nodes[id] || this.hosts.has(id)) this.reconcile(id);
+    for (const page of this.visiblePages()) for (const id of this.kids.get(page) ?? []) {
+      const node = this.doc.nodes[id];
+      if (this.isVisibleArtboard(node) && !this.hosts.has(id)) { this.createArtboard(node); this.reconcile(id); }
+    }
+    this.restyle(...deep);
+  }
+
+  // Shows a main or instance in a state without changing the document (the editor's state preview); it wins over the pick. null ends it.
+  previewState(rootId: string | null, name?: string): void {
+    const before = this.preview?.root;
+    this.preview = rootId ? { root: rootId, name } : null;
+    this.restyle(...new Set([before, rootId].filter((id): id is string => !!id)));
+  }
+
+  private restyle(...ids: string[]): void {
+    if (!ids.length) return;
+    const found = [...ids];
+    for (let i = 0; i < found.length; i++) found.push(...this.kids.get(found[i]) ?? []);
+    for (const node of found) if (this.doc.nodes[node]) this.updateElement(this.doc.nodes[node]);
+  }
+
+  element(id: string): HTMLElement | null { return this.elements.get(id) ?? null; }
+  childNodes(id: string): Node[] {
+    return [...this.kids.get(id) ?? []].map(child => this.doc.nodes[child]).sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
+  }
+  setFontFaces(css: string): void { this.fontStyle.textContent = css; }
+  // A number freezes every shader at that time and draws now (exports); null returns to live time.
+  setTime(seconds: number | null): void { this.shaders.setTime(seconds); }
+  drawShaders(ratio?: number, nodeId?: string): string[] { return this.shaders.drawAll(ratio, nodeId === undefined ? undefined : this.elements.get(nodeId)); }
+
+  private patchData(patch: Patch): void {
+    if (patch.path.length === 0) { this.doc = structuredClone(patch.value as Doc); return; } // the remount rebuilds kids
+    const [head, id] = patch.path;
+    const before = head === 'nodes' && typeof id === 'string' ? this.doc.nodes[id]?.parent : undefined;
+    let owner: any = this.doc;
+    const keys = patch.path;
+    for (const key of keys.slice(0, -1)) owner = owner[key];
+    const key = keys.at(-1)!;
+    if (patch.op === 'remove') {
+      if (Array.isArray(owner)) owner.splice(Number(key), 1);
+      else delete owner[key];
+    } else if (Array.isArray(owner) && patch.op === 'add') owner.splice(Number(key), 0, structuredClone(patch.value));
+    else owner[key] = structuredClone(patch.value);
+    const after = head === 'nodes' && typeof id === 'string' ? this.doc.nodes[id]?.parent : undefined;
+    if (before !== after) {
+      if (before !== undefined) this.kids.get(before)?.delete(id as string);
+      if (after !== undefined) this.adopt(id as string, after);
+    }
+  }
+
+  private adopt(id: string, parent: string): void { (this.kids.get(parent) ?? this.kids.set(parent, new Set()).get(parent)!).add(id); }
+
+  private isArtboard(node: Node): boolean { return node.type === 'frame' && !!this.doc.pages[node.parent]; }
+
+  private isVisibleArtboard(node: Node | undefined): node is Node {
+    return !!node && this.isArtboard(node) && (this.activePage === null || node.parent === this.activePage);
+  }
+
+  private visiblePages(): string[] {
+    return this.activePage === null ? Object.keys(this.doc.pages) : this.doc.pages[this.activePage] ? [this.activePage] : [];
+  }
+
+  private createArtboard(node: Node): void {
+    const host = document.createElement('div');
+    host.dataset.artboardId = node.id;
+    host.style.cssText = 'font:initial;color:initial;text-align:initial;letter-spacing:initial;font-synthesis:initial;-webkit-font-smoothing:initial';
+    host.style.position = 'absolute';
+    for (const name of getComputedStyle(this.container.isConnected ? this.container : document.body)) if (name.startsWith('--')) host.style.setProperty(name, 'initial');
+    for (const [name, value] of Object.entries(this.doc.tokens)) if (/^--[a-z][\w-]*$/i.test(name) && safeCssValue(value)) host.style.setProperty(name, value);
+    if (this.editor) host.style.contentVisibility = 'auto';
+    const shadow = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :is([data-layout="flex"], [data-layout="inline-flex"], [data-layout="grid"], [data-layout="inline-grid"]) > [data-kind="svg"] > svg,
+      [data-kind="svg"][data-layout="block"] > svg { display: block; }
+      [contenteditable="true"] { user-select: text !important; -webkit-user-select: text !important; caret-color: currentColor; }
+    `;
+    shadow.append(style);
+    const element = this.makeElement(node);
+    shadow.append(element);
+    this.hosts.set(node.id, host);
+    this.container.append(host);
+    this.updateElement(node, false);
+  }
+
+  private makeElement(node: Node): HTMLElement {
+    const element = node.type === 'image' ? document.createElement('img') : node.type === 'video' ? this.makeVideo() : node.type === 'text' && node.tag === 'input' ? document.createElement('input') : document.createElement('div');
+    element.dataset.nodeId = node.id;
+    if (node.type === 'svg') element.dataset.kind = 'svg';
+    this.elements.set(node.id, element);
+    this.updateElement(node);
+    return element;
+  }
+
+  // Canvas videos are always muted, inline and paused until a preview plays them; the node's flags are for exported code.
+  private makeVideo(): HTMLVideoElement {
+    const video = document.createElement('video');
+    video.muted = true; video.playsInline = true; video.preload = 'metadata'; video.autoplay = false; video.controls = false;
+    return video;
+  }
+
+  private updateElement(node: Node, measure = true): void {
+    const el = this.elements.get(node.id);
+    if (!el) return;
+    if (measure && this.editor && this.isArtboard(node) && el.isConnected && el.style.height === 'fit-content') {
+      const h = el.offsetHeight;
+      if (h > 0) this.measuredHeights.set(node.id, h);
+    }
+    el.style.cssText = '';
+    const styles = node.states ? stateStyles(node.styles, node.states, shownState(this.doc.nodes, node.id, this.preview)) : node.styles;
+    for (const [property, value] of styles) {
+      if (!safeCssValue(value, node.type === 'svg')) continue;
+      const important = /\s*!important\s*$/i.test(value);
+      const css = important ? value.replace(/\s*!important\s*$/i, '') : value;
+      el.style.setProperty(property, this.assetPrefix ? css.replace(/url\(\s*(['"]?)\/?assets\/([\w./%-]+)\1\s*\)/gi, (_, _quote: string, path: string) => `url("${this.assetPrefix}${path}")`) : css, important ? 'important' : '');
+    }
+    if (/^(?:inline-)?(?:flex|grid)$/.test(el.style.display) || node.type === 'svg' && el.style.display === 'block') el.dataset.layout = el.style.display;
+    else delete el.dataset.layout;
+    if (this.isArtboard(node)) {
+      const host = this.hosts.get(node.id);
+      if (host) {
+        host.style.left = el.style.left || '0px';
+        host.style.top = el.style.top || '0px';
+        // fit-content tracks el's true border-box (including content-box padding/border) so content-visibility: auto never clips paint.
+        host.style.width = /%$/.test(el.style.width) ? el.style.width : 'fit-content';
+        host.style.height = /%$/.test(el.style.height) ? el.style.height : 'fit-content';
+        if (this.editor) {
+          const px = (value: string) => /^[\d.]+px$/.test(value);
+          const width = px(el.style.width) ? el.style.width : '1440px';
+          const measured = this.measuredHeights.get(node.id);
+          const height = px(el.style.height) ? el.style.height : measured ? `${measured}px` : '900px';
+          host.style.containIntrinsicSize = `auto ${width} auto ${height}`;
+          // content-visibility: auto clips paint to the host, so overflow: visible stays visible; fit-content keeps auto via containIntrinsicSize.
+          const sized = px(el.style.width) && (px(el.style.height) || el.style.height === 'fit-content');
+          host.style.contentVisibility = sized && el.style.overflow !== 'visible' ? 'auto' : 'visible';
+        }
+      }
+      el.style.left = '';
+      el.style.top = '';
+      // Host owns the artboard's canvas position; leaving absolute/fixed on el collapses a fit-content host to 0px and clips paint under content-visibility: auto.
+      if (el.style.position === 'absolute' || el.style.position === 'fixed') el.style.setProperty('position', 'relative');
+      if (!styles.some(([property]) => property === 'background' || property === 'background-color')) el.style.backgroundColor = '#FFFFFF'; // the page colour is the canvas around the boards, so a bare board stays visible on it
+    }
+    // Unchanged content is left alone, so a style change keeps a text selection and does not reload an image.
+    if (node.type === 'text' && el instanceof HTMLInputElement) { el.type = node.inputType ?? 'text'; el.placeholder = node.placeholder ?? ''; }
+    else if (node.type === 'text') {
+      // An active edit keeps its draft and caret until the persisted text itself changes, e.g. on a colour-only update from an agent.
+      const html = safeInline(node.text ?? ''), changed = this.textMarkup.get(el) !== html;
+      this.textMarkup.set(el, html);
+      if (changed || !el.isContentEditable && el.innerHTML !== html) el.innerHTML = html;
+    }
+    if (node.type === 'svg') {
+      const html = safeSvg(node.svg ?? ''), width = !!(el.style.width || el.style.minWidth || el.style.maxWidth), height = !!(el.style.height || el.style.minHeight || el.style.maxHeight);
+      const key = `${width},${height},${html}`; // the root <svg> gets inline sizes below, so innerHTML cannot be compared directly
+      if (this.svgMarkup.get(el) !== key) {
+        this.svgMarkup.set(el, key);
+        el.innerHTML = html;
+        const svg = el.querySelector('svg');
+        if (svg) {
+          if (width) svg.style.width = '100%';
+          if (height) svg.style.height = '100%';
+        }
+      }
+    }
+    if (node.type === 'image' && el instanceof HTMLImageElement) {
+      const src = node.src && /^(?:assets\/|\/assets\/)/.test(node.src) && !node.src.includes('..') ? this.assetUrl(node.src) : '';
+      if ((el.getAttribute('src') ?? '') !== src) { if (src) el.src = src; else el.removeAttribute('src'); }
+      el.decoding = 'async';
+      el.alt = node.alt ?? node.name;
+    }
+    if (node.type === 'video' && el instanceof HTMLVideoElement) {
+      const src = node.src && /^(?:assets\/|\/assets\/)/.test(node.src) && !node.src.includes('..') ? this.assetUrl(node.src) : '';
+      if ((el.getAttribute('src') ?? '') !== src) { if (src) el.src = src; else { el.removeAttribute('src'); el.load(); } }
+      el.loop = node.video?.loop === true;
+    }
+    if (node.type === 'frame') this.shaders.sync(node.id, el, node.shader);
+  }
+
+  private assetUrl(src: string): string {
+    return this.assetPrefix && src.startsWith('assets/') ? `${this.assetPrefix}${src.slice(7)}` : src;
+  }
+
+  private reconcile(id: string): void {
+    const parent = this.elements.get(id);
+    if (!parent) return;
+    const children = this.childNodes(id);
+    const wanted = new Set(children.map(node => node.id));
+    const first = this.shaders.has(id) ? 1 : 0; // the shader canvas stays the first child
+    for (const child of Array.from(parent.children)) {
+      const childId = (child as HTMLElement).dataset.nodeId;
+      if (!childId || wanted.has(childId)) continue;
+      // Moved to another rendered parent: that parent's reconcile in this apply adopts the same element, keeping video and shader state.
+      const moved = this.doc.nodes[childId];
+      if (moved && this.elements.get(childId) === child && this.elements.has(moved.parent)) continue;
+      this.remove(childId);
+    }
+    children.forEach((node, index) => {
+      let el = this.elements.get(node.id);
+      if (!el) el = this.makeElement(node);
+      if (parent.children[index + first] !== el) parent.insertBefore(el, parent.children[index + first] ?? null);
+      this.reconcile(node.id);
+    });
+  }
+
+  private remove(id: string): void {
+    const el = this.elements.get(id);
+    if (this.editor && this.hosts.has(id)) {
+      if (this.doc.nodes[id]) {
+        const h = el?.offsetHeight ?? 0;
+        if (h > 0) this.measuredHeights.set(id, h);
+      } else this.measuredHeights.delete(id);
+    }
+    if (el) {
+      for (const video of [el, ...el.querySelectorAll('video')]) if (video instanceof HTMLVideoElement) { video.pause(); video.removeAttribute('src'); video.load(); }
+      for (const child of Array.from(el.querySelectorAll('[data-node-id]'))) { this.elements.delete((child as HTMLElement).dataset.nodeId!); this.shaders.drop((child as HTMLElement).dataset.nodeId!); }
+      this.shaders.drop(id);
+      el.remove();
+      this.elements.delete(id);
+    }
+    this.hosts.get(id)?.remove();
+    this.hosts.delete(id);
+  }
+
+
+  private updateTokens(): void {
+    for (const host of this.hosts.values()) {
+      for (let index = host.style.length - 1; index >= 0; index--) if (host.style[index].startsWith('--')) host.style.setProperty(host.style[index], 'initial');
+      for (const [name, value] of Object.entries(this.doc.tokens ?? {})) if (/^--[a-z][\w-]*$/i.test(name) && safeCssValue(value)) host.style.setProperty(name, value);
+    }
+  }
+}

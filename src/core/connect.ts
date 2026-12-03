@@ -1,0 +1,158 @@
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { accessSync, constants, readdirSync } from 'node:fs';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+
+export type ConnectOutcome = { outcome: 'connected' | 'already' | 'missing' | 'failed'; message?: string };
+type Exec = (bin: string, args: string[], options: { timeout: number; maxBuffer: number; cwd: string; env: NodeJS.ProcessEnv; windowsVerbatimArguments?: boolean }) => Promise<{ stdout: string; stderr: string }>;
+type Deps = { env?: NodeJS.ProcessEnv; home?: string; exists?: (path: string) => boolean; exec?: Exec; skillSource?: string };
+
+const executable = (path: string) => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } };
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+const sameEndpoint = (saved: string | undefined, requested: string | undefined) => !!saved && !!requested && (saved === requested || saved === requested.replace(/\/(?:claude-code|codex)$/, ''));
+const claudeConfigFile = (env: NodeJS.ProcessEnv, home: string) => join(env.CLAUDE_CONFIG_DIR || home, '.claude.json');
+
+function versionBins(base: string, ...tail: string[]): string[] {
+  try {
+    return readdirSync(base, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() || entry.isSymbolicLink())
+      .map(entry => entry.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .map(name => join(base, name, ...tail));
+  } catch { return []; }
+}
+
+// The desktop app does not inherit the login shell's PATH, so also look where these CLIs usually install.
+export function searchDirs(env: NodeJS.ProcessEnv, home: string): string[] {
+  const dirs = [
+    ...(env.PATH ?? env.Path ?? '').split(delimiter),
+    join(home, '.local/bin'),
+    join(home, '.claude/local'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    join(home, '.npm-global/bin'),
+    join(home, '.volta/bin'),
+    join(home, '.local/share/mise/shims'),
+    join(home, '.asdf/shims'),
+    join(home, '.bun/bin'),
+    ...versionBins(join(home, '.nvm/versions/node'), 'bin'),
+    ...versionBins(join(home, '.local/share/fnm/node-versions'), 'installation', 'bin'),
+    ...versionBins(join(home, 'Library/Application Support/fnm/node-versions'), 'installation', 'bin'),
+    env.npm_config_prefix && join(env.npm_config_prefix, 'bin'),
+    process.platform === 'win32' && env.npm_config_prefix,
+    process.platform === 'win32' && env.APPDATA && join(env.APPDATA, 'npm'),
+  ];
+  return [...new Set(dirs.filter((dir): dir is string => !!dir))];
+}
+
+export function resolveBin(bin: string, env: NodeJS.ProcessEnv, home: string, exists: (path: string) => boolean = executable): string | null {
+  for (const dir of searchDirs(env, home)) for (const name of process.platform === 'win32' ? [`${bin}.exe`, `${bin}.cmd`, `${bin}.bat`, bin] : [bin]) if (exists(join(dir, name))) return join(dir, name);
+  if (process.platform === 'darwin' && bin === 'codex') for (const dir of ['/Applications', join(home, 'Applications')]) {
+    const path = join(dir, 'Codex.app/Contents/Resources/codex-cli/bin/codex');
+    if (exists(path)) return path;
+  }
+  return null;
+}
+
+// cmd.exe needs an outer quote around the whole command to keep a quoted .cmd path with spaces intact.
+export function windowsCommand(path: string, args: string[]): string {
+  if (/["%!^\r\n]/.test(path) || args.some(arg => !/^[a-z0-9:/._-]+$/i.test(arg))) throw Error('Unsafe CLI command');
+  return `""${path}" ${args.join(' ')}"`;
+}
+
+// Stat only: a CLI on the search path, or a macOS app bundle in /Applications or ~/Applications.
+export function installed(spec: { bin?: string; app?: string }, deps: Deps = {}): boolean {
+  const env = deps.env ?? process.env, home = deps.home ?? homedir(), exists = deps.exists ?? executable;
+  if (spec.bin && resolveBin(spec.bin, env, home, exists) !== null) return true;
+  return !!spec.app && ['/Applications', join(home, 'Applications')].some(dir => exists(join(dir, spec.app!)));
+}
+
+// Runs a client's own CLI with a fixed argument array (no shell) and maps the result to what the card shows.
+export async function runConnect(spec: { bin: string; args: string[] }, deps: Deps = {}): Promise<ConnectOutcome> {
+  const env = deps.env ?? process.env, home = deps.home ?? homedir();
+  const path = resolveBin(spec.bin, env, home, deps.exists);
+  if (!path) return { outcome: 'missing' };
+  let skill: Buffer | undefined;
+  if (deps.skillSource) try { skill = await readFile(deps.skillSource); }
+  catch { return { outcome: 'failed', message: 'Bundled chort skill unavailable' }; }
+  // npm-installed CLIs start with `#!/usr/bin/env node`; node usually sits beside them or in the same search dirs.
+  const childEnv: NodeJS.ProcessEnv = { ...env, PATH: [dirname(path), ...searchDirs(env, home)].join(delimiter) };
+  if (process.platform === 'win32') delete childEnv.Path;
+  const exec = deps.exec ?? (promisify(execFile) as unknown as Exec);
+  const options = { timeout: 15_000, maxBuffer: 64 * 1024, cwd: home, env: childEnv };
+  let outcome: ConnectOutcome = { outcome: 'connected' };
+  const batch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(path);
+  const invoke = (args: string[]) => exec(batch ? process.env.ComSpec ?? 'cmd.exe' : path, batch ? ['/d', '/v:off', '/s', '/c', windowsCommand(path, args)] : args, { ...options, windowsVerbatimArguments: batch });
+  // Codex replaces an existing server on add; check first so a user's configuration survives.
+  if (spec.bin === 'codex') {
+    for (const name of ['chort', 'aiui']) {
+      try {
+        const existing = JSON.parse((await invoke(['mcp', 'get', name, '--json'])).stdout) as { transport?: { url?: string } };
+        if (!sameEndpoint(existing.transport?.url, spec.args.at(-1))) return { outcome: 'failed', message: `Existing ${name} URL differs. Run codex mcp remove ${name}, then retry Add.` };
+        outcome = { outcome: 'already' };
+        break;
+      } catch (raw) {
+        const error = raw as { code?: unknown; stderr?: string; message?: string };
+        if (error.code === 'ENOENT') return { outcome: 'missing' };
+        if (!new RegExp(`No MCP server named '${name}' found`).test(`${error.stderr ?? ''}\n${error.message ?? ''}`)) return { outcome: 'failed', message: 'Could not check existing Codex MCP server' };
+      }
+    }
+  }
+  if (spec.bin === 'claude' && outcome.outcome !== 'already') {
+    try {
+      const saved = JSON.parse(await readFile(claudeConfigFile(env, home), 'utf8')) as { mcpServers?: Record<string, { url?: string }> };
+      const name = saved.mcpServers?.chort ? 'chort' : saved.mcpServers?.aiui ? 'aiui' : null;
+      if (name) {
+        if (!sameEndpoint(saved.mcpServers![name].url, spec.args.at(-1))) return { outcome: 'failed', message: `Existing ${name} URL differs. Run claude mcp remove ${name} -s user, then retry Add.` };
+        outcome = { outcome: 'already' };
+      }
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { outcome: 'failed', message: 'Could not check existing Claude Code MCP server' }; }
+  }
+  try {
+    if (outcome.outcome !== 'already') await invoke(spec.args);
+  } catch (raw) {
+    const error = raw as { code?: unknown; killed?: boolean; signal?: string | null; stdout?: string; stderr?: string; message?: string };
+    if (error.code === 'ENOENT') return { outcome: 'missing' };
+    if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return { outcome: 'failed', message: 'Too much output' };
+    if (error.killed || error.signal) return { outcome: 'failed', message: 'Timed out' };
+    const text = `${error.stderr ?? ''}\n${error.stdout ?? ''}`;
+    if (/already exists/i.test(text)) {
+      try {
+        const saved = JSON.parse(await readFile(claudeConfigFile(env, home), 'utf8')) as { mcpServers?: { chort?: { url?: string } } };
+        if (!sameEndpoint(saved.mcpServers?.chort?.url, spec.args.at(-1))) return { outcome: 'failed', message: 'Existing chort URL differs. Run claude mcp remove chort -s user, then retry Add.' };
+      } catch { return { outcome: 'failed', message: 'Could not verify existing Claude Code MCP server' }; }
+      outcome = { outcome: 'already' };
+    }
+    else {
+      const line = (text.split('\n').map(part => part.trim()).find(Boolean) ?? error.message ?? 'Failed').slice(0, 200);
+      return { outcome: 'failed', message: line };
+    }
+  }
+  if (skill) {
+    const config = spec.bin === 'codex' ? env.CODEX_HOME || join(home, '.codex') : env.CLAUDE_CONFIG_DIR || join(home, '.claude');
+    const target = join(config, 'skills', 'chort', 'SKILL.md');
+    const marker = join(dirname(target), '.installed-sha256');
+    try {
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, skill, { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return { outcome: 'failed', message: `MCP configured; chort skill could not be installed: ${(error as Error).message}` };
+      try {
+        const current = await readFile(target);
+        if (!current.equals(skill)) {
+          const previous = await readFile(marker, 'utf8').catch(() => '');
+          if (previous !== digest(current)) return { outcome: 'failed', message: `MCP configured; customized chort skill kept at ${target}` };
+          const temporary = `${target}.${randomUUID()}.tmp`;
+          try { await writeFile(temporary, skill, { flag: 'wx' }); await rename(temporary, target); }
+          catch (error) { await unlink(temporary).catch(() => {}); return { outcome: 'failed', message: `MCP configured; chort skill could not be updated: ${(error as Error).message}` }; }
+        }
+      } catch { return { outcome: 'failed', message: `MCP configured; existing chort skill could not be read at ${target}` }; }
+    }
+    try { await writeFile(marker, digest(skill)); }
+    catch (error) { return { outcome: 'failed', message: `MCP configured; chort skill update marker could not be saved: ${(error as Error).message}` }; }
+  }
+  return outcome;
+}

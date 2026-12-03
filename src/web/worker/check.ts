@@ -1,0 +1,267 @@
+import type { DesignIssue, DesignReport } from '../../shared/worker.ts';
+import type { Node } from '../../shared/types.ts';
+import type { Renderer } from '../render/apply.ts';
+import { rect } from './measure.ts';
+import { systemIssues } from '../../shared/system.ts';
+import { isSystemFontFamily } from '../../shared/font-family.ts';
+
+function color(value: string): [number, number, number, number] | null {
+  const match = value.match(/^rgba?\((\d+)[, ]+(\d+)[, ]+(\d+)(?:[, /]+([\d.]+))?\)$/);
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])] : null;
+}
+function luminance(rgb: number[]): number {
+  const [r, g, b] = rgb.map(n => { const v = n / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; });
+  return .2126 * r + .7152 * g + .0722 * b;
+}
+// elementsFromPoint only sees the viewport, so scroll into view only when the element's center is outside the viewport; an unreachable board falls back to its ancestors.
+function background(element: HTMLElement): { rgb?: number[]; unchecked?: boolean; scrolled?: boolean } {
+  let box = element.getBoundingClientRect();
+  let scrolled = false;
+  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  if (cx < 0 || cy < 0 || cx >= window.innerWidth || cy >= window.innerHeight) {
+    element.scrollIntoView({ block: 'center', inline: 'center' });
+    box = element.getBoundingClientRect();
+    scrolled = true;
+  }
+  const root = element.getRootNode();
+  const stack = (root instanceof ShadowRoot ? root : document).elementsFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  const from = stack.indexOf(element);
+  const behind: Element[] = from >= 0 ? stack.slice(from) : [];
+  if (from < 0) for (let layer: Element | null = element; layer; layer = layer.parentElement) behind.push(layer);
+  const layers: [number, number, number, number][] = [];
+  for (const layer of behind) {
+    const css = getComputedStyle(layer);
+    // A shader fill paints on a child canvas that hit testing skips.
+    if (css.backgroundImage !== 'none' || layer.querySelector(':scope > canvas')) return { unchecked: true, scrolled };
+    const parsed = color(css.backgroundColor);
+    if (parsed && parsed[3] > 0) { layers.push(parsed); if (parsed[3] >= 1) break; }
+  }
+  let rgb = [255, 255, 255];
+  for (const [r, g, b, alpha] of layers.reverse()) rgb = [r, g, b].map((channel, i) => channel * alpha + rgb[i] * (1 - alpha));
+  return { rgb, scrolled };
+}
+
+const COLOR_TOKEN = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?|oklch|color)\(.+\))$/i;
+const RAW_COLOR_LITERAL = /(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b|\b(?:rgba?|hsla?|oklch|color)\([^)]*\))/gi;
+const COLOR_STYLE_PROP = /^(?:color|background|background-color|border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?(?:-color)?|outline(?:-color)?|fill|stroke)$/;
+
+// Removes balanced function calls (var(...), url(...), color-mix(...)) and relative-color functions referencing var()
+// so SVG paint servers (`fill: url(#abc)`), var fallbacks, and token-derived relative colors never false-positive as raw colors.
+function stripNonRawColorCalls(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; ) {
+    const rest = value.slice(i);
+    const fn = /^(?:var|url|color-mix|rgba?|hsla?|oklch|color)\(/i.exec(rest);
+    if (!fn) { out += value[i++]; continue; }
+    const name = fn[0].slice(0, -1).toLowerCase();
+    let depth = 1, end = i + fn[0].length;
+    while (end < value.length && depth > 0) {
+      if (value[end] === '(') depth++;
+      else if (value[end] === ')') depth--;
+      end++;
+    }
+    const call = value.slice(i, end);
+    const skip = name === 'var' || name === 'url' || name === 'color-mix' || /\bvar\(/i.test(call);
+    out += skip ? ' ' : call;
+    i = end;
+  }
+  return out;
+}
+
+function canvasContext(): CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null {
+  try {
+    if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(1, 1).getContext('2d');
+    if (typeof document !== 'undefined') return document.createElement('canvas').getContext('2d');
+  } catch { /* fallback to pure-JS normalizer */ }
+  return null;
+}
+
+function normalizeColorPure(raw: string): string {
+  const v = raw.trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(v);
+  if (hex) {
+    const full = hex[1].length <= 4 ? [...hex[1]].map(c => c + c).join('') : hex[1];
+    const [r, g, b, a = 255] = (full.match(/../g) ?? []).map(x => parseInt(x, 16));
+    return a === 255 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${+(a / 255).toFixed(4)})`;
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)(%?)[,\s]+([\d.]+)(%?)[,\s]+([\d.]+)(%?)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/.exec(v);
+  if (rgb) {
+    const ch = (n: string, pct: string) => Math.max(0, Math.min(255, Math.round(pct ? Number(n) * 2.55 : Number(n))));
+    const r = ch(rgb[1], rgb[2]), g = ch(rgb[3], rgb[4]), b = ch(rgb[5], rgb[6]);
+    const a = rgb[7] === undefined ? 1 : Math.max(0, Math.min(1, Number(rgb[7]) / (rgb[8] ? 100 : 1)));
+    return a === 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${+a.toFixed(4)})`;
+  }
+  const hsl = /^hsla?\(\s*(-?[\d.]+)(deg|rad|grad|turn)?[,\s]+([\d.]+)%[,\s]+([\d.]+)%(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/.exec(v);
+  if (hsl) {
+    let h = Number(hsl[1]);
+    if (hsl[2] === 'rad') h = h * 180 / Math.PI;
+    else if (hsl[2] === 'grad') h = h * 0.9;
+    else if (hsl[2] === 'turn') h = h * 360;
+    h = ((h % 360) + 360) % 360;
+    const s = Math.max(0, Math.min(100, Number(hsl[3]))) / 100;
+    const l = Math.max(0, Math.min(100, Number(hsl[4]))) / 100;
+    const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+    const [r1, g1, b1] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+    const r = Math.round((r1 + m) * 255), g = Math.round((g1 + m) * 255), b = Math.round((b1 + m) * 255);
+    const a = hsl[5] === undefined ? 1 : Math.max(0, Math.min(1, Number(hsl[5]) / (hsl[6] ? 100 : 1)));
+    return a === 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${+a.toFixed(4)})`;
+  }
+  if (/^(?:oklch|color)\(.+\)$/.test(v)) return v.replace(/\s+/g, ' ');
+  return '';
+}
+
+export function createColorNormalizer(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = canvasContext()) {
+  const cache = new Map<string, string>();
+  return (value: string): string => {
+    const key = value.trim();
+    const hit = cache.get(key);
+    if (hit !== undefined) return hit;
+    let normalized = '';
+    if (ctx) {
+      ctx.fillStyle = '#000000';
+      ctx.fillStyle = key;
+      const a = String(ctx.fillStyle);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = key;
+      const b = String(ctx.fillStyle);
+      normalized = a === b ? a : '';
+    } else {
+      normalized = normalizeColorPure(key);
+    }
+    cache.set(key, normalized);
+    return normalized;
+  };
+}
+
+function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<string, string[]>): DesignReport {
+  const issues: DesignIssue[] = [];
+  const root = renderer.doc.nodes[rootId];
+  if (!root) return { issues: [{ rule: 'overflow', nodeId: rootId, message: 'Node not found' }] };
+  // Hidden layers (display:none on self or ancestor, visibility:hidden) are skipped by every check.
+  const members = Object.values(renderer.doc.nodes).filter(node => {
+    let parent: Node | undefined = node;
+    while (parent) { if (parent.id === rootId) return true; parent = renderer.doc.nodes[parent.parent]; }
+    return false;
+  }).filter(node => renderer.element(node.id)?.checkVisibility?.({ visibilityProperty: true }) !== false);
+  const hasTokens = Object.keys(renderer.doc.tokens).length > 0;
+  const normalizeColor = hasTokens ? createColorNormalizer() : null;
+  const tokenColors = new Set<string>();
+  if (normalizeColor) {
+    for (const value of Object.values(renderer.doc.tokens)) {
+      if (!COLOR_TOKEN.test(value.trim())) continue;
+      const normalized = normalizeColor(value);
+      if (normalized) tokenColors.add(normalized);
+    }
+  }
+  let scrolled = false;
+  const artboard = (node: Node) => { let current = node; while (renderer.doc.nodes[current.parent]) current = renderer.doc.nodes[current.parent]; return current; };
+  for (const node of members) {
+    const element = renderer.element(node.id), box = rect(renderer, node.id);
+    if (!element || !box) continue;
+    const css = getComputedStyle(element);
+    const board = artboard(node);
+    const isMedia = node.type === 'image' || node.type === 'video' || node.type === 'svg';
+    const ancestors: Node[] = [];
+    let current = renderer.doc.nodes[node.parent];
+    while (current) {
+      const currentEl = renderer.element(current.id);
+      const overflow = currentEl ? getComputedStyle(currentEl).overflow : '';
+      // Media cropped inside a clipping ancestor is intentional; stop walking since the clip also prevents artboard escape.
+      if (isMedia && current.id !== board.id && /hidden|clip/.test(overflow)) break;
+      if (current.id === board.id || /hidden|clip|scroll|auto/.test(overflow)) ancestors.push(current);
+      current = renderer.doc.nodes[current.parent];
+    }
+    for (const boundary of ancestors) {
+      const outer = rect(renderer, boundary.id);
+      if (outer && (box.x < outer.x - .5 || box.y < outer.y - .5 || box.x + box.width > outer.x + outer.width + .5 || box.y + box.height > outer.y + outer.height + .5)) { issues.push({ rule: 'overflow', nodeId: node.id, message: `${node.name} leaves ${boundary.name}; resize or wrap it, or let ${boundary.name} grow` }); break; }
+    }
+    if (node.type === 'text') {
+      if (element.scrollWidth > element.clientWidth + 1) issues.push({ rule: 'overflow', nodeId: node.id, message: `${node.name} text exceeds its box; widen it or let it wrap` });
+      const size = Number.parseFloat(css.fontSize);
+      if (size < 12) issues.push({ rule: 'tiny-text', nodeId: node.id, message: `${node.name} is ${size}px; use 12px or more` });
+      const bg = background(element);
+      if (bg.scrolled) scrolled = true;
+      const fg = color(css.color);
+      if (bg.unchecked) issues.push({ rule: 'contrast', nodeId: node.id, message: `${node.name} is over an image or gradient`, status: 'unchecked' });
+      else if (bg.rgb && fg) {
+        const effective = fg.slice(0, 3).map((channel, index) => channel * fg[3] + bg.rgb![index] * (1 - fg[3]));
+        const a = luminance(effective), b = luminance(bg.rgb), ratio = (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+        const threshold = size >= 24 || (size >= 18.66 && Number(css.fontWeight) >= 700) ? 3 : 4.5;
+        if (ratio < threshold) issues.push({ rule: 'contrast', nodeId: node.id, message: `${node.name} contrast is ${ratio.toFixed(1)}:1, needs ${threshold}:1` });
+      }
+      const family = css.fontFamily.split(',')[0]?.replace(/["']/g, '').trim();
+      if (family && !isSystemFontFamily(family)) {
+        if (!platformFonts?.[node.id]) issues.push({ rule: 'missing-font', nodeId: node.id, message: `${family} font fallback cannot be checked without platform font data`, status: 'unchecked' });
+        // Static faces report their face name ("Geist SemiBold" for the family Geist).
+        else if (!platformFonts[node.id].some(name => name.toLowerCase().startsWith(family.toLowerCase()))) issues.push({ rule: 'missing-font', nodeId: node.id, message: `${family} fell back to ${platformFonts[node.id].join(', ')}; pick a family from get_font_family_info` });
+      }
+    }
+    if (node.id === board.id && node.styles.some(([name, value]) => name === 'height' && /px$/.test(value)) && element.scrollHeight > element.clientHeight + 1) issues.push({ rule: 'artboard-fit', nodeId: node.id, message: `${node.name} content exceeds fixed height; set height to fit-content` });
+    if (normalizeColor) for (const [property, value] of node.styles) {
+      if (!COLOR_STYLE_PROP.test(property)) continue;
+      if (property === 'background' && /gradient\(/i.test(value)) continue;
+      const stripped = stripNonRawColorCalls(value);
+      for (const match of stripped.matchAll(RAW_COLOR_LITERAL)) {
+        const raw = match[0].trim();
+        const normalized = normalizeColor(raw);
+        if (normalized && !tokenColors.has(normalized)) issues.push({ rule: 'off-token', nodeId: node.id, message: `${property} ${raw} matches no token; use var(--name) or add the token` });
+      }
+    }
+    for (const [property, value] of node.styles) for (const match of value.matchAll(/var\(\s*(--[\w-]+)/g)) {
+      const rest = value.slice(match.index! + match[0].length, value.indexOf(')', match.index!));
+      if (!css.getPropertyValue(match[1]).trim() && !rest.includes(',')) issues.push({ rule: 'off-token', nodeId: node.id, message: `${property} references undefined ${match[1]}` });
+    }
+  }
+  issues.push(...systemIssues(renderer.doc, rootId, members));
+  const parents = new Set(members.map(node => node.parent));
+  for (const id of parents) {
+    const rows = members.filter(node => node.parent === id && node.type === 'frame').sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
+    if (rows.length < 3) continue;
+    const children = rows.map(row => members.filter(node => node.parent === row.id).sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
+    if (children.some(row => row.length < 2)) continue;
+    for (let index = 0; index < Math.min(...children.map(row => row.length)); index++) {
+      for (const edge of ['x', 'right'] as const) {
+        // Left-aligned text ends wherever its last glyph does, so its right edge is no lane.
+        const cells = children.map(row => row[index]).filter(node => { const el = edge === 'right' && node.type === 'text' ? renderer.element(node.id) : null; return !el || !/^(?:start|left)$/.test(getComputedStyle(el).textAlign); });
+        const coords = cells.map(cell => { const b = rect(renderer, cell.id)!; return edge === 'x' ? b.x : b.x + b.width; });
+        const expected = coords.slice().sort((a, b) => a - b)[Math.floor(coords.length / 2)];
+        cells.forEach((cell, cellIndex) => { const delta = Math.abs(coords[cellIndex] - expected); if (delta >= 1 && delta <= 8) issues.push({ rule: 'lanes', nodeId: cell.id, message: `${cell.name} misses ${edge} lane by ${delta.toFixed(1)}px` }); });
+      }
+    }
+  }
+  if (scrolled && typeof window !== 'undefined') window.scrollTo(0, 0);
+  return { issues };
+}
+
+export function check(renderer: Renderer, rootId: string, platformFonts?: Record<string, string[]>, widths?: number[]): DesignReport {
+  if (!widths?.length) return checkOnce(renderer, rootId, platformFonts);
+  if (!renderer.doc.nodes[rootId]) return { issues: [{ rule: 'overflow', nodeId: rootId, message: 'Node not found' }] };
+  const host = renderer.hosts?.get(rootId) ?? (typeof document !== 'undefined' ? document.querySelector<HTMLElement>(`[data-artboard-id="${CSS.escape(rootId)}"]`) : null);
+  const inner = renderer.element(rootId) ?? host?.shadowRoot?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(rootId)}"]`) ?? null;
+  const prevHost = host ? [host.style.getPropertyValue('width'), host.style.getPropertyPriority('width')] as const : null;
+  const prevInner = inner ? [inner.style.getPropertyValue('width'), inner.style.getPropertyPriority('width')] as const : null;
+  const restore = (el: HTMLElement | null, prev: readonly [string, string] | null) => {
+    if (!el || !prev) return;
+    if (prev[0]) el.style.setProperty('width', prev[0], prev[1]);
+    else el.style.removeProperty('width');
+  };
+  const issues: DesignIssue[] = [];
+  try {
+    for (const width of widths) {
+      if (!Number.isFinite(width) || width <= 0) continue;
+      if (host) host.style.width = `${width}px`;
+      if (inner) inner.style.width = `${width}px`;
+      if (host) void host.offsetWidth;
+      if (inner) void inner.offsetWidth;
+      for (const issue of checkOnce(renderer, rootId, platformFonts).issues) {
+        issues.push({ ...issue, width, message: `[${width}px] ${issue.message}` });
+      }
+    }
+  } finally {
+    restore(host, prevHost);
+    restore(inner, prevInner);
+    if (host) void host.offsetWidth;
+    if (inner) void inner.offsetWidth;
+  }
+  return { issues };
+}

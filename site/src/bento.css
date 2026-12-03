@@ -1,0 +1,118 @@
+/* Bento sheet, L11 "Bento". The quiet ink is fg-3 at 70% (text) and 50% (lines), as on the board. */
+.bento { --ink: color-mix(in srgb, var(--color-fg-3) 70%, transparent); --ink-line: color-mix(in srgb, var(--color-fg-3) 50%, transparent);
+  width: var(--site-column); padding-top: var(--site-section); }
+.sheet { position: relative; display: flex; flex-direction: column; border: var(--line-width) solid var(--color-line-strong); border-radius: var(--radius-lg); } /* not clipped: pins sit in the margin beside it */
+.b-row { display: flex; }
+.b-row + .b-row { border-top: var(--line-width) solid var(--color-line); }
+.b-cell { position: relative; width: 230px; flex: none; display: flex; flex-direction: column; gap: var(--spacing-5); padding: var(--spacing-6); } /* thirds of the 690 inner width */
+.b-cell + .b-cell { border-left: var(--line-width) solid var(--color-line); }
+.b-cell.b-wide { width: 460px; }
+.b-number { gap: var(--spacing-2); }
+.b-value { font: var(--site-number)/var(--site-number-leading) var(--font-code); letter-spacing: -0.02em; }
+.b-label { font-size: var(--site-title); line-height: var(--leading-ui); color: var(--color-fg-2); }
+.b-art { display: flex; align-items: center; height: 96px; flex: none; font: var(--text-ui)/var(--leading-ui) var(--font-code); } /* art row height from L11 */
+.bento .stroke { fill: none; stroke: var(--color-fg-3); }
+.bento .stroke-fg { fill: none; stroke: var(--color-fg); }
+.bento .check { stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.bento .fill { fill: var(--color-fg); }
+.bento .dash { stroke: var(--color-fg-3); stroke-dasharray: 3 3; }
+
+.b-html { gap: var(--spacing-8); }
+.b-plan .swap { justify-items: center; }
+.b-plan { display: flex; align-items: center; justify-content: center; width: 88px; height: 64px; border: var(--line-width) solid var(--ink-line); border-radius: var(--radius-sm); color: var(--ink); font-size: 20px; line-height: 24px; } /* mini plan from L11 */
+.b-code { display: flex; flex-direction: column; margin: 0; font: inherit; color: var(--ink); }
+.b-code { position: relative; }
+.b-code::before { content: ''; position: absolute; left: 0; top: var(--leading-ui); width: 2px; height: var(--leading-ui); background: var(--color-mark); } /* the 2px caret bar on the second line; the text stays on the 12px line */
+.b-code span { padding-left: var(--spacing-3); }
+.b-code .b-code-hit { color: var(--color-fg); }
+.b-token { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-row); padding: 0 var(--spacing-3) 0 10px; border: var(--line-width) solid var(--color-fg); border-radius: var(--radius-pill); white-space: pre; } /* 10px lead inset from L11 */
+.b-token i { width: var(--spacing-2); height: var(--spacing-2); border-radius: var(--radius-xs); background: var(--color-mark); }
+.b-component { flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--spacing-4); }
+.b-main { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-row); padding: 0 var(--spacing-3) 0 10px; border: var(--line-width) solid var(--color-fg); border-radius: var(--radius-sm); } /* 10px lead inset from L11 */
+.b-instances { display: flex; gap: var(--spacing-2); }
+.b-instances span { display: flex; align-items: center; justify-content: center; width: 48px; height: var(--container-small); border: var(--line-width) solid var(--ink-line); border-radius: var(--radius-sm); } /* instance chip width from L11 */
+.b-styles { flex-direction: column; align-items: stretch; justify-content: center; gap: var(--spacing-3); }
+.b-styles div { display: flex; align-items: center; height: var(--container-small); }
+.b-styles div > span:first-child { width: 64px; flex: none; color: var(--ink); font-family: var(--font-ui); } /* label column from L11 */
+.b-field { display: flex; align-items: center; gap: var(--spacing-2); width: 136px; height: var(--container-small); padding-inline: var(--spacing-2); border: var(--line-width) solid var(--ink-line); border-radius: var(--radius-sm); color: var(--ink); } /* field width from L11 */
+.b-field.is-on { border-color: var(--color-fg); color: var(--color-fg); }
+.b-field i { width: 10px; height: 10px; border-radius: 2px; background: var(--color-fg); } /* swatch from L11 */
+.b-pin { display: flex; align-items: center; justify-content: center; width: var(--container-row); height: var(--container-row); border: var(--line-width) solid var(--ink-line); border-radius: 14px 14px 14px 2px; color: var(--ink); font-family: var(--font-ui); } /* pin shape */
+.b-undo { gap: var(--spacing-5); }
+.b-calls { display: flex; flex-direction: column; gap: var(--spacing-1); color: var(--ink); }
+.b-calls s { text-decoration: line-through 1px var(--color-mark); }
+.b-files { gap: var(--spacing-8); }
+.b-file { display: flex; align-items: center; gap: var(--spacing-2); }
+.b-file path { stroke-width: 1.5; stroke-linejoin: round; }
+.b-log { display: flex; flex-direction: column; gap: var(--spacing-1); padding-left: var(--spacing-4); border-left: var(--line-width) solid var(--ink-line); color: var(--ink); }
+.b-log p { display: flex; gap: var(--spacing-3); }
+.b-hash { color: var(--color-mark); }
+
+/* Hover (round 9): the cell lifts one step and its drawing acts out its own idea once, then holds; leaving plays it back.
+   One duration, one ease; --b-step staggers the parts. Reduced motion: the durations are 0, so the end state shows without moving. */
+.bento { --b-step: 60ms; } /* stagger between parts of one drawing */
+@media (prefers-reduced-motion: reduce) { .bento { --b-step: 0ms; } }
+.b-cell { transition: background-color var(--duration-slow) var(--ease); }
+.b-cell:hover { background: var(--color-bg); }
+.b-row:first-of-type .b-cell:first-child { border-top-left-radius: calc(var(--radius-lg) - 1px); } /* corner cells follow the sheet's inner corners */
+.b-row:first-of-type .b-cell:last-child { border-top-right-radius: calc(var(--radius-lg) - 1px); }
+.b-row:last-child .b-cell:first-child { border-bottom-left-radius: calc(var(--radius-lg) - 1px); }
+.b-row:last-child .b-cell:last-child { border-bottom-right-radius: calc(var(--radius-lg) - 1px); }
+.sheet > .working-outline { z-index: 1; } /* the comet stays over a lifted cell */
+.bento :is(.b-plan, .b-code span, .b-token i, .b-main, .b-instances span, .b-field i, .b-fill span, .b-pin, .b-calls s, .b-log p) { transition: color var(--duration-slow) var(--ease), background-color var(--duration-slow) var(--ease), border-color var(--duration-slow) var(--ease), opacity var(--duration-slow) var(--ease), translate var(--duration-slow) var(--ease); }
+.bento :is(.stroke, .fill, .dash) { transition: stroke var(--duration-slow) var(--ease), fill var(--duration-slow) var(--ease), stroke-dashoffset var(--duration-slow) var(--ease); }
+
+/* $0, ~6k, 75,953: each digit rolls one turn to itself, left to right */
+.b-roll { display: inline-block; vertical-align: top; height: var(--site-number-leading); overflow: clip; -webkit-mask-image: linear-gradient(transparent, #000 var(--spacing-2), #000 calc(100% - var(--spacing-2)), transparent); mask-image: linear-gradient(transparent, #000 var(--spacing-2), #000 calc(100% - var(--spacing-2)), transparent); } /* the line's empty 8px top and bottom fade, so a digit leaves and arrives softly */
+.b-roll > span { display: block; position: relative; transition: translate var(--duration-slow) var(--ease); }
+.b-roll > span::after { content: attr(data-d); content: attr(data-d) / ''; position: absolute; left: 0; top: 100%; }
+.b-number:hover .b-roll > span { translate: 0 -100%; transition-delay: calc(var(--i) * var(--b-step)); }
+
+/* Real HTML: the caret moves to the closing tag and the box it closes answers */
+.b-code::before { transition: translate var(--duration-slow) var(--ease); }
+.b-cell:hover .b-code::before { translate: 0 100%; }
+.b-cell:hover .b-code .b-code-hit { color: var(--ink); }
+.b-cell:hover .b-code .b-code-hit + span { color: var(--color-fg); }
+.b-cell:hover .b-plan { border-color: var(--color-fg); color: var(--color-fg); transition-delay: calc(var(--b-step) * 2); }
+
+/* One token: the dot changes, the three boxes follow down the tree */
+.b-cell:hover .b-token i { background: var(--color-fg); }
+.b-cell:hover .b-tokens rect { stroke: var(--color-fg); fill: color-mix(in srgb, var(--color-fg) 8%, transparent); }
+.b-cell:hover .b-tokens rect:nth-child(1) { transition-delay: calc(var(--b-step) * 2); }
+.b-cell:hover .b-tokens rect:nth-child(2) { transition-delay: calc(var(--b-step) * 3); }
+.b-cell:hover .b-tokens rect:nth-child(3) { transition-delay: calc(var(--b-step) * 4); }
+
+/* One main: the main takes the mark, the instances follow one by one */
+.b-cell:hover .b-main { border-color: var(--color-mark); }
+.b-cell:hover .b-main .fill { fill: var(--color-mark); }
+.b-cell:hover .b-instances span { border-color: color-mix(in srgb, var(--color-mark) 60%, transparent); }
+.b-cell:hover .b-instances .stroke { stroke: var(--color-mark); }
+.b-cell:hover .b-instances span:nth-child(1), .b-cell:hover .b-instances span:nth-child(1) path { transition-delay: calc(var(--b-step) * 2); }
+.b-cell:hover .b-instances span:nth-child(2), .b-cell:hover .b-instances span:nth-child(2) path { transition-delay: calc(var(--b-step) * 3); }
+.b-cell:hover .b-instances span:nth-child(3), .b-cell:hover .b-instances span:nth-child(3) path { transition-delay: calc(var(--b-step) * 4); }
+
+/* Every style is a control: the Fill value changes and the swatch follows */
+.b-fill { display: inline-grid; }
+.b-fill span { grid-area: 1 / 1; }
+.b-fill span + span { opacity: 0; translate: 0 4px; } /* the next value waits just below */
+.b-cell:hover .b-fill span:first-child { opacity: 0; translate: 0 -4px; }
+.b-cell:hover .b-fill span + span { opacity: 1; translate: 0 0; }
+.b-cell:hover .b-field i { background: var(--color-mark); transition-delay: calc(var(--b-step) * 2); }
+
+/* You comment, agents resolve: the dashes run from the person to the glyph to the check, which draws again */
+.b-cell:hover .b-pin { border-color: var(--color-fg); color: var(--color-fg); }
+.b-resolve .check { stroke-dasharray: 1; }
+.b-cell:hover .b-resolve .dash { stroke-dashoffset: -12; } /* two dash periods along the line */
+.b-cell:hover .b-resolve svg:nth-of-type(2) .dash { transition-delay: calc(var(--b-step) * 3); }
+.b-cell:hover .b-resolve .check { animation: b-draw var(--duration-slow) var(--ease) calc(var(--b-step) * 6) both; }
+@keyframes b-draw { from { stroke-dashoffset: 1; } }
+
+/* Undo: the arrow turns back and the struck call clears */
+.b-undo > svg { transition: rotate var(--duration-slow) var(--ease); }
+.b-cell:hover .b-undo > svg { rotate: -45deg; }
+.b-cell:hover .b-calls s { opacity: 0; translate: calc(-1 * var(--spacing-1)) 0; transition-delay: calc(var(--b-step) * 2); }
+
+/* Git is history: the commits light one after another, newest first */
+.b-cell:hover .b-log p { color: var(--color-fg); }
+.b-cell:hover .b-log p:nth-child(2) { transition-delay: var(--b-step); }
+.b-cell:hover .b-log p:nth-child(3) { transition-delay: calc(var(--b-step) * 2); }

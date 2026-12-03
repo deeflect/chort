@@ -1,0 +1,15 @@
+---
+// Link rows with an arrow: the /guides index, "More guides" under an article. A guide's title carries its view-transition
+// name, so it grows into that article's h1. Off-site rows open in a new tab.
+import Icon from './Icon.astro';
+import { ARROW } from '../icons.ts';
+
+interface Props { rows: { href: string; title: string; description?: string }[] }
+const { rows } = Astro.props;
+---
+<ul class="rows">
+  {rows.map(row => {
+    const away = row.href.startsWith('https://');
+    return <li><a class="row" href={row.href} target={away ? '_blank' : undefined} rel={away ? 'noopener' : undefined}><span class="row-text"><span class="row-title">{row.title}</span><span class="row-desc">{row.description}</span></span><Icon paths={ARROW} /></a></li>;
+  })}
+</ul>

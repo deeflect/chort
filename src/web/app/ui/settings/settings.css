@@ -1,0 +1,122 @@
+/* Settings window, Paper boards 23–30: nav left, pane right. Surface and scrim are the shortcuts dialog's (Editor.css). */
+.shortcuts.set-window { flex-direction: row; width: 760px; height: 640px; max-height: 100%; overflow: hidden; position: relative; } /* board size; the scrim's padding caps it to the window */
+/* The dialog hairline drawn above the panes, so the opaque nav does not hide it on the left. */
+.set-window::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--shadow-line-strong); pointer-events: none; }
+
+.set-nav { display: flex; flex-direction: column; gap: 2px; flex: none; width: 200px; padding: 0 var(--spacing-2) var(--spacing-2); /* board nav width */
+  background: var(--color-bg); box-shadow: var(--shadow-divider-end); }
+.set-nav-title { display: flex; align-items: center; flex: none; height: 48px; margin: 0; padding-left: var(--spacing-2); /* the pane head's height */
+  font-size: var(--text-title); line-height: var(--leading-ui); font-weight: var(--font-weight-medium); }
+.set-nav .row { gap: var(--spacing-2); }
+.set-nav .row svg { color: inherit; } /* icons take the label colour */
+
+.set-pane { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.set-head { display: flex; align-items: center; flex: none; height: 48px; padding: 0 var(--spacing-3) 0 var(--spacing-6); box-shadow: inset 0 -1px 0 var(--color-line); } /* head height on board 23 */
+.set-title { flex: 1; margin: 0; font-size: var(--text-title); line-height: var(--leading-ui); font-weight: var(--font-weight-medium); }
+.set-body { display: flex; flex-direction: column; gap: var(--spacing-4); flex: 1; min-height: 0; overflow-y: auto; padding: var(--spacing-2) var(--spacing-6) var(--spacing-6); }
+.set-body:is(.is-agents, .is-shortcuts) { padding-top: var(--spacing-4); }
+
+/* Groups and rows */
+.set-group { display: flex; flex-direction: column; }
+.set-group-title { display: flex; align-items: center; height: var(--container-row); margin: 0; color: var(--color-fg-3); font-size: var(--text-ui); font-weight: var(--font-weight-regular); }
+.set-line { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-6); padding-block: var(--spacing-2); }
+.set-label { display: flex; align-items: center; gap: var(--spacing-3); min-width: 0; }
+.set-text { display: flex; flex-direction: column; min-width: 0; }
+.set-name { color: var(--color-fg); }
+.set-description { color: var(--color-fg-3); font-size: var(--text-mono); line-height: var(--leading-mono); }
+.set-path { color: var(--color-fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-control { display: flex; align-items: center; justify-content: flex-end; gap: var(--spacing-1); flex: none; }
+.set-control .button-quiet, .button.set-go { padding: 0 10px; } /* text-only buttons, even padding */
+.set-tile { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-control); aspect-ratio: 1; border-radius: var(--radius-md);
+  background: var(--color-surface); box-shadow: var(--shadow-line); color: var(--color-fg-2); }
+.set-tile.is-danger { color: var(--color-danger); }
+
+/* Canvas pane */
+.segmented.set-segmented { gap: 2px; padding: 2px; } /* board 24: 2px inset and gap */
+.segmented.set-segmented .segment { flex: none; width: 52px; } /* board 24 segment width */
+.field.set-hex { width: 120px; padding: 0 var(--spacing-2) 0 6px; gap: var(--spacing-2); } /* board 24 field width and swatch inset */
+.set-hex .swatch { width: var(--spacing-4); }
+.set-control .nudge { gap: var(--spacing-1); }
+.set-control .nudge-field { width: 58px; height: var(--container-row); padding: 0 var(--spacing-2); gap: 6px; border-radius: var(--radius-md); } /* board 24 field width */
+.set-control .nudge-prefix { font-family: var(--font-code); font-size: var(--text-mono); }
+
+/* Copy: check plus a "Copied" pill beside the button for 1.5 s */
+.icon-button.set-copy-small { width: var(--spacing-6); height: var(--spacing-6); border-radius: var(--radius-sm); }
+.set-copied { position: fixed; z-index: var(--z-tooltip); display: flex; align-items: center; height: var(--spacing-6); padding: 0 var(--spacing-2); border-radius: var(--radius-sm);
+  background: var(--color-raised); box-shadow: var(--shadow-float); color: var(--color-fg); font-size: var(--text-mono); line-height: var(--leading-mono); pointer-events: none; }
+
+/* Agents pane: agent list left, the chosen agent's steps right, Done below */
+.set-agents { display: flex; gap: var(--spacing-4); flex: 1 0 auto; }
+.set-agent-list { display: flex; flex-direction: column; gap: 2px; flex: none; width: 160px; } /* nav gap; width fits "Other agents" */
+.item-row.set-agent-row.is-selected { background: var(--color-chip); box-shadow: var(--shadow-chip); }
+.set-agent-row :is(.set-logo, .set-tile) { width: var(--container-small); border-radius: var(--radius-sm); background: none; box-shadow: none; }
+.set-agent { display: flex; flex-direction: column; gap: var(--spacing-3); flex: 1; min-width: 0; }
+.set-card-head { display: flex; align-items: center; gap: var(--spacing-3); }
+.set-note { margin: 0; color: var(--color-fg-3); }
+.set-steps { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.set-step { display: flex; gap: var(--spacing-3); padding-block: var(--spacing-3); }
+.set-step + .set-step { box-shadow: var(--shadow-divider-top); }
+.set-step-mark { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-tile); height: var(--container-tile); border-radius: 50%;
+  box-shadow: inset 0 0 0 var(--line-width) var(--color-line-strong); color: var(--color-fg-3); font-size: var(--text-mono); line-height: 1;
+  transition: background-color var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease); }
+.set-step.is-current .set-step-mark { box-shadow: inset 0 0 0 var(--line-width) var(--color-fg-2); color: var(--color-fg); }
+.set-step.is-done .set-step-mark { background: var(--color-fg); box-shadow: none; color: var(--color-bg); }
+.set-step-body { display: flex; flex-direction: column; align-items: flex-start; gap: var(--spacing-2); flex: 1; min-width: 0; }
+.set-step-title { display: flex; align-items: center; min-height: var(--container-tile); color: var(--color-fg-3); }
+.set-step:is(.is-current, .is-done) .set-step-title { color: var(--color-fg); }
+.set-step-body > .set-command, .set-manual > .set-command { align-self: stretch; }
+.set-manual { display: flex; flex-direction: column; gap: var(--spacing-2); }
+.set-manual-head { display: flex; align-items: center; gap: var(--spacing-1); align-self: flex-start; height: var(--container-row); margin-left: calc(-1 * var(--spacing-2)); padding: 0 var(--spacing-2);
+  border-radius: var(--radius-md); color: var(--color-fg-2); list-style: none; --hover: var(--color-chip); }
+.set-manual-head::-webkit-details-marker { display: none; }
+.set-manual-head::before { content: '›'; transition: transform var(--duration-fast) var(--ease); } /* text chevron: a summary has no icon slot */
+.set-manual[open] > .set-manual-head::before { transform: rotate(90deg); }
+.set-card-head .set-text { flex: 1; }
+.set-logo { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-control); aspect-ratio: 1; border-radius: var(--radius-md); background: var(--color-chip); color: var(--color-fg); }
+.set-state { display: flex; align-items: center; gap: 6px; color: var(--color-fg-3); font-size: var(--text-mono); line-height: var(--leading-mono); } /* board 25 dot gap */
+.set-state-dot { width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--color-fg-3); } /* board 25 dot */
+.set-state.is-connected { color: var(--color-fg-2); }
+.set-state.is-connected .set-state-dot { background: var(--color-fg); box-shadow: none; }
+.button.set-go { background: var(--color-raised); --hover: var(--color-chip); }
+.set-fact { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-6); height: var(--container-row); color: var(--color-fg-3); }
+.set-fact > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-2); }
+.set-command { display: flex; align-items: flex-start; gap: var(--spacing-2); padding: 6px var(--spacing-1) 6px 10px; /* board 25 block insets */
+  border-radius: var(--radius-md); background: var(--color-bg); box-shadow: var(--shadow-line); }
+.set-command-text { flex: 1; min-width: 0; padding-block: var(--spacing-1); color: var(--color-fg); overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.set-connect-note { margin: 0; color: var(--color-fg-3); font-size: var(--text-mono); line-height: var(--leading-mono); overflow-wrap: anywhere; }
+
+/* Shortcuts pane: the dialog's groups and rows in two columns */
+.set-shortcuts { display: flex; flex-direction: column; gap: var(--spacing-4); }
+.field.set-search { flex: none; padding: 0 10px; } /* board 26 search inset */
+.set-shortcut-columns { columns: 2; column-gap: var(--spacing-6); padding-inline: var(--spacing-4); }
+.set-empty { margin: 0; padding-inline: var(--spacing-4); color: var(--color-fg-3); }
+
+/* About pane, Paper B1 */
+.set-about-list { display: flex; flex-direction: column; flex: none; }
+.set-about { display: flex; align-items: center; gap: var(--spacing-5); padding: var(--spacing-5) 0 var(--spacing-6); }
+.set-about-tile { display: flex; align-items: center; justify-content: center; flex: none; width: 88px; aspect-ratio: 1; border-radius: 20px; /* off-scale: B1 tile and radius */
+  background: var(--color-raised); box-shadow: var(--shadow-line), var(--shadow-chip); }
+.set-about-tile .glyph { color: var(--color-mark); }
+.set-about .set-text { gap: var(--spacing-1); }
+.set-about-name { display: flex; align-items: baseline; gap: var(--spacing-2); font-size: var(--text-lead); line-height: var(--leading-lead); font-weight: var(--font-weight-medium); }
+.set-about-version { color: var(--color-fg-3); font-size: var(--text-mono); line-height: var(--leading-mono); font-weight: var(--font-weight-regular); }
+.set-about-credo { color: var(--color-fg-2); }
+.set-about-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-6); height: 44px; color: var(--color-fg); text-align: left; text-decoration: none; box-shadow: var(--shadow-divider-top); --hover: transparent; --pressed: transparent; } /* B1 row height; the end slot takes the state */
+.set-about-value { color: var(--color-fg-2); }
+.set-about-end { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-row); height: var(--container-row); border-radius: var(--radius-md); color: var(--color-fg-3);
+  transition: background-color var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease); }
+.set-about-row:hover .set-about-end { background: var(--color-chip); color: var(--color-fg); }
+.set-about-row:active .set-about-end { box-shadow: var(--shadow-line-strong); }
+.set-about-cast { display: flex; align-items: center; justify-content: space-between; flex: none; margin-top: auto; padding-top: var(--spacing-4); box-shadow: var(--shadow-divider-top); }
+.set-about-cast-item { display: flex; border-radius: var(--radius-xs); }
+.set-about-cast-item .glyph { color: var(--color-fg-2); opacity: 0.5; transition: color var(--duration-fast) var(--ease), opacity var(--duration-fast) var(--ease); } /* B1 cast at rest */
+.set-about-cast-item:is(:hover, :focus-visible) .glyph { color: var(--color-mark); opacity: 1; }
+/* A long config shows its first lines only, so no agent page scrolls; Copy still takes all of it. */
+.set-agent .set-command-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; padding-block: 0; margin-block: var(--spacing-1); }
+
+/* Version row, board W4-07: one fixed width for every label so the row never shifts between states. */
+.button.set-update { justify-content: center; width: 144px; } /* Paper: 144px update button */
+.set-line.is-error .set-description { color: var(--color-danger); }
+.set-update.is-checking svg { animation: spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .set-update.is-checking svg { animation: none; } }
+@keyframes spin { to { transform: rotate(360deg); } }

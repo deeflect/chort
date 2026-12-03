@@ -1,0 +1,24 @@
+export const SCHEMA_VERSION = 2;
+export const DEFAULT_PORT = 4117;
+export const TURN_GAP = 60_000;
+export const LIVE_IDLE = 30_000;
+export const STOP_HOLD = 15_000;
+export const SAVE_DEBOUNCE = 100;
+export const HISTORY_LIMIT = 50;
+export const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
+export const ASSET_MAX_BYTES = 10 * 1024 * 1024;
+export const VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+export const ASSET_FETCH_TIMEOUT = 15_000;
+export const ASSET_PATH = /^assets\/([a-f0-9]{64})\.(png|jpg|webp|gif|svg|ico)$/;
+export const MEDIA_ASSET_PATH = /^assets\/([a-f0-9]{64})\.(png|jpg|webp|gif|svg|ico|mp4|webm|mov)$/;
+export const FONT_FETCH_TIMEOUT = 15_000;
+export const FONT_MAX_BYTES = 5_000_000;
+export const THUMB_DEBOUNCE = 5_000;
+export const UNLOAD_IDLE = 10 * 60_000;
+export const AGENT_PERSIST_GAP = 60_000;
+export const BROWSER_RECYCLE_CAPTURES = 1_000;
+export const NOTE_MAX = 4_000;
+export const READ_BUDGET = 24_000; // characters per read tool result before it truncates and names the continuation
+export const RESULT_CAP = 60_000; // any tool text above this is cut by the shared call path
+// Distinct authored values per kind under a checked node before `spread` warns; only for kinds without tokens.
+export const SPREAD_LIMITS = { fontSize: 6, spacing: 8, radius: 4, fontFamily: 3, color: 12 } as const;

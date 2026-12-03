@@ -1,0 +1,66 @@
+---
+// Every page's <head>: the SEO and GEO tags in the order the hand-written pages had them. The landing (home) has its own shorter set.
+import '../styles/transitions.css';
+
+interface Props {
+  title: string;
+  description: string;
+  path: string; // '/', '/guides', '/guides/slug'
+  ogType?: 'article' | 'website';
+  ogTitle?: string;
+  ogDescription?: string;
+  imageAlt?: string;
+  index?: boolean;
+  home?: boolean;
+  jsonld?: unknown;
+}
+const { title, description, path, ogType = 'article', ogTitle = title, ogDescription = description, imageAlt = 'chort: Agents draw. You direct. Design canvas for AI agents', index = true, home = false, jsonld } = Astro.props;
+const url = `https://chort.design${path}`;
+const image = 'https://chort.design/og.png';
+---
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<meta name="description" content={description}>
+{!home && <meta name="robots" content={index ? 'index,follow,max-image-preview:large' : 'noindex'}>}
+<link rel="canonical" href={url}>
+<meta name="theme-color" content="#0A0A0A">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+{!home && <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>}
+<meta property="og:type" content={ogType}>
+<meta property="og:site_name" content="chort">
+<meta property="og:url" content={url}>
+<meta property="og:title" content={ogTitle}>
+<meta property="og:description" content={ogDescription}>
+<meta property="og:image" content={image}>
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content={imageAlt}>
+<meta name="twitter:card" content="summary_large_image">
+{!home && <meta name="twitter:site" content="@deeflectcom">}
+<meta name="twitter:creator" content="@deeflectcom">
+{!home && <>
+<meta name="twitter:title" content={ogTitle}>
+<meta name="twitter:description" content={ogDescription}>
+<meta name="twitter:image" content={image}>
+</>}
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+{jsonld && <script is:inline type="application/ld+json" set:html={JSON.stringify(jsonld)} />}
+<slot name="head" />
+<script is:inline defer src="https://tail.deeflect.com/script.js" data-website-id="ff1595ea-c77d-4e76-b43b-24a44d377394" data-domains="chort.design,www.chort.design"></script>
+<script is:inline defer src="/umami-events.js"></script>
+<script is:inline type="speculationrules">
+{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/api/*"}}]},"eagerness":"moderate"}]}
+</script>
+</head>
+<body>
+<slot />
+</body>
+</html>

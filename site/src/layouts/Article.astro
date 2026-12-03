@@ -1,0 +1,31 @@
+---
+// A text page: crumbs, h1, the body, a list of rows to read next, the call card. Guides, alternatives, download.
+import Doc from './Doc.astro';
+import Crumbs from '../components/Crumbs.astro';
+import Rows from '../components/Rows.astro';
+
+type Props = Parameters<typeof Doc>[0] & {
+  crumb: { href: string; label: string; current: string };
+  h1: string;
+  updated?: string;
+  moreTitle: string;
+  more: { href: string; title: string }[];
+};
+const { crumb, h1, updated, moreTitle, more, ...head } = Astro.props;
+---
+<Doc {...head}>
+  <article>
+    <header class="head">
+      <Crumbs {...crumb} />
+      <h1>{h1}</h1>
+      {updated && <p class="updated mono">Updated {updated}</p>}
+    </header>
+    <div class="prose">
+      <slot />
+    </div>
+  </article>
+  <section class="more" aria-labelledby="more-title">
+    <h2 id="more-title">{moreTitle}</h2>
+    <Rows rows={more} />
+  </section>
+</Doc>

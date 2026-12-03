@@ -1,0 +1,175 @@
+---
+// Paper L12. Each release is a board on a rail; its checkpoint is the glyph, and the latest release carries the landing's comet ring.
+import Doc from '../layouts/Doc.astro';
+import Crumbs from '../components/Crumbs.astro';
+import Glyph from '../components/Glyph.astro';
+import Icon from '../components/Icon.astro';
+
+const LAPTOP = '<path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/>';
+const CHECK = '<path d="M20 6 9 17l-5-5"/>';
+const SPARK = '<path d="M12 3v18M3 12h18"/>';
+const RELEASES = [
+  {
+    id: 'v0-1-16', version: '0.1.16', status: 'Latest beta', date: '2026-12-01',
+    title: 'Quieter canvas and inspector polish, plus padded artboard fix',
+    summary: 'Signed and notarized Apple silicon macOS beta with a cleaner canvas and inspector chrome and a fix for padded artboard paint clipping.',
+    items: [
+      'Fixed padded artboards without box-sizing: border-box clipping painted content at the shadow host while overlays measured the full element.',
+      'Collapsed empty secondary inspector sections behind a single More row (while keeping any populated section visible).',
+      'Board dimensions now appear only on hover or selection, gap handles are slimmer and hover-only, and canvas size pills use tabular UI typography.',
+      'Added subtle outer board elevation for dark-on-dark contrast, softened the canvas dot grid, and refined the parent outline to a 55% dashed red.',
+    ],
+  },
+  {
+    id: 'v0-1-15', version: '0.1.15', status: 'Beta', date: '2026-12-01',
+    title: 'MCP tool annotations, file-aware errors and rotating core logs',
+    summary: 'Signed and notarized Apple silicon macOS beta with standard MCP tool annotations, clearer multi-file lookup errors, an expanded core tool profile and persistent desktop core logs.',
+    items: [
+      'All 48 MCP tools now publish standard readOnlyHint, destructiveHint, idempotentHint and openWorldHint annotations, and MCP initialize reports the real app version.',
+      'The ?profile=core MCP profile now covers the full design-to-code loop (35 tools, including export_handoff, set_notes, import_tokens, comments and components).',
+      'Unknown node and ID lookup errors now name the searched .chort file and remind agents to pass fileId when omitted; set_text_content points to child text IDs or write_html replace.',
+      'Tightened inline schema hints on find_nodes, duplicate_nodes and rename_nodes, and clarified chort workspace asset paths in the bundled skill.',
+      'Desktop app now writes timestamped core lifecycle and stderr logs to ~/Library/Logs/chort/core.log with 512 KiB rotation.',
+    ],
+  },
+  {
+    id: 'v0-1-14', version: '0.1.14', status: 'Beta', date: '2026-11-29',
+    title: '.chort design bundles and automatic workspace upgrades',
+    summary: 'New designs are saved as .chort bundles. Existing designs, including archived designs, are converted automatically when you open your workspace.',
+    items: [
+      'Converted designs keep their history and assets, and still appear in your recent files and open tabs.',
+      'If a .chort bundle already exists with the same name, both designs are kept and the .aiui bundle stays in place.',
+      'Existing integrations can still use the old .aiui file IDs to open converted designs.',
+    ],
+  },
+  {
+    id: 'v0-1-13', version: '0.1.13', status: 'Beta', date: '2026-11-28',
+    title: 'shadcn/ui handoff, multi-board export and component restyle checks',
+    summary: 'Signed and notarized Apple silicon macOS beta aligning design tokens, handoff bundles and design checks to shadcn/ui and Tailwind v4.',
+    items: [
+      'get_tokens and export_handoff now support format: "shadcn" (:root, @theme inline, @theme scale/shadow tokens and shadcn/@shadcn/lint porting rules), with automatic recognition of standard shadcn semantic tokens.',
+      'Batch multi-board handoff via export_handoff({nodeIds}) freezes up to 60 boards into one folder with shared tokens.css, deduplicated assets and one index HANDOFF.md.',
+      'Exported board.jsx is pretty-printed with component and layer comments, manifest.json includes component instance metadata, and HANDOFF.md cites compare_url.',
+      'check_design adds a restyle rule for visual overrides on component instances and checks raw colors inside border and outline shorthands.',
+      'get_font_family_info returns per-family status for unknown fonts without failing valid families in the same batch.',
+      'Local image ingestion accepts file:// URLs and workspace-relative paths inside the chort workspace, with clearer error hints when a source is rejected.',
+    ],
+  },
+  {
+    id: 'v0-1-11', version: '0.1.11', status: 'Beta', date: '2026-11-27',
+    title: 'Rulers, guides, native menus and pinned comments',
+    summary: 'Signed and notarized Apple silicon macOS beta with canvas rulers, draggable layout guides, native Mac menus, screenshot comments and reliability fixes.',
+    items: [
+      'Rulers, draggable guides and layout grids on the canvas, with guide snapping to rendered layers.',
+      'Native Mac menus across File, Edit, View, Layer, Window and Help, plus fixed-width file tabs.',
+      'Comments can be pinned anywhere on a page and accept pasted screenshots for agent review.',
+      'Tidy up boards in the canvas and zoom menus so new boards land in a clean spot.',
+      'write_html preserves component links, notes, locks and guides on layers it replaces.',
+      'Agent restyling no longer overwrites text you are typing; handoff exports keep hover and state images.',
+    ],
+  },
+  {
+    id: 'v0-1-6', version: '0.1.6', status: 'Beta', date: '2026-11-23',
+    title: 'Embedded images, SVG/ICO support and tab menu',
+    summary: 'Expanded image pipeline and artboard layout fixes for agents working with local and imported designs.',
+    items: [
+      'Support for embedded data URLs, sanitized SVG and ICO assets across uploads, HTML import, MCP tools and handoff export.',
+      'Fixed blank fit-content artboards using absolute or fixed positioning and deferred initial fit-to-page until the canvas mounts.',
+      'Added right-click context menu on file tabs (Close, Close others, Close to the right, Close all).',
+    ],
+  },
+  {
+    id: 'v0-1-5', version: '0.1.5', status: 'First public beta', date: '2026-11-20',
+    title: 'First public macOS beta with bundled browser and auto-updates',
+    summary: 'Signed and notarized DMG on GitHub Releases with built-in Squirrel.Mac auto-updates and a bundled headless browser so no Chrome or Node install is required.',
+    items: [
+      'Claude Code, Codex and any MCP agent draw real HTML and CSS boards stored in ~/Documents/chort.',
+      'Components with live instances, Tailwind v4 CSS custom property tokens, JSX/Tailwind export and check_design.',
+      'Atomic one-step undo per agent turn, checkpoints, comment threads and headless PNG/SVG/PDF/handoff export.',
+    ],
+  },
+];
+const description = 'Release notes for chort, the free HTML/CSS design canvas for Claude Code, Codex and other MCP agents on Apple silicon Macs.';
+const jsonld = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'Article',
+      headline: 'chort changelog: macOS beta release notes',
+      description,
+      datePublished: '2026-11-20',
+      dateModified: '2026-12-03',
+      mainEntityOfPage: 'https://chort.design/changelog',
+      inLanguage: 'en',
+      author: { '@type': 'Person', '@id': 'https://www.wikidata.org/entity/Q138828544', name: 'Dmitry (Dee) Kargaev', url: 'https://www.deeflect.com' },
+      publisher: { '@type': 'Organization', name: 'chort', url: 'https://chort.design/' },
+    },
+    {
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'chort', item: 'https://chort.design/' },
+        { '@type': 'ListItem', position: 2, name: 'Changelog', item: 'https://chort.design/changelog' },
+      ],
+    },
+  ],
+};
+---
+<Doc path="/changelog" title="Changelog · chort" description={description} jsonld={jsonld}>
+  <header class="head changelog-head">
+    <Crumbs href="/" label="chort" current="Changelog" />
+    <div class="head-row"><h1>Changelog</h1></div>
+    <p class="lead">Signed macOS beta releases for Apple silicon. <a href="https://github.com/deeflect/chort/releases">All downloads on GitHub Releases</a> or read the <a href="/guides">agent design guides</a>. See <a href="/guides/design-feedback-ai-agent-comments">how to pin a comment and undo an agent’s edit</a>.</p>
+  </header>
+  <ol class="releases">
+    {RELEASES.map((rel, idx) => (
+      <li class="release" id={rel.id}>
+        <div class="rail" aria-hidden="true"><span class="checkpoint"><Glyph state={idx === 0 ? 'working' : 'idle'} /></span><span class="rail-line"></span></div>
+        <div class="release-board">
+          <p class="board-label mono"><span>{rel.version} · {rel.date}</span><span class="board-os"><Icon paths={LAPTOP} size={14} />macOS · Apple silicon</span></p>
+          <div class={idx === 0 ? 'comet' : 'plain-card'}><article class="card">
+            <div class="card-head"><h2>{rel.title}</h2><span class="status"><span class="status-dot" aria-hidden="true"></span>{rel.status}</span></div>
+            <p class="card-summary">{rel.summary}</p>
+            <ul class="icon-rows">
+              {rel.items.map((text) => <li class="icon-row"><span class="icon-slot"><Icon paths={idx === 0 ? SPARK : CHECK} /></span>{text}</li>)}
+            </ul>
+          </article></div>
+        </div>
+      </li>
+    ))}
+  </ol>
+</Doc>
+
+<style is:global>
+  /* Changelog: each release is a board on a rail, its checkpoint is the glyph; the latest release carries the landing's comet ring */
+  .changelog-head { gap: 16px; padding-bottom: 48px; }
+  .changelog-head .lead { margin: 0; color: var(--fg-2); text-wrap: pretty; }
+  .changelog-head .lead a { color: var(--fg); text-decoration: underline 1px var(--line-strong); text-underline-offset: 3px; }
+  .releases { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 36px; }
+  .release { display: flex; gap: 20px; }
+  .rail { display: flex; flex-direction: column; align-items: center; width: 40px; flex: none; padding-top: 28px; }
+  .checkpoint { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; flex: none; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .checkpoint .glyph { width: 28px; height: 28px; }
+  .rail-line { flex: 1; width: 1px; background: linear-gradient(var(--line-strong), transparent); }
+  .release-board { flex: 1; min-width: 0; }
+  .board-os { display: flex; align-items: center; gap: 6px; }
+  .comet { padding: 1px; border-radius: 17px; background: conic-gradient(in oklab from 90deg, var(--line) 0% 20%, #D6453D00 40%, var(--mark) 60%, var(--line) 80% 100%); }
+  .plain-card { padding: 1px; border-radius: 17px; background: var(--line); }
+  .card { display: flex; flex-direction: column; gap: 20px; padding: 28px 32px 32px; border-radius: 16px; background: var(--surface); }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .card-summary { margin: 0; color: var(--fg-2); font-size: 15px; line-height: 23px; }
+  .card h2 { margin: 0; font-size: 24px; line-height: 30px; font-weight: 500; letter-spacing: -0.01em; }
+  .status { display: flex; flex: none; align-items: center; gap: 8px; height: 28px; padding-inline: 12px; border-radius: 999px; background: #232323; font-size: 13px; line-height: 20px; }
+  .status-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--mark); }
+  .changelog-head + .releases + .call, .releases + .call { margin-top: 96px; }
+  @media (max-width: 760px) {
+    .changelog-head { padding-bottom: 36px; }
+    .release { gap: 12px; }
+    .rail { width: 32px; }
+    .checkpoint { width: 32px; height: 32px; }
+    .checkpoint .glyph { width: 22px; height: 22px; }
+    .board-os { display: none; }
+    .card { padding: 20px 20px 24px; gap: 16px; }
+    .card h2 { font-size: 20px; line-height: 26px; }
+    .releases + .call { margin-top: 48px; }
+  }
+</style>

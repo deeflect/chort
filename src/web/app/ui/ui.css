@@ -1,0 +1,218 @@
+/* Primitives, values from Paper board 08 (components) and 07 (tooltip). States never change size. */
+
+.button { display: inline-flex; align-items: center; flex: none; white-space: nowrap; font-size: var(--text-ui); line-height: var(--leading-ui); }
+
+.button-primary {
+  height: var(--container-control); padding: 0 14px 0 10px; gap: 6px; border-radius: var(--radius-xl); /* off-scale: 14/10 insets and 6px icon gap from Paper */
+  background: var(--color-fg); color: var(--color-bg); font-weight: var(--font-weight-medium);
+  --hover: #FFFFFF; --pressed: #D4D4D4; --hover-color: var(--color-bg); /* light steps on the light button */
+  --ring-offset: 2px; /* exception: the ring sits outside the light fill, where it can be seen */
+}
+
+.button-quiet {
+  height: var(--container-row); padding: 0 10px 0 var(--spacing-2); gap: 6px; border-radius: var(--radius-md); /* off-scale: 10px trailing inset and 6px icon gap from Paper */
+  background: var(--color-surface); box-shadow: var(--shadow-line); color: var(--color-fg);
+  --hover: var(--color-raised); /* one step up from its surface fill */
+}
+.button-quiet svg { color: var(--color-fg-2); }
+.button-quiet:not(:disabled):is(:hover, :active, [data-force~="hover"], [data-force~="pressed"]) { box-shadow: var(--shadow-line-strong); }
+
+.icon-button {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: var(--container-row); height: var(--container-row); border-radius: var(--radius-md); color: var(--color-fg-2);
+}
+.icon-button.is-pressed { background: var(--color-chip); color: var(--color-fg); }
+
+.item-row { display: flex; align-items: center; flex: none; gap: var(--spacing-2); width: 100%; height: 36px; padding: 0 var(--spacing-2) 0 6px; border-radius: var(--radius-md); color: var(--color-fg); text-align: left; --hover: var(--color-chip); --pressed: var(--color-chip); } /* board 34: 36 high, 6 left so the thumbnail sits even with the text */
+.item-row:not(:disabled):is(:active, [data-force~="pressed"]) { box-shadow: inset 0 0 0 1px var(--color-line-strong); } /* hairline, as the field press state */
+.item-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-row .mono { flex: none; color: var(--color-fg-3); }
+
+.reset-ring { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--leading-ui); height: var(--leading-ui); border-radius: var(--radius-sm); color: var(--color-fg-2); }
+.reset-ring::before { content: ""; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; } /* the override ring, board 37 */
+.reset-ring svg { display: none; }
+.reset-ring:not(:disabled):is(:hover, :focus-visible, [data-force~="hover"], [data-force~="focus"], [data-force~="pressed"])::before { display: none; }
+.reset-ring:not(:disabled):is(:hover, :focus-visible, [data-force~="hover"], [data-force~="focus"], [data-force~="pressed"]) svg { display: block; }
+
+.segmented {
+  display: inline-flex; flex: none; height: var(--container-control); padding: 2px; gap: 2px; border-radius: 10px; /* off-scale: 2px track inset and gap, 10px outer radius */
+  background: var(--color-surface); box-shadow: var(--shadow-line);
+}
+.segment { display: flex; align-items: center; justify-content: center; width: var(--container-control); height: var(--container-row); border-radius: var(--radius-md); color: var(--color-fg-3);
+  --hover: var(--state-pressed); --hover-color: var(--color-fg); } /* the strong hover step under the option; the selected one adds the segment shadow */
+.segment.is-active { --selected-ring: var(--shadow-segment), var(--shadow-line-strong); --count-ring: var(--color-chip); background: var(--color-chip); box-shadow: var(--shadow-segment); color: var(--color-fg); }
+.segmented-fill { display: flex; flex: 1; min-width: 0; }
+.segmented-fill .segment { flex: 1; width: auto; gap: 6px; } /* off-scale: 6px icon gap */
+/* Open-comment count over the icon's top-right corner (panel tab, right pill); hidden at 0. The ring takes the colour behind it (--count-ring). */
+.count-icon { position: relative; display: flex; flex: none; }
+.count-badge { position: absolute; top: -6px; left: 9px; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; /* badge geometry: 14px pill offset onto the icon corner */
+  background: var(--color-mark); box-shadow: 0 0 0 1.5px var(--count-ring, var(--color-surface)); color: var(--color-on-mark); font-family: var(--font-code); font-size: 9px; line-height: 14px; pointer-events: none; } /* badge type 9/14 and 1.5px ring, below the type scale */
+/* Small text variant (zoom menu, board 22): 20 high segments, 12px labels. */
+.segmented-small { height: var(--container-small); border-radius: var(--radius-md); }
+.segmented-small .segment { width: auto; height: var(--container-tile); padding: 0 var(--spacing-2); border-radius: var(--radius-sm); font-size: var(--text-mono); line-height: var(--leading-mono); }
+.segmented-small .segment.is-active { box-shadow: none; }
+/* Row variant (inspector, board 03): 28 high, 24-high segments, 14px icons. */
+.segmented-row { display: flex; height: var(--container-row); gap: 0; border-radius: var(--radius-md); }
+.segmented-row .segment { flex: 1; width: auto; height: var(--container-small); border-radius: var(--radius-sm); }
+.segmented-row .segment:not(:has(svg)) { padding: 0 var(--spacing-2); }
+/* Toggle group (ToggleGroup): mixed = some of the selection has it; an outline instead of the chip. */
+.segment.is-mixed { box-shadow: var(--shadow-line-strong); color: var(--color-fg-2); }
+/* Plain tabs (left panel, board 22): text chips with no track, 24 high. */
+.segmented-plain { height: auto; padding: 0; border-radius: 0; background: none; box-shadow: none; }
+.segmented-plain .segment { width: auto; height: var(--container-small); padding: 0 var(--spacing-2); border-radius: var(--radius-sm); }
+.segmented-plain .segment.is-active { box-shadow: none; }
+
+/* Field family: text, search, number, select and multi-line share this shell. The wrapper rings through :focus-within. */
+.field {
+  display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-control); padding: 0 6px 0 var(--spacing-2); min-width: 0; /* off-scale: 6px trailing inset for the chevron */
+  border-radius: var(--radius-md); background: var(--color-surface); box-shadow: var(--shadow-line);
+  color: var(--color-fg-3);
+}
+.field:where(:hover, [data-force~="hover"]):where(:not(:has(:is(input, textarea):read-only:not(:disabled)))) { box-shadow: inset 0 0 0 1px var(--color-line-strong); } /* read-only takes no hover */
+.field:is(:focus-within, [aria-expanded="true"], [data-force~="focus"]) { box-shadow: var(--ring-focus); } /* exception: the text field rings its wrapper, not the bare input (and stays ringed while its popup is open) */
+.field:has([aria-invalid="true"]) { box-shadow: inset 0 0 0 1px var(--color-danger); --ring-color: var(--color-danger); } /* an invalid value keeps its red ring while typing */
+.field[data-force~="focus"] { outline: none; }
+.field:is(.is-disabled, :disabled, :has(:is(input, textarea):disabled)) { opacity: var(--opacity-disabled); }
+.field :is(input, textarea) { flex: 1; min-width: 0; height: 100%; border: 0; padding: 0; background: none; outline: none; color: var(--color-fg); }
+.field :is(input, textarea):read-only:not(:disabled) { color: var(--color-fg-2); }
+.field :is(input, textarea)::placeholder { color: var(--color-fg-3); }
+.field input::-webkit-search-cancel-button { display: none; }
+/* Row size: the inspector's 28-high field, mono values. */
+.field-row { height: var(--container-row); padding: 0 var(--spacing-2); color: var(--color-fg); text-align: left; }
+.field-row input { font-size: var(--text-mono); }
+/* Flat: a search at the top of a panel, no outline. */
+.field-flat, .field-flat:hover { padding: 0 10px; box-shadow: none; } /* off-scale: 10px inset */
+/* Menu: the search line at the top of a picker; focus stays in it and the highlighted row shows where the keys go. */
+.field-menu, .field-menu:is(:hover, :focus-within) { flex: none; height: var(--container-row); padding: 0 var(--spacing-2) 0 9px; gap: 10px; margin-bottom: var(--spacing-1); border-radius: 0; background: none; box-shadow: var(--shadow-divider); } /* off-scale: 9px leading inset and 10px icon gap */
+.field-menu > svg { width: 14px; height: 14px; } /* off-scale: 14px menu icon */
+/* Inline: a rename drawn in place of a name (layer, page, file, token). No outline until focused; the caller sets height, radius and type. */
+.field-inline { height: auto; padding: 0 var(--spacing-1); gap: 0; box-shadow: none; }
+/* Multi-line: grows with its text. */
+.field-area { height: auto; min-height: var(--container-control); padding: 0 var(--spacing-2); }
+.field-area textarea { height: auto; padding: 6px 0; resize: none; field-sizing: content; font: inherit; } /* off-scale: 6px vertical text inset */
+/* Select: the field as a button, value in the UI face and a chevron. */
+.select { padding-right: 6px; } /* off-scale: 6px chevron inset */
+.select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-ui); }
+.select-chevron { flex: none; color: var(--color-fg-3); }
+
+.checkbox { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-row); padding: 0 var(--spacing-1); margin: 0 calc(-1 * var(--spacing-1)); border-radius: var(--radius-md); color: var(--color-fg-2);
+  --hover: transparent; --pressed: transparent; --hover-color: var(--color-fg-2); } /* the box carries the states; the padding, undone by the margin, keeps the focus ring off box and label */
+.checkbox-box { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-icon); aspect-ratio: 1; border-radius: var(--radius-xs); background: var(--color-surface); box-shadow: var(--shadow-line); }
+.checkbox:not(:disabled):is(:hover, [data-force~="hover"]) .checkbox-box { box-shadow: var(--shadow-line-strong); }
+.checkbox[aria-checked="true"] .checkbox-box { background: var(--color-fg); color: var(--color-bg); box-shadow: none; }
+.checkbox[aria-checked="true"]:not(:disabled):is(:hover, [data-force~="hover"]) .checkbox-box { box-shadow: 0 0 0 2px var(--color-line-strong); } /* checked + hover: a ring outside the filled box */
+.checkbox-label { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.checkbox-hint { flex: none; color: var(--color-fg-3); font-size: var(--text-mono); }
+
+.switch { position: relative; flex: none; width: 28px; height: 16px; border-radius: var(--radius-md); background: var(--color-chip); box-shadow: var(--shadow-line-strong); /* switch geometry */
+  --hover: var(--color-chip); --pressed: var(--color-chip); outline-offset: 2px; } /* switch focus ring sits 2px outside */
+.switch:not(:disabled):is(:hover, [data-force~="hover"]) { box-shadow: inset 0 0 0 var(--line-width) var(--color-fg-3); }
+.switch-thumb { position: absolute; top: 2px; left: 2px; width: 12px; aspect-ratio: 1; border-radius: 50%; background: var(--color-fg-3); transition: transform var(--duration-fast) var(--ease); } /* switch geometry: 12px thumb inset 2px */
+.switch[aria-checked="true"] { background: var(--color-fg); box-shadow: none; --pressed: var(--color-fg); }
+.switch[aria-checked="true"] .switch-thumb { background: var(--color-bg); transform: translateX(12px); } /* switch geometry: thumb travel */
+
+.slider { position: relative; display: flex; align-items: center; min-width: 0; height: var(--container-row); border-radius: var(--radius-md); cursor: pointer; touch-action: none; --hover: transparent; --pressed: transparent; --thumb: 12px; } /* slider geometry: 12px thumb */
+.slider-track { position: relative; flex: 1; height: 2px; border-radius: var(--radius-pill); background: var(--color-line-strong); overflow: hidden; } /* slider geometry: 2px track */
+.slider-fill { position: absolute; inset: 0 auto 0 0; width: calc(var(--thumb) / 2 + var(--at) * (100% - var(--thumb))); background: var(--color-fg-3); }
+.slider-thumb { position: absolute; left: calc(var(--at) * (100% - var(--thumb))); width: var(--thumb); aspect-ratio: 1; border-radius: 50%; background: var(--color-fg); box-shadow: var(--shadow-swatch); } /* travel stays inside the track ends */
+.slider:not([aria-disabled="true"]):is(:hover, [data-force~="hover"], [data-force~="pressed"]) .slider-fill { background: var(--color-fg-2); }
+.slider[aria-disabled="true"] { cursor: default; }
+
+.swatch { display: block; flex: none; width: 14px; aspect-ratio: 1; border-radius: var(--radius-xs); box-shadow: var(--shadow-swatch); } /* off-scale: 14px swatch */
+.swatch-16 { width: var(--container-icon); box-shadow: var(--shadow-line-strong); }
+.swatch.is-mixed { background: linear-gradient(135deg, var(--color-mark) 50%, var(--color-fg) 50%); box-shadow: var(--shadow-line-strong); }
+.swatch-image { flex: none; color: var(--color-fg-3); }
+
+.keycap {
+  display: inline-flex; align-items: center; flex: none; height: var(--container-tile); padding: 0 var(--spacing-1); border-radius: var(--radius-xs);
+  background: var(--color-chip); color: var(--color-fg-3);
+  font: var(--font-weight-regular) var(--text-mono)/var(--leading-mono) var(--font-code);
+}
+
+.row {
+  display: flex; align-items: center; gap: var(--spacing-2); width: 100%; height: var(--container-row); padding: 0 var(--spacing-2); flex: none;
+  border-radius: var(--radius-md); color: var(--color-fg-2); text-align: left;
+}
+.row svg { flex: none; color: var(--color-fg-3); }
+.row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row:not(:disabled):is(:hover, [data-force~="hover"]) svg { color: var(--color-fg-2); }
+.row.is-selected { background: var(--color-chip); box-shadow: var(--shadow-chip); color: var(--color-fg); }
+.row.is-selected svg { color: var(--color-fg); }
+.row-compact { width: var(--container-control); height: var(--container-control); padding: 0; justify-content: center; }
+
+.menu {
+  position: fixed; z-index: var(--z-menu); display: flex; flex-direction: column; min-width: 180px; max-width: 280px; padding: var(--spacing-1); /* menu width bounds */
+  max-height: calc(100dvh - 16px); overflow-y: auto; /* 8 from each window edge, as float.ts places it */
+  border-radius: var(--radius-lg); background: var(--color-raised); box-shadow: var(--shadow-float);
+  outline: none; /* exception: focus sits on the menu for its keys; the highlighted row (is-active) shows where it is */
+}
+/* The highlight is is-active, which pointer and keyboard share, so :hover adds none (one highlighted row at a time). */
+.menu-row { display: flex; flex: none; align-items: center; gap: var(--spacing-2); height: var(--container-row); padding: 0 var(--spacing-1) 0 var(--spacing-2); border-radius: var(--radius-md); color: var(--color-fg);
+  --hover: transparent; --pressed: var(--color-surface); /* pressed dips below the raised menu */ }
+.menu-row.is-active { background: var(--color-chip); }
+.menu-row.is-active .menu-icon { color: var(--color-fg); }
+.menu-row.is-active .keycap { background: var(--color-raised); }
+.menu-icon { display: flex; flex: none; color: var(--color-fg-2); }
+.menu-preview { align-items: center; justify-content: center; width: var(--container-icon); }
+.sample-line { width: var(--container-icon); border-top: calc(var(--line-width) * 2) solid currentColor; }
+.sample-line.is-double { border-top-width: calc(var(--line-width) * 3); } /* a double line needs 3px to show both lines */
+.sample-text { font-size: var(--text-mono); line-height: 1; } /* line-height 1: the sample sits centred in the icon slot */
+.sample-chip { width: var(--container-icon); height: var(--container-icon); border-radius: var(--radius-xs); box-shadow: var(--shadow-swatch); }
+.sample-box { width: 12px; height: 12px; border: var(--line-width) solid var(--color-line-strong); border-radius: 1px; } /* 12px box and 1px corner: the sides read as lines, not a rounded chip */
+.sample-box.is-all { border-color: currentColor; }
+.sample-box.is-top { border-top-color: currentColor; }
+.sample-box.is-right { border-right-color: currentColor; }
+.sample-box.is-bottom { border-bottom-color: currentColor; }
+.sample-box.is-left { border-left-color: currentColor; }
+.menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-trail { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-tile); height: var(--container-tile); color: var(--color-fg-2); }
+.menu-row.is-active .menu-trail { color: var(--color-fg); }
+.menu-custom { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-control); flex: none; padding: 0 var(--spacing-1) 0 var(--spacing-2); color: var(--color-fg); }
+.menu-custom > :first-child { flex: 1; min-width: 0; }
+.menu-wide { width: 220px; max-width: none; } /* wide menu width */
+.menu .menu { width: 200px; } /* submenu width */
+.menu-separator { flex: none; height: 9px; margin: 0 -4px; background: linear-gradient(var(--color-line), var(--color-line)) center / 100% var(--line-width) no-repeat; } /* off-scale: 9px separator box centres the hairline */
+
+.tooltip {
+  position: fixed; z-index: var(--z-tooltip); pointer-events: none; padding: var(--spacing-1) var(--spacing-2); border-radius: var(--radius-md);
+  background: var(--color-raised); box-shadow: var(--shadow-float); color: var(--color-fg);
+  font-size: var(--text-mono); line-height: var(--leading-mono); white-space: nowrap;
+}
+.tooltip-keys { margin-left: var(--spacing-2); color: var(--color-fg-3); }
+
+.logo-fallback { display: inline-block; border-radius: var(--radius-xs); background: var(--color-chip); }
+
+/* Chip button (Paper B3, B6, B7): the quiet action on a surface, 32 high on the chip fill, medium label. */
+.button-quiet.button-chip { height: var(--container-control); padding: 0 var(--spacing-3); border-radius: var(--radius-md); background: var(--color-chip); box-shadow: none; font-weight: var(--font-weight-medium); --hover: var(--color-chip); --pressed: var(--color-raised); }
+.button-quiet.button-chip:has(> svg) { padding-left: 10px; } /* off-scale: Paper's 10px lead inset beside an icon */
+.button-quiet.button-chip svg { color: var(--color-fg); }
+
+/* Empty state (Paper B5–B7): faded glyph, title over a line, optional chip action. */
+.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--spacing-5); flex: 1; text-align: center; }
+.empty-state .glyph { color: var(--color-fg); opacity: 0.4; } /* off-scale: Paper's 40% glyph */
+.empty-state-copy { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-1); }
+.empty-state-title { margin: 0; font-size: var(--text-title); line-height: var(--leading-ui); font-weight: var(--font-weight-medium); color: var(--color-fg); }
+.empty-state-line { margin: 0; color: var(--color-fg-2); }
+.empty-state .button-chip svg { width: var(--container-icon); height: var(--container-icon); } /* Paper: 16px icons on the empty-state actions */
+
+/* Modal scrim for ui/Dialog; lives here because Home opens dialogs before the editor CSS loads. */
+.shortcuts-scrim { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; align-items: center; justify-content: center; padding: var(--spacing-4); }
+
+/* Keyboard shortcuts dialog */
+.shortcuts { display: flex; flex-direction: column; width: 640px; max-width: 100%; max-height: min(720px, 100%); border-radius: var(--radius-lg); /* dialog size */
+  background: var(--color-raised); box-shadow: var(--shadow-line-strong), inset 0 1px 0 #FFFFFF0F, 0 8px 24px #00000066; } /* dialog elevation, used twice */
+.shortcuts-head { display: flex; align-items: center; gap: var(--spacing-3); flex: none; padding: var(--spacing-3) var(--spacing-3) var(--spacing-3) var(--spacing-4); border-bottom: var(--line-width) solid var(--color-line); }
+.shortcuts-title { margin: 0; flex: none; color: var(--color-fg); font-size: var(--text-ui); line-height: var(--leading-ui); font-weight: var(--font-weight-medium); }
+.shortcuts-search { flex: 1; padding: 0 10px; } /* off-scale: 10px inset */
+.shortcuts-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--spacing-4) var(--spacing-4) var(--spacing-5); columns: 2; column-gap: var(--spacing-8); }
+.shortcuts-group { break-inside: avoid; margin-bottom: var(--spacing-5); }
+.shortcuts-group:last-child { margin-bottom: 0; }
+.shortcuts-group-title { display: flex; align-items: center; height: var(--container-row); margin: 0; color: var(--color-fg-3); font-size: var(--text-ui); font-weight: var(--font-weight-regular); }
+.shortcuts-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-2); height: var(--container-row); color: var(--color-fg); }
+.shortcuts-keys { display: flex; gap: var(--spacing-1); }
+
+.shortcuts.is-filtered { width: 360px; } /* dialog width while filtering */
+.shortcuts.is-filtered .shortcuts-head { padding: var(--spacing-3); gap: var(--spacing-2); }
+.shortcuts.is-filtered .shortcuts-body { columns: 1; padding: var(--spacing-3) var(--spacing-4) var(--spacing-4); }
+
+.shortcuts { outline: none; } /* exception: the dialog takes focus on open so Tab starts inside it (shortcuts and Settings) */

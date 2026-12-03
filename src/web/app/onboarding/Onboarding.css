@@ -1,0 +1,41 @@
+/* First run, Paper boards B2–B4 (1440×900): 40px title bar, centred stage, 72px step dots. */
+.onboarding {
+  position: fixed; inset: 0; z-index: var(--z-popover); display: flex; flex-direction: column;
+  background: var(--color-canvas); animation: glyph-in var(--duration-fade) var(--ease);
+}
+.onb-titlebar { display: flex; align-items: center; justify-content: flex-end; flex: none; height: 40px; padding: 0 6px 0 calc(14px + var(--window-controls)); } /* 6 + the skip button's 8 = Paper's 14 */
+.is-desktop .onb-titlebar { -webkit-app-region: drag; }
+.is-desktop .onboarding button { -webkit-app-region: no-drag; }
+.button-quiet.onb-skip { padding: 0 var(--spacing-2); background: none; box-shadow: none; color: var(--color-fg-2); --hover: var(--color-surface); }
+
+.onb-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--spacing-8); flex: 1; min-height: 0; padding: 0 var(--spacing-8); overflow: auto; }
+.onb-glyph { display: flex; }
+.onb-glyph .glyph { color: var(--color-mark); } /* the brand mark in red on every onboarding step */
+.onb-copy { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-3); width: min(480px, 100%); text-align: center; }
+.onb-copy h1 { margin: 0; font-size: 32px; line-height: 40px; letter-spacing: -0.02em; font-weight: var(--font-weight-medium); color: var(--color-fg); } /* off-scale: Paper's 32/40 display size */
+.onb-copy p { margin: 0; font-size: var(--text-lead); line-height: var(--leading-lead); color: var(--color-fg-2); }
+
+.button-primary.onb-next { height: var(--container-float); padding: 0 14px 0 18px; border-radius: 20px; } /* off-scale: Paper's 40-high pill, 18/14 insets */
+.onb-next > span { display: inline-flex; align-items: center; gap: 6px; } /* off-scale: Paper's 6px icon gap */
+
+.onb-card { display: flex; flex-direction: column; width: min(480px, 100%); padding: var(--spacing-1) 0; border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-line); }
+.onb-row { position: relative; display: flex; align-items: center; gap: var(--spacing-3); flex: none; height: 52px; padding: 0 var(--spacing-3) 0 var(--spacing-4); } /* off-scale: Paper's 52px row */
+.onb-row + .onb-row { margin-top: var(--line-width); }
+.onb-row + .onb-row::before { content: ''; position: absolute; top: calc(-1 * var(--line-width)); left: var(--spacing-4); right: var(--spacing-4); height: var(--line-width); background: var(--color-line); }
+.onb-row-icon { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-tile); height: var(--container-tile); color: var(--color-fg-3); }
+.onb-row.is-seen .onb-row-icon, .onb-row-icon:has(> .lucide) { color: var(--color-fg-2); }
+.onb-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.onb-status { display: flex; align-items: center; gap: 6px; height: var(--container-control); padding: 0 var(--spacing-2); } /* off-scale: Paper's 6px icon gap */
+
+.onb-prompt { display: flex; align-items: center; gap: var(--spacing-3); width: min(480px, 100%); padding: var(--spacing-4) var(--spacing-3) var(--spacing-4) var(--spacing-4); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-line); }
+.onb-prompt .mono { flex: 1; min-width: 0; line-height: var(--leading-ui); }
+.onb-prompt .icon-button.set-copy-small { width: var(--container-control); height: var(--container-control); border-radius: var(--radius-md); background: var(--color-chip); color: var(--color-fg); --hover: var(--color-chip); --pressed: var(--color-raised); }
+.onb-prompt .icon-button.set-copy-small:not(:disabled):is(:hover, :active) { box-shadow: var(--shadow-line-strong); }
+
+.onb-steps { display: flex; align-items: center; justify-content: center; gap: var(--spacing-2); flex: none; height: 72px; } /* off-scale: Paper's 72px footer */
+.onb-steps span { width: var(--container-dot); height: var(--container-dot); border-radius: var(--radius-pill); background: var(--color-line-strong); transition: width var(--duration-base) var(--ease), background-color var(--duration-base) var(--ease); }
+.onb-steps span.is-current { width: var(--spacing-5); background: var(--color-fg); }
+/* Failed connect, board W4-07: the reason sits in a tooltip so the row keeps its 52px; one button width for Connect, Adding and Retry. */
+.onb-row-alert { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-row); height: var(--container-row); border-radius: var(--radius-md); color: var(--color-danger); }
+.button.onb-connect { justify-content: center; width: 76px; } /* Paper: 76px connect chip */
+.button.onb-connect.is-wide { width: auto; }

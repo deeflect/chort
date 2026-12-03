@@ -1,0 +1,62 @@
+import type { WorkerBridge } from '../../shared/worker.ts';
+import { Renderer } from '../render/apply.ts';
+import { normalize, safeInline, safeSvg } from './normalize.ts';
+import { measure, computed, rect } from './measure.ts';
+import { check } from './check.ts';
+
+const renderer = new Renderer(document.getElementById('world')!);
+
+// Video frames for an export clock: seek and wait for the frame, capped at 2 s so a broken file is left as is.
+async function seek(video: HTMLVideoElement, seconds: number) {
+  if (video.error || video.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) return;
+  const deadline = Date.now() + 2_000;
+  const once = (event: string) => new Promise<boolean>(done => {
+    const timer = setTimeout(() => done(false), Math.max(0, deadline - Date.now()));
+    video.addEventListener(event, () => { clearTimeout(timer); done(true); }, { once: true });
+  });
+  if (video.readyState < 1 && !await once('loadedmetadata')) return;
+  const time = video.loop ? seconds % video.duration : Math.min(seconds, video.duration - 0.001);
+  if (!Number.isFinite(time)) return;
+  const seeked = once('seeked');
+  video.currentTime = Math.max(0, time);
+  await seeked;
+}
+const videos = () => [...document.querySelectorAll('[data-artboard-id]')].flatMap(host => [...(host.shadowRoot?.querySelectorAll('video') ?? [])]);
+
+const sanitizeOne = (markup: { text?: string; svg?: string }) => ({
+  ...(markup.text === undefined ? {} : { text: safeInline(markup.text) }),
+  ...(markup.svg === undefined ? {} : { svg: safeSvg(markup.svg) }),
+});
+
+const bridge: WorkerBridge = {
+  mount: (doc, options) => renderer.mount(doc, options),
+  setFontFaces: css => renderer.setFontFaces(css),
+  apply: patches => renderer.apply(patches),
+  normalize,
+  normalizeBatch: items => items.map(item => normalize(item.html, item.target)),
+  sanitizeMarkup: sanitizeOne,
+  sanitizeMarkupBatch: items => Object.fromEntries(items.map(item => [item.id, sanitizeOne(item)])),
+  measure: ids => measure(renderer, ids),
+  measureCanvas(ids) {
+    const { style } = renderer.container;
+    const previous = style.cssText;
+    // Match the editor canvas's containing block so percent board coordinates and sizes resolve the same way.
+    style.cssText = 'position:absolute;left:0;top:0;width:0;height:0';
+    try { return measure(renderer, ids); }
+    finally { style.cssText = previous; }
+  },
+  computed: ids => computed(renderer, ids),
+  check: (id, fonts, widths) => check(renderer, id, fonts, widths),
+  rect: id => rect(renderer, id),
+  previewState: (mainId, state) => renderer.previewState(mainId, state),
+  setTime: async seconds => {
+    renderer.setTime(seconds);
+    for (const video of videos()) video.pause();
+    if (seconds === null) { for (const video of videos()) if (video.readyState > 0) video.currentTime = 0; return; }
+    await Promise.all(videos().map(video => seek(video, seconds)));
+  },
+  drawShaders: (ratio, nodeId) => renderer.drawShaders(ratio, nodeId),
+};
+
+declare global { interface Window { chortWorker: WorkerBridge } }
+window.chortWorker = bridge;

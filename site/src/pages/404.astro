@@ -1,0 +1,53 @@
+---
+// Paper L13. The missing page is an empty board on the canvas, the glyph waiting in it.
+import Doc from '../layouts/Doc.astro';
+import Glyph from '../components/Glyph.astro';
+import Icon from '../components/Icon.astro';
+import Pill from '../components/Pill.astro';
+import { ARROW } from '../icons.ts';
+
+const PAGES: [string, string, string][] = [
+  ['<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>', "/guides", "All guides"],
+  ['<path d="M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"/>', "/alternatives/paper", "Paper alternatives"],
+  ['<path d="M15 12h-5M15 8h-5M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>', "/changelog", "Changelog"],
+];
+const UNDO = '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>';
+const HOME = '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>';
+---
+<Doc path="/404" title="Page not found · chort" description="This page does not exist on chort.design." index={false} call={false}>
+  <div class="missing">
+    <p class="board-label mono"><span class="missing-path"></span><span>404</span></p>
+    <div class="empty-board"><Glyph state="waiting" /></div>
+  </div>
+  <div class="head-row missing-head"><h1>This page isn't here</h1><div class="pills"><Pill href="/" id="back"><Icon paths={UNDO} />Go back</Pill><Pill solid href="/"><Icon paths={HOME} />Home</Pill></div></div>
+  <ul class="icon-rows pages">
+    {PAGES.map(([paths, href, text]) => <li><a class="icon-row page-row interactive" href={href}><span class="icon-slot"><Icon paths={paths} /></span><span class="page-title">{text}</span><Icon paths={ARROW} /></a></li>)}
+  </ul>
+  <script is:inline>
+    // The board label shows the path that missed; Go back only steps back when there is a page to go back to
+    document.querySelector('.missing-path').textContent = location.pathname;
+    document.getElementById('back').addEventListener('click', e => { if (history.length > 1) { e.preventDefault(); history.back(); } });
+  </script>
+</Doc>
+
+<style is:global>
+  /* 404: the missing page is an empty board on the canvas, the glyph waiting in it */
+  .missing { padding-top: 96px; }
+  .empty-board { display: flex; align-items: center; justify-content: center; height: 360px; border: 1px dashed #EDEDED33; border-radius: 12px; background: radial-gradient(circle, #EDEDED10 1px, transparent 1px) 0 0 / 16px 16px; }
+  .empty-board .glyph { width: 96px; height: 96px; }
+  .missing-head { margin-top: 40px; }
+  .pages { margin-top: 56px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .page-row { min-height: 56px; }
+  .page-title { flex: 1; }
+  .page-row > svg { flex: none; color: var(--fg-3); transition: color var(--fast) var(--ease); }
+  .page-row:hover > svg, .page-row:focus-visible > svg { color: var(--fg); }
+  .page-row:hover .icon-slot { color: var(--fg); }
+  @media (min-width: 761px) { .footer { padding-top: 96px; } }
+  @media (max-width: 760px) {
+    .missing { padding-top: 48px; }
+    .empty-board { height: 240px; }
+    .empty-board .glyph { width: 72px; height: 72px; }
+    .missing-head { margin-top: 32px; }
+    .pages { margin-top: 40px; }
+  }
+</style>

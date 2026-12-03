@@ -1,0 +1,56 @@
+/* Report a bug, Paper B10 and B11. Shell and scrim are the Dialog's (Editor.css). */
+.shortcuts-scrim:has(> .report) { background: #00000099; } /* B10 scrim */
+.shortcuts.report { width: 520px; overflow-y: auto; background: var(--color-surface); box-shadow: var(--shadow-line-strong), 0 16px 48px #00000080; } /* B10 dialog size and elevation */
+
+.report-head { display: flex; align-items: center; gap: var(--spacing-2); flex: none; height: var(--container-header); padding: 0 10px 0 var(--spacing-5); } /* off-scale: 10px so the close icon sits 16px in */
+.report-head.is-plain { justify-content: flex-end; }
+.report-title { flex: 1; margin: 0; font-size: var(--text-title); line-height: var(--leading-ui); font-weight: var(--font-weight-medium); }
+
+.report-body { display: flex; flex-direction: column; gap: var(--spacing-3); padding: var(--spacing-1) var(--spacing-5) var(--spacing-5); }
+.report .field { background: var(--color-canvas); }
+.field-area.report-text { flex: none; align-items: stretch; height: 132px; padding: var(--spacing-1) var(--spacing-3); } /* B10 field height; 4px + the textarea's 6px puts text 10px in */
+.report-text textarea { field-sizing: fixed; }
+.field.report-email { flex: none; padding: 0 var(--spacing-3); }
+:is(.report-body, .report-attached).is-sending { opacity: 0.5; } /* B11 sending: body at half */
+
+.report-attached { display: flex; flex-direction: column; padding: var(--spacing-2) var(--spacing-5) var(--spacing-3); box-shadow: var(--shadow-divider-top); }
+.report-label { display: flex; align-items: center; height: var(--container-row); color: var(--color-fg-3); font-size: var(--text-mono); line-height: var(--leading-mono); }
+.report-row { display: flex; align-items: center; gap: 10px; height: var(--container-control); } /* off-scale: B10 10px icon gap */
+.report-row > svg { flex: none; color: var(--color-fg-2); }
+.report-row > .report-dim { color: var(--color-fg-3); }
+.report-fill { flex: 1; min-width: 0; }
+.report-system, .report-crash { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-2); }
+.report-crash { color: var(--color-fg-3); }
+.report-view { padding: 0 var(--spacing-1); margin-left: calc(-1 * var(--spacing-1)); border-radius: var(--radius-xs); color: var(--color-fg-3);
+  text-decoration: underline 1px #92929266; text-underline-offset: 3px; --hover: var(--color-chip); } /* B10 link underline */
+.report-view:not(:disabled):hover, .report-view[aria-expanded="true"] { color: var(--color-fg); text-decoration-color: var(--color-fg-3); }
+.report-logs { max-height: 160px; /* about ten log lines, then it scrolls */ margin: var(--spacing-1) 0 var(--spacing-2); padding: var(--spacing-2) var(--spacing-3); overflow: auto; border-radius: var(--radius-md);
+  background: var(--color-canvas); box-shadow: var(--shadow-line); color: var(--color-fg-2); font-size: var(--text-mono); line-height: var(--leading-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+
+.report-foot { display: flex; align-items: center; gap: var(--spacing-2); flex: none; height: 64px; padding: 0 var(--spacing-4) 0 var(--spacing-5); box-shadow: var(--shadow-divider-top); } /* B10 footer height */
+.report-foot.is-end { justify-content: flex-end; padding-inline: var(--spacing-4); }
+.report-foot > svg { flex: none; }
+.report-dim { color: var(--color-fg-3); }
+.report-alert { color: var(--color-mark); }
+.report-note { flex: 1; min-width: 0; color: var(--color-fg-3); font-size: var(--text-mono); line-height: var(--leading-mono); }
+.report-note.is-failed { color: var(--color-fg-2); }
+
+/* Footer buttons: 32 high pills. Quiet ones have no fill until hover. */
+.button.report-primary { height: var(--container-control); padding: 0 14px; border-radius: var(--radius-xl); } /* off-scale: 14px pill inset */
+.button.report-primary.is-sending { padding-left: 10px; } /* optical inset: a leading icon needs less padding than text */
+.button-quiet.report-quiet { height: var(--container-control); padding: 0 var(--spacing-3); border-radius: var(--radius-xl); background: none; box-shadow: none; color: var(--color-fg-2); font-weight: var(--font-weight-medium); --hover: var(--color-chip); }
+.button-quiet.report-quiet:has(svg) { padding-left: 10px; } /* optical inset, as above */
+.button-quiet.report-quiet:not(:disabled):is(:hover, [data-force~="hover"]) { box-shadow: none; color: var(--color-fg); }
+.button-quiet.report-quiet:not(:disabled):is(:active, [data-force~="pressed"]) { box-shadow: var(--shadow-line-strong); }
+
+.copy-text-labels { display: grid; }
+.copy-text-labels > span { grid-area: 1 / 1; }
+.copy-text-labels > [aria-hidden="true"] { visibility: hidden; }
+
+/* Sent */
+.report-sent { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-4); padding: 0 var(--spacing-5) var(--spacing-8); text-align: center; }
+.report-sent-glyph .glyph { color: var(--color-mark); }
+.report-sent-copy { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-1); }
+.report-sent-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: var(--font-weight-medium); } /* off-scale: B11 16/24 title */
+.report-sent-sub { margin: 0; color: var(--color-fg-2); }
+.report-ref { color: var(--color-fg-3); user-select: text; }

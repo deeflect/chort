@@ -1,0 +1,1136 @@
+import { z } from 'zod';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { Actor, Commit, Doc, Node } from '../../shared/types.ts';
+import { authoredPx, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard, type LayoutRect } from '../../shared/layout.ts';
+import { BOARD_BACKGROUND, type NewNode, type Operation } from '../../shared/ops.ts';
+import type { DesignIssue } from '../../shared/worker.ts';
+import { getJsx } from '../../shared/jsx.ts';
+import { formatShadcnTokensCss, formatTailwindTokensCss } from '../../shared/tokens.ts';
+import { firstPage } from '../../shared/pages.ts';
+import { DOCUMENT_SUFFIX, LEGACY_DOCUMENT_SUFFIX, stripDocumentSuffix } from '../../shared/document-path.ts';
+import { parseOperation } from '../doc/parse.ts';
+import { applyOperation, unknownNode, type OpResult } from '../doc/ops.ts';
+import { pixelDiffPng, summarizeDocDiff } from '../doc/diff.ts';
+import { createFiles } from '../workspace/files.ts';
+import { createOpenDocuments } from '../workspace/open.ts';
+import { createFocus } from '../focus.ts';
+import { createTurns } from '../turns.ts';
+import { createAgents } from '../agents.ts';
+import { createWorkerManager } from '../worker/bridge.ts';
+import { createAssets, ingestStyleUrls } from '../assets.ts';
+import { createFonts } from '../fonts.ts';
+import { createExporter } from '../export.ts';
+import { importHtml } from '../import.ts';
+import { localOrigin } from '../network.ts';
+import { buildBatchHandoff, buildHandoff, handoffAssetReader, writeHandoff } from '../handoff.ts';
+import { MIGRATE_PAPER_GUIDE, parsePaperExport } from '../migrate-paper.ts';
+import { parseCssTokens } from '../sync.ts';
+import { TEMPLATE_IDS } from '../templates.ts';
+import { ASSET_PATH, READ_BUDGET } from '../../shared/config.ts';
+import { appRoot } from '../root.ts';
+import { bindTokens } from '../../shared/system.ts';
+import { argumentError, capText, fitCount, strictDeep } from './contract.ts';
+
+type Deps = {
+  files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>;
+  focus: ReturnType<typeof createFocus>; turns: ReturnType<typeof createTurns>;
+  agents: ReturnType<typeof createAgents>; workers: ReturnType<typeof createWorkerManager>;
+  assets: ReturnType<typeof createAssets>; fonts: ReturnType<typeof createFonts>;
+  exporter: ReturnType<typeof createExporter>; appRoot?: string;
+};
+type Image = { data: string; mimeType: string };
+export type ToolResult = { text: string; images?: Image[] };
+type Context = { file: string; actor: Actor; signal: AbortSignal; sessionId?: string; turn: () => string; entry: Awaited<ReturnType<Deps['open']['get']>>; worker: NonNullable<ReturnType<Deps['workers']['get']>>; commit: (op: Operation | ((doc: Doc) => Promise<Operation>), inspect?: (next: Doc, result: OpResult) => Promise<void>, options?: { clonePlan?: boolean; expectedRev?: number }) => Promise<Commit> };
+type Tool = { name: string; group: string; kind: 'read' | 'write' | 'check'; description: string; schema: z.ZodObject<z.ZodRawShape>; strict: z.ZodObject<z.ZodRawShape>; targets?: (args: Record<string, unknown>) => string[]; handler: (args: Record<string, any>, ctx: Context) => Promise<ToolResult> };
+const id = z.string().min(1).max(100);
+const ids = z.array(id).min(1).max(10_000);
+const file = { fileId: z.string().optional() };
+const expectedRev = { expectedRev: z.number().int().nonnegative().optional() };
+const styleRecord = z.record(z.string(), z.union([z.string(), z.number()]));
+const point = z.object({ x: z.number().finite(), y: z.number().finite() });
+const rect = point.extend({ width: z.number().positive(), height: z.number().positive() });
+const DESIGN_STYLES = new Set([
+  'display', 'position', 'top', 'right', 'bottom', 'left', 'width', 'height',
+  'min-width', 'max-width', 'min-height', 'max-height', 'margin', 'padding',
+  'flex-direction', 'flex-wrap', 'justify-content', 'align-items', 'gap',
+  'row-gap', 'column-gap', 'overflow', 'background-color', 'background-image',
+  'color', 'font-family', 'font-size', 'font-weight', 'font-style',
+  'line-height', 'letter-spacing', 'text-align', 'border', 'border-radius',
+  'box-shadow', 'opacity', 'z-index', 'transform', 'object-fit',
+]);
+const isVideoExport = (name: string, args: Record<string, any>) => name === 'export' && (args.type === 'video' || (args.nodes && typeof args.nodes === 'object' && Object.values(args.nodes).some(list => Array.isArray(list) && list.some((s: { format?: string }) => s?.format === 'mp4' || s?.format === 'webm'))));
+const text = (value: unknown) => JSON.stringify(value);
+const ordered = (items: Node[]) => items.sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
+const children = (doc: Doc, parent: string) => ordered(Object.values(doc.nodes).filter(node => node.parent === parent));
+const assertNode = (doc: Doc, nodeId: string) => { const node = doc.nodes[nodeId]; if (!node) throw Error(unknownNode(nodeId)); return node; };
+const cssName = (name: string) => name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`).toLowerCase();
+const glob = (pattern: string) => new RegExp(`^${pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i');
+const color = (value: string) => {
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
+  if (hex) { const full = hex[1].length === 3 ? [...hex[1]].map(x => x + x).join('') : hex[1]; return [0, 2, 4].map(i => parseInt(full.slice(i, i + 2), 16)).join(','); }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,[^)]*)?\)$/.exec(value.trim());
+  return rgb ? `${rgb[1]},${rgb[2]},${rgb[3]}` : null;
+};
+const MEDIA_GUIDE = `Video layer: <video src="https://…/clip.mp4" loop muted autoplay style="width:…;height:…"> in write_html (mp4, webm or mov up to 100 MB; the canvas shows the first frame).
+Shader fill: put data-shader='{"kind":"mesh","colors":["#5B8CFF","#FF7A59"],"speed":0.5,"scale":1}' on a frame (kind mesh, grain, waves or dots; 2–4 hex colours; speed 0–2; scale 0.25–4).
+Video export: export with {format: "mp4" or "webm", scale: "1x", durationSeconds: 5} (1–60 s, 30 fps, scale up to 2x). It needs ffmpeg on the machine; only shader fills and video layers move, and audio is not included.`;
+// The review step only pays when it says what to look at, so the list rides on the check result instead of the guide.
+const REVIEW = 'get_screenshot, then look: the primary action is the first thing you see; one element is bright and the rest is quiet; type sizes jump; spacing is tighter inside groups than between them; nothing is clipped. Fix in place.';
+const NAMING_HINT = 'Name the work before designing: a new project gets its own file (open_file({name}) creates and opens it) unless the person points at this one; an Untitled file you design in gets the project name (manage_resources({action: "rename", resourceId, name})); pages named "Page N" get names for what they hold (update_pages).';
+const TASTE_HINT = 'This file has no tokens or designs yet. If the person gave no brand, reference or style, read get_guide({topic: "taste"}) before designing.';
+const resultFor = (fileName: string, value: unknown): ToolResult => ({ text: `${fileName}\n${text(value)}` });
+// Unchanged when everything fits the read budget; otherwise the largest prefix that fits, in the cut form that names the continuation.
+function bounded<T>(fileName: string, items: T[], whole: (items: T[]) => unknown, cut: (shown: T[]) => unknown) {
+  const full = resultFor(fileName, whole(items));
+  if (full.text.length <= READ_BUDGET) return full;
+  return resultFor(fileName, cut(items.slice(0, fitCount(items.length, n => resultFor(fileName, cut(items.slice(0, n))).text))));
+}
+const byParent = (doc: Doc) => { const map = new Map<string, Node[]>(); for (const node of ordered(Object.values(doc.nodes))) (map.get(node.parent) ?? map.set(node.parent, []).get(node.parent)!).push(node); return map; };
+const subtreeCount = (kids: Map<string, Node[]>) => { const memo = new Map<string, number>(); const count = (nodeId: string): number => memo.get(nodeId) ?? (memo.set(nodeId, 1 + (kids.get(nodeId) ?? []).reduce((sum, node) => sum + count(node.id), 0)), memo.get(nodeId)!); return count; };
+// Component links as read tools show them, only when present.
+const links = (doc: Doc, node: Node): { component?: true; instanceOf?: string; sourceId?: string; overrides?: string[] } => ({ ...(node.component ? { component: true } : {}), ...(node.source ? doc.nodes[node.source]?.component ? { instanceOf: node.source } : { sourceId: node.source } : {}), ...(node.over?.length ? { overrides: node.over } : {}) });
+const updateTargets = (args: Record<string, unknown>) => (Array.isArray(args.updates) ? args.updates : []).flatMap(update => update?.nodeIds ?? (update?.nodeId ? [update.nodeId] : []));
+const targets = (key: string) => (args: Record<string, unknown>) => typeof args[key] === 'string' ? [args[key] as string] : Array.isArray(args[key]) ? args[key] as string[] : [];
+function withAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? Error('Cancelled'));
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason ?? Error('Cancelled'));
+    signal.addEventListener('abort', abort, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+export function createToolRegistry(deps: Deps) {
+  const tools: Tool[] = [];
+  const lastSeenByAgent = new Map<string, { rev: number; doc: Doc }>();
+  const agentDocKey = (file: string, actorId: string, sessionId?: string) => `${file}\0${sessionId ?? actorId}`;
+  const add = (name: string, group: string, kind: Tool['kind'], description: string, schema: Tool['schema'], handler: Tool['handler'], target?: Tool['targets']) => tools.push({ name, group, kind, description, schema: schema.strict(), strict: strictDeep(schema.strict()), handler, targets: target });
+  async function chooseFile(explicit?: string, sessionId?: string) {
+    if (explicit) {
+      const file = await deps.files.resolveFileId(explicit);
+      await deps.files.info(file);
+      return file;
+    }
+    const focused = deps.focus.get(sessionId).file;
+    if (focused) { await deps.files.info(focused); return focused; }
+    const open = deps.open.list();
+    if (open.length === 1) return open[0];
+    throw Error(open.length ? `Choose a file: ${open.join(', ')}` : 'No file is open. Call open_file first.');
+  }
+  const exportsDir = (fileName: string) => deps.assets.exportsDir(deps.files.path(fileName));
+  async function saveExport(fileName: string, format: string, bytes: Uint8Array, signal: AbortSignal) {
+    const path = join(await exportsDir(fileName), `${randomUUID()}.${format}`), temp = `${path}.tmp`;
+    try { await writeFile(temp, bytes, { flag: 'wx' }); signal.throwIfAborted(); await rename(temp, path); }
+    finally { await rm(temp, { force: true }); }
+    return path;
+  }
+  async function call(name: string, input: unknown, clientName?: string, signal?: AbortSignal, sessionId?: string): Promise<ToolResult> {
+    const result = await run(name, input, clientName, signal, sessionId);
+    return { ...result, text: capText(result.text) };
+  }
+  const fontInfoBatch = (familyNames: string[]) => Promise.all(familyNames.map(async family => {
+    try { return await deps.fonts.info(family); }
+    catch (error) {
+      const message = (error as Error).message;
+      if (/^Unknown font family\b/.test(message)) return { family, found: false as const, error: message };
+      throw error;
+    }
+  }));
+  async function run(name: string, input: unknown, clientName?: string, signal?: AbortSignal, sessionId?: string): Promise<ToolResult> {
+    const tool = tools.find(item => item.name === name);
+    if (!tool) throw Error(`Unknown tool: ${name}`);
+    const parsed = tool.strict.safeParse(input ?? {});
+    if (!parsed.success) throw Error(argumentError(name, tool.strict, parsed.error, input ?? {}));
+    const args = parsed.data as Record<string, any>;
+    const actor = deps.agents.identify(clientName);
+    await deps.agents.seen(actor);
+    const deadline = AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]);
+    if (name === 'get_font_family_info') return resultFor('workspace', await withAbort(fontInfoBatch(args.familyNames), deadline));
+    if (name === 'get_guide') return tool.handler(args, { signal: deadline, sessionId } as Context);
+    if (name === 'get_basic_info' && !args.fileId && !deps.focus.get(sessionId).file && !deps.open.list().length) {
+      const files = await withAbort(deps.files.list(), deadline);
+      return bounded('workspace', files, shown => ({ files: shown, pages: [], artboards: [] }), shown => ({ files: shown, pages: [], artboards: [], total: files.length, truncated: true, next: [{ tool: 'list_resources', args: { limit: 50, offset: 0, includeArchived: true } }] }));
+    }
+    if (['open_file', 'list_resources', 'manage_resources'].includes(name)) {
+      return tool.handler(args, { signal: deadline, sessionId } as Context);
+    }
+    const fileName = await chooseFile(args.fileId, sessionId);
+    const entry = await deps.open.get(fileName, actor.name);
+    const worker = deps.workers.get(fileName);
+    if (!worker) throw Error(`Worker unavailable for ${fileName}`);
+    const turn = deps.turns.begin({ actor, file: fileName, kind: tool.kind, targets: tool.targets?.(args), sessionId });
+    const timeout = AbortSignal.timeout(isVideoExport(name, args) ? 300_000 : 60_000);
+    const combined = AbortSignal.any([turn.signal, timeout, ...(signal ? [signal] : [])]);
+    let committed: Commit | undefined;
+    const notices: NonNullable<Commit['notices']> = [];
+    try {
+      const ctx: Context = { file: fileName, actor, signal: combined, sessionId, turn: () => deps.turns.turnFor(turn.callId), entry, worker,
+        commit: async (op, inspect, options) => {
+          const checkRev = options?.expectedRev;
+          const planned = checkRev === undefined ? op : async (doc: Doc) => {
+            if (entry.store.rev !== checkRev) throw Error(`Document revision conflict: expected rev ${checkRev}, current rev is ${entry.store.rev}. Re-read before retrying.`);
+            return typeof op === 'function' ? op(doc) : op;
+          };
+          const clonePlan = checkRev !== undefined && typeof op !== 'function' ? false : options?.clonePlan;
+          committed = await entry.store.commit(actor, () => deps.turns.turnFor(turn.callId), planned, combined, inspect, clonePlan === undefined ? undefined : { clonePlan });
+          notices.push(...committed.notices ?? []);
+          return committed;
+        } };
+      const work = tool.handler(args, ctx);
+      const result = await (tool.kind === 'write' || name === 'export' || name === 'export_handoff' ? work : withAbort(work, combined));
+      lastSeenByAgent.set(agentDocKey(fileName, actor.id, sessionId), { rev: entry.store.rev, doc: entry.store.snapshot() });
+      if (!notices.length) return result;
+      // Notices join the result's JSON body (after the file line) so the agent reads them with the rest.
+      const at = result.text.indexOf('\n');
+      try { const body = JSON.parse(result.text.slice(at + 1)); if (body && typeof body === 'object' && !Array.isArray(body)) return { ...result, text: `${result.text.slice(0, at)}\n${text({ ...body, notices })}` }; } catch { /* not JSON */ }
+      return { ...result, text: `${result.text}\n${text({ notices })}` };
+    } catch (error) {
+      if (error instanceof Error && /^(Unknown node |Unknown id: )/.test(error.message)) {
+        const hint = args.fileId === undefined ? ' (no fileId passed; pass fileId if targeting another file)' : '';
+        throw Error(`${error.message}\nSearched in ${JSON.stringify(fileName)}${hint}.`, { cause: error });
+      }
+      throw error;
+    } finally { deps.turns.end(actor, fileName, turn.callId, committed); }
+  }
+
+  add('list_resources', 'files', 'read', 'List files and folders.', z.object({ parentId: z.string().optional(), includeArchived: z.boolean().default(false), limit: z.number().int().min(1).max(500).default(50), offset: z.number().int().nonnegative().default(0) }), async (a, ctx) => {
+    const items = (await deps.files.listResources()).filter(item => (a.includeArchived || !item.archived) && (a.parentId === undefined || item.parentId === (a.parentId === 'root' ? null : a.parentId))).map(item => ({ ...item, open: item.type === 'file' && deps.open.list().includes(item.id), active: item.type === 'file' && deps.focus.get(ctx.sessionId).file === item.id }));
+    const recent = (x: typeof items[number], y: typeof items[number]) => y.modifiedAt.localeCompare(x.modifiedAt);
+    const open = items.filter(item => item.open).sort(recent), rest = items.filter(item => !item.open).sort(recent);
+    const sorted = [...open, ...rest];
+    const page = sorted.slice(a.offset, a.offset + a.limit);
+    const result = (items: typeof page) => ({ total: sorted.length, items, truncated: a.offset + items.length < sorted.length, ...(a.offset + items.length < sorted.length ? { next: [{ tool: 'list_resources', args: { parentId: a.parentId, includeArchived: a.includeArchived, limit: a.limit, offset: a.offset + items.length } }] } : {}) });
+    return bounded('workspace', page, result, result);
+  });
+  const archiveResources = async (ids: string[], archived: boolean) => {
+    const resourceIds = await Promise.all(ids.map(id => deps.files.resolveFileId(id)));
+    const resources = new Map((await deps.files.listResources()).map(item => [item.id, item]));
+    for (const id of resourceIds) if (!resources.has(id)) throw Error(`Unknown resource: ${id}`);
+    const changed = resourceIds.filter(id => resources.get(id)!.archived !== archived);
+    const result = changed.length ? await deps.files.moveResources(changed, archived ? 'archive' : null) : { moved: [], alreadyThere: [] };
+    return { moved: result.moved, alreadyThere: [...result.alreadyThere, ...resourceIds.filter(id => resources.get(id)!.archived === archived)] };
+  };
+  add('manage_resources', 'files', 'write', 'Create, rename, move or archive workspace files and folders.', z.object({
+    action: z.enum(['create_file', 'create_folder', 'rename', 'move', 'archive', 'unarchive']),
+    name: z.string().optional(),
+    parentId: z.string().optional(),
+    cloneFileId: z.string().optional(),
+    template: z.enum(TEMPLATE_IDS).optional(),
+    resourceId: z.string().optional(),
+    resourceIds: ids.optional(),
+  }), async (a, ctx) => {
+    switch (a.action) {
+      case 'create_file':
+        if (!a.cloneFileId) return resultFor('workspace', await deps.files.create(a.name, ctx.signal, a.parentId, a.template));
+        return resultFor('workspace', await deps.files.duplicate(await deps.files.resolveFileId(a.cloneFileId), a.name, a.parentId));
+      case 'create_folder':
+        return resultFor('workspace', await deps.files.createFolder(a.name ?? 'Untitled project', a.parentId));
+      case 'rename': {
+        if (!a.resourceId || !a.name) throw Error('rename requires resourceId and name');
+        const id = await deps.files.resolveFileId(a.resourceId);
+        return resultFor('workspace', await deps.files.moveResources([id], dirname(id) === '.' ? null : dirname(id), a.name));
+      }
+      case 'move':
+        if (!a.resourceIds?.length || a.parentId === undefined) throw Error('move requires resourceIds and parentId');
+        return resultFor('workspace', await deps.files.moveResources(await Promise.all(a.resourceIds.map((id: string) => deps.files.resolveFileId(id))), a.parentId));
+      case 'archive':
+        if (!a.resourceIds?.length) throw Error('archive requires resourceIds');
+        return resultFor('workspace', await archiveResources(a.resourceIds, true));
+      case 'unarchive':
+        if (!a.resourceIds?.length) throw Error('unarchive requires resourceIds');
+        return resultFor('workspace', await archiveResources(a.resourceIds, false));
+    }
+    throw Error(`Unknown action: ${a.action}`);
+  });
+  add('get_children', 'read', 'read', 'Read direct children of a node.', z.object({ ...file, nodeId: id, offset: z.number().int().nonnegative().default(0) }), async (a, ctx) => {
+    const doc = ctx.entry.store.snapshot();
+    const all = children(doc, a.nodeId).map(node => ({ id: node.id, name: node.name, type: node.type, ...links(doc, node) }));
+    return bounded(ctx.file, all.slice(a.offset), items => items, shown => ({ total: all.length, children: shown, truncated: true, next: [{ tool: 'get_children', args: { fileId: ctx.file, nodeId: a.nodeId, offset: a.offset + shown.length } }] }));
+  });
+  add('get_guide', 'read', 'read', 'Read a chort guide.', z.object({ topic: z.enum(['guide', 'taste', 'media', 'mobile-status-bar', 'migrate-paper']) }), async a => {
+    if (a.topic === 'guide') return { text: await readFile(join(appRoot(deps.appRoot), 'skills', 'chort', 'SKILL.md'), 'utf8') };
+    if (a.topic === 'taste') return { text: await readFile(join(appRoot(deps.appRoot), 'skills', 'chort', 'taste.md'), 'utf8') };
+    if (a.topic === 'media') return { text: MEDIA_GUIDE };
+    if (a.topic === 'migrate-paper') return { text: MIGRATE_PAPER_GUIDE };
+    return { text: 'Paste this HTML into a mobile artboard, then adjust the time and colors:\n<div style="height:44px;padding:8px 20px;display:flex;align-items:center;justify-content:space-between;font:600 14px system-ui;color:#111"><span>9:41</span><span style="display:flex;align-items:center;gap:6px"><span aria-label="Signal">▂▄▆█</span><span aria-label="Wi-Fi">◕</span><span aria-label="Battery">▰</span></span></div>' };
+  });
+  add('finish_working_on_nodes', 'check', 'read', 'Clear this agent’s working marks.', z.object({ ...file, nodeIds: ids.optional() }), async (a, ctx) => { deps.turns.finish(ctx.file, ctx.actor.id, a.nodeIds, ctx.sessionId); return resultFor(ctx.file, { finished: a.nodeIds ?? 'all' }); });
+  // Guides compact as { x: [...], y: [...] } in board px; grids as stored. Both only when set.
+  const boardEntry = ({ id, name, parent, note, guides, grids }: Node, boxes: Record<string, { width?: number; height?: number } | null>) => ({ id, name, page: parent, width: boxes[id]?.width, height: boxes[id]?.height, ...(note ? { note } : {}),
+    ...(guides ? { guides: Object.fromEntries((['x', 'y'] as const).flatMap(axis => { const at = guides.filter(guide => guide.axis === axis).map(guide => guide.at); return at.length ? [[axis, at]] : []; })) } : {}), ...(grids ? { grids } : {}) });
+  async function basicInfo(a: { pageId?: string; cursor?: string }, ctx: Context) {
+    const doc = ctx.entry.store.snapshot();
+    if (a.pageId && !doc.pages[a.pageId]) throw Error(`Unknown page: ${a.pageId}`);
+    const match = a.cursor?.match(/^(pages|dividers|artboards|fonts|tokens):(0|[1-9]\d*)$/);
+    if (a.cursor && !match) throw Error('Invalid basic info cursor');
+    const section = match?.[1] as 'pages' | 'dividers' | 'artboards' | 'fonts' | 'tokens' | undefined;
+    const offset = match ? Number(match[2]) : 0;
+    if (!Number.isSafeInteger(offset)) throw Error('Invalid basic info cursor');
+    const boards = Object.values(doc.nodes).filter(node => doc.pages[node.parent] && (!a.pageId || node.parent === a.pageId));
+    const pages = Object.values(doc.pages).filter(page => !a.pageId || page.id === a.pageId).sort((x, y) => x.order.localeCompare(y.order));
+    const dividers = Object.values(doc.dividers).sort((x, y) => x.order.localeCompare(y.order));
+    const tokenEntries = Object.entries(doc.tokens);
+    // Untitled files and "Page N" pages are defaults nobody chose.
+    const unnamed = /^Untitled( \d+)?$/.test(stripDocumentSuffix(basename(ctx.file))) || Object.values(doc.pages).some(page => /^Page \d+$/.test(page.name));
+    const prevSeen = ctx.actor ? lastSeenByAgent.get(agentDocKey(ctx.file, ctx.actor.id, ctx.sessionId)) : undefined;
+    let humanChanges: Record<string, unknown> | undefined;
+    if (prevSeen && prevSeen.rev < ctx.entry.store.rev) {
+      const diff = summarizeDocDiff(prevSeen.doc, doc);
+      const hasChanges = diff.added.length || diff.removed.length || diff.changed.length || diff.tokens.added.length || diff.tokens.updated.length || diff.tokens.removed.length || diff.pages.added.length || diff.pages.updated.length || diff.pages.removed.length || diff.briefChanged;
+      if (hasChanges) {
+        humanChanges = {
+          sinceRev: prevSeen.rev,
+          summary: diff.summary,
+          ...(diff.added.length ? { added: diff.added.slice(0, 20) } : {}),
+          ...(diff.removed.length ? { removed: diff.removed.slice(0, 20) } : {}),
+          ...(diff.changed.length ? { changed: diff.changed.slice(0, 20) } : {}),
+          ...(diff.tokens.added.length || diff.tokens.updated.length || diff.tokens.removed.length ? { tokens: diff.tokens } : {}),
+          ...(diff.briefChanged ? { briefChanged: true } : {}),
+        };
+      }
+    }
+    const base = { rev: ctx.entry.store.rev, ...(doc.brief ? { brief: doc.brief } : {}), ...(humanChanges ? { humanChanges } : {}), ...(!tokenEntries.length && Object.values(doc.nodes).every(node => doc.pages[node.parent]) ? { hint: TASTE_HINT } : {}), ...(unnamed ? { naming: NAMING_HINT } : {}) };
+    if (section) {
+      let items: unknown[];
+      let total: number;
+      if (section === 'artboards') {
+        const selected = boards.slice(offset, offset + 100);
+        const boxes = await ctx.entry.store.run(() => ctx.worker.measure(selected.map(node => node.id)), ctx.signal);
+        items = selected.map(node => boardEntry(node, boxes));
+        total = boards.length;
+      } else if (section === 'fonts') {
+        const families = await ctx.entry.store.run(() => ctx.worker.fontFamilies(boards.map(node => node.id)), ctx.signal);
+        items = families.slice(offset); total = families.length;
+      } else {
+        const all = section === 'pages' ? pages : section === 'dividers' ? dividers : tokenEntries;
+        items = all.slice(offset); total = all.length;
+      }
+      const render = (shown: unknown[], count = shown.length) => ({ ...base, section, total, offset, items: shown, truncated: offset + count < total, ...(offset + count < total ? { next: [{ tool: 'get_basic_info', args: { fileId: ctx.file, pageId: a.pageId, cursor: `${section}:${offset + count}` } }] } : {}) });
+      if (items.length && resultFor(ctx.file, render(items.slice(0, 1))).text.length > READ_BUDGET) {
+        const first = items[0];
+        const excerpt = section === 'tokens' ? [(first as [string, string])[0].slice(0, 1000), (first as [string, string])[1].slice(0, 1000)] : section === 'fonts' ? String(first).slice(0, 1000) : { id: (first as { id: string }).id.slice(0, 1000), name: (first as { name?: string }).name?.slice(0, 1000) };
+        return resultFor(ctx.file, { ...render([excerpt], 1), itemCapped: true, recovery: `Read the full item in ${ctx.file}/doc.json; this one item exceeds the tool read budget.` });
+      }
+      return bounded(ctx.file, items, render, render);
+    }
+    const boxes = await ctx.entry.store.run(() => ctx.worker.measure(boards.map(node => node.id)), ctx.signal);
+    const fonts = await ctx.entry.store.run(() => ctx.worker.fontFamilies(boards.map(node => node.id)), ctx.signal, () => { void ctx.worker.interrupt?.(); });
+    const full = resultFor(ctx.file, { ...base, pages, dividers, artboards: boards.map(node => boardEntry(node, boxes)), fonts, tokens: doc.tokens });
+    if (full.text.length <= READ_BUDGET) return full;
+    return resultFor(ctx.file, { ...base, pageCount: pages.length, dividerCount: dividers.length, artboardCount: boards.length, fontCount: fonts.length, tokenCount: tokenEntries.length, next: (['pages', 'dividers', 'artboards', 'fonts', 'tokens'] as const).map(section => ({ tool: 'get_basic_info', args: { fileId: ctx.file, pageId: a.pageId, cursor: `${section}:0` } })) });
+  }
+  add('get_basic_info', 'read', 'read', 'Read file summary.', z.object({ ...file, pageId: id.optional(), cursor: z.string().optional() }), basicInfo);
+  add('get_selection', 'read', 'read', 'Read editor selection.', z.object(file), async (_a, ctx) => {
+    const doc = ctx.entry.store.snapshot();
+    const selected = deps.focus.getSelection(ctx.file).filter(id => doc.nodes[id]);
+    const boxes = await ctx.entry.store.run(() => ctx.worker.measure(selected), ctx.signal);
+    return resultFor(ctx.file, selected.map(id => {
+      const node = doc.nodes[id]; let top = node;
+      while (doc.nodes[top.parent]) top = doc.nodes[top.parent];
+      return { id, name: node.name, type: node.type, width: boxes[id]?.width, height: boxes[id]?.height, artboard: top.id };
+    }));
+  });
+  add('get_tree_summary', 'read', 'read', 'Read layer tree.', z.object({ ...file, nodeId: id.optional(), pageId: id.optional(), depth: z.number().finite().default(3), offset: z.number().int().nonnegative().default(0) }), async (a, ctx) => {
+    const doc = ctx.entry.store.snapshot();
+    const root = a.nodeId ?? a.pageId ?? deps.focus.pageFor(ctx.file, ctx.sessionId) ?? firstPage(doc)?.id ?? '';
+    if (!doc.pages[root] && !doc.nodes[root]) throw Error(`Unknown root: ${root}`);
+    const depth = Math.max(0, Math.min(10, Math.floor(a.depth)));
+    const kids = byParent(doc), list = (parent: string) => kids.get(parent) ?? [], count = subtreeCount(kids);
+    const inRange: string[] = [], collect = (parent: string, level: number, skip: number) => { if (level > depth) return; for (const node of list(parent).slice(skip)) { inRange.push(node.id); collect(node.id, level + 1, 0); } };
+    collect(root, 1, a.offset);
+    const boxes = await ctx.entry.store.run(() => ctx.worker.measure(inRange), ctx.signal);
+    // One line per node: indent, id, type, "name", [note], measured size, and the child count where depth stops.
+    // caps[level] limits children shown per parent at that level; cuts become a line plus a `next` call.
+    const render = (caps: number[]) => {
+      const next: { tool: string; args: Record<string, unknown> }[] = [], lines: string[] = [];
+      const walk = (parent: string, level: number, skip: number) => {
+        const all = list(parent).slice(skip), shown = all.slice(0, caps[level] ?? all.length), indent = '  '.repeat(level - 1);
+        for (const node of shown) {
+          const box = boxes[node.id] as { width?: number; height?: number } | null | undefined, inner = list(node.id).length;
+          const link = links(doc, node);
+          lines.push(`${indent}${node.id} ${node.type} ${JSON.stringify(node.name)}${node.note ? ' [note]' : ''}${link.component ? ' [component]' : ''}${link.instanceOf ? ` [instanceOf ${link.instanceOf}]` : ''}${link.sourceId ? ` [sourceId ${link.sourceId}]` : ''}${link.overrides ? ` [overrides ${link.overrides.join(', ')}]` : ''}${node.states ? ` [states ${Object.keys(node.states).join(', ')}]` : ''}${node.state ? ` [state ${node.state}]` : ''}${box?.width !== undefined ? ` ${Math.round(box.width)}x${Math.round(box.height ?? 0)}` : ''}${level === depth && inner ? ` +${inner} children` : ''}`);
+          if (level < depth) walk(node.id, level + 1, 0);
+        }
+        if (shown.length < all.length) {
+          const args = { fileId: ctx.file, ...(doc.pages[parent] ? { pageId: parent } : { nodeId: parent }), offset: skip + shown.length, depth: depth - level + 1 };
+          lines.push(`${indent}${all.length - shown.length} more children (${all.slice(shown.length).reduce((sum, node) => sum + count(node.id), 0)} nodes) not shown; get_tree_summary ${JSON.stringify(args)}`);
+          next.push({ tool: 'get_tree_summary', args });
+        }
+      };
+      if (depth >= 1) walk(root, 1, a.offset); else lines.push(`+${list(root).slice(a.offset).length} children`);
+      return { text: `${ctx.file}\nroot ${root}\n${lines.join('\n')}${next.length ? `\n\n${JSON.stringify({ truncated: true, next })}` : ''}` };
+    };
+    const caps: number[] = [];
+    let result = render(caps);
+    // Breadth first: the deepest level loses children first; level 1 keeps at least one so a continuation always advances.
+    for (let level = depth; level >= 1 && result.text.length > READ_BUDGET; level--) {
+      let low = level === 1 ? 1 : 0, high = Math.max(low, ...[...kids.values()].map(items => items.length));
+      while (low < high) { const mid = (low + high + 1) >> 1; caps[level] = mid; if (render(caps).text.length <= READ_BUDGET) low = mid; else high = mid - 1; }
+      caps[level] = low; result = render(caps);
+    }
+    return result;
+  }, targets('nodeId'));
+  add('get_node_info', 'read', 'read', 'Read node data and child IDs.', z.object({ ...file, nodeId: id.optional(), nodeIds: ids.optional() }), async (a, ctx) => {
+    const doc = ctx.entry.store.snapshot();
+    const requested = [...new Set([...(a.nodeId ? [a.nodeId] : []), ...(a.nodeIds ?? [])])];
+    if (!requested.length) throw Error('Provide nodeId or nodeIds');
+    const formatNode = (nodeId: string, shorten: boolean) => {
+      const { component: _component, source: _source, over: _over, ...fields } = assertNode(doc, nodeId);
+      const base = { ...fields, ...links(doc, doc.nodes[nodeId]) };
+      const node = shorten ? { ...base, ...(base.text && base.text.length > 2_000 ? { text: `${base.text.slice(0, 2_000)}… [${base.text.length} characters; get_jsx returns all]` } : {}), ...(base.svg && base.svg.length > 2_000 ? { svg: `${base.svg.slice(0, 2_000)}… [${base.svg.length} characters; get_jsx returns all]` } : {}) } : base;
+      return { node, children: children(doc, base.id).map(child => child.id) };
+    };
+    if (!a.nodeIds) {
+      const single = formatNode(requested[0], false);
+      const whole = resultFor(ctx.file, single);
+      if (whole.text.length <= READ_BUDGET) return whole;
+      // Long markup goes to get_jsx and long child lists to get_children.
+      const short = formatNode(requested[0], true);
+      const cut = (n: number) => ({ node: short.node, children: short.children.slice(0, n), ...(n < short.children.length ? { childCount: short.children.length, truncated: true, next: [{ tool: 'get_children', args: { fileId: ctx.file, nodeId: short.node.id, offset: n } }] } : {}) });
+      return resultFor(ctx.file, cut(fitCount(short.children.length, n => resultFor(ctx.file, cut(n)).text)));
+    }
+    const entries = requested.map(nodeId => formatNode(nodeId, false));
+    const whole = resultFor(ctx.file, { nodes: entries });
+    if (whole.text.length <= READ_BUDGET) return whole;
+    const shortEntries = requested.map(nodeId => formatNode(nodeId, true));
+    return bounded(ctx.file, shortEntries, items => ({ nodes: items }), shown => ({ nodes: shown, total: shortEntries.length, truncated: true, next: [{ tool: 'get_node_info', args: { fileId: ctx.file, nodeIds: requested.slice(shown.length) } }] }));
+  }, args => typeof args.nodeId === 'string' ? [args.nodeId] : Array.isArray(args.nodeIds) ? args.nodeIds as string[] : []);
+  add('get_computed_styles', 'read', 'read', 'Read computed styles (design set by default).', z.object({ ...file, nodeIds: ids, properties: z.array(z.string().min(1)).optional(), all: z.boolean().optional() }), async (a, ctx) => {
+    const raw = await ctx.entry.store.run(() => ctx.worker.computed(a.nodeIds), ctx.signal, () => { void ctx.worker.interrupt?.(); });
+    const allow = a.properties?.length ? new Set(a.properties.map(cssName)) : a.all ? null : DESIGN_STYLES;
+    const entries = Object.entries(raw).map(([nodeId, entry]) => [nodeId, entry && allow ? { ...entry, styles: Object.fromEntries(Object.entries(entry.styles).filter(([prop]) => allow.has(prop))) } : entry] as const);
+    return bounded(ctx.file, entries, Object.fromEntries, shown => ({ ...Object.fromEntries(shown), truncated: true, next: [{ tool: 'get_computed_styles', args: { fileId: ctx.file, nodeIds: entries.slice(shown.length).map(([nodeId]) => nodeId), ...(a.properties ? { properties: a.properties } : {}), ...(a.all ? { all: true } : {}) } }] }));
+  }, targets('nodeIds'));
+  add('find_nodes', 'read', 'read', 'Find nodes by text or style.', z.object({
+    ...file,
+    query: z.string().optional().describe('Substring on name/text/id. To find a colour or CSS value, use filters: [{styleValue}]'),
+    type: z.enum(['frame', 'text', 'svg', 'image', 'video']).optional(),
+    pageId: id.optional(),
+    nodeId: id.optional(),
+    textValue: z.string().optional().describe('Match rendered text, e.g. textValue: "Hello*".'),
+    filters: z.array(z.object({ styleName: z.string().optional(), styleValue: z.string().optional() })).optional().describe('Array of CSS filters, e.g. [{styleValue: "--primary"}]. Globs allowed.'),
+    limit: z.number().int().min(1).max(500).default(50),
+    offset: z.number().int().nonnegative().default(0),
+  }), async (a, ctx) => {
+    const doc = ctx.entry.store.snapshot();
+    if (a.nodeId ? !doc.nodes[a.nodeId] : a.pageId && !doc.pages[a.pageId]) throw Error('Unknown search scope');
+    const inside = (node: Node, root: string) => { let current: Node | undefined = node; while (current) { if (current.id === root || current.parent === root) return true; current = doc.nodes[current.parent]; } return false; };
+    let found = Object.values(doc.nodes).filter(node => (!a.type || node.type === a.type) && (!a.query || [node.name, node.text, node.id].some(value => value?.toLowerCase().includes(a.query.toLowerCase()))) && (a.nodeId ? inside(node, a.nodeId) : !a.pageId || inside(node, a.pageId)));
+    if (a.textValue) {
+      const values = await ctx.entry.store.run(() => ctx.worker.textValues(found.map(node => node.id)), ctx.signal, () => { void ctx.worker.interrupt?.(); });
+      const pattern = glob(a.textValue);
+      found = found.filter(node => node.type === 'text' && pattern.test(values[node.id] ?? ''));
+    }
+    if (a.filters?.length) {
+      const computed = await ctx.entry.store.run(() => ctx.worker.computed(found.map(node => node.id)), ctx.signal);
+      found = found.filter(node => a.filters.every((filter: { styleName?: string; styleValue?: string }) => {
+        const styles = computed[node.id]?.styles ?? {};
+        const names = Object.keys(styles).filter(name => !filter.styleName || glob(cssName(filter.styleName)).test(name));
+        return names.some(name => {
+          if (!filter.styleValue) return true;
+          const value = styles[name], authored = node.styles.find(([property]) => property === name)?.[1] ?? '';
+          const token = filter.styleValue.startsWith('--') ? `var(${filter.styleValue})` : filter.styleValue;
+          return glob(token).test(value) || glob(token).test(authored) || color(token) !== null && color(token) === color(value);
+        });
+      }));
+    }
+    // A query that looks like a style value never matches name/text/id; say where it belongs.
+    if (a.query && !found.length && !a.filters?.length && /^(?:#[\da-f]{3,8}|(?:rgba?|hsla?|var)\(.*\)|-?[\d.]+(?:px|r?em|%|vh|vw|pt))$/i.test(a.query.trim())) return resultFor(ctx.file, { total: 0, nodes: [], truncated: false, hint: `query matches names, text and ids; use filters: [{ styleValue: ${JSON.stringify(a.query.trim())} }] to find a style value` });
+    const page = found.slice(a.offset, a.offset + a.limit).map(({ id, name, type, parent }) => ({ id, name: name.slice(0, 1_000), ...(name.length > 1_000 ? { nameCharacters: name.length } : {}), type, parent }));
+    const cut = (shown: typeof page) => ({ total: found.length, nodes: shown, truncated: a.offset + shown.length < found.length, ...(a.offset + shown.length < found.length ? { next: [{ tool: 'find_nodes', args: { ...a, fileId: ctx.file, offset: a.offset + shown.length } }] } : {}) });
+    return bounded(ctx.file, page, shown => a.offset + shown.length < found.length ? cut(shown) : shown, cut);
+  });
+  add('get_fill_image', 'read', 'read', 'Read a node image fill as JPEG.', z.object({ ...file, nodeId: id }), async (a, ctx) => {
+    const node = assertNode(ctx.entry.store.snapshot(), a.nodeId);
+    if (node.type === 'svg') return { text: 'SVG node: use get_jsx to read its vector content.' };
+    if (node.type === 'video') return { text: `Video node: ${node.src ?? 'no source'}. Use get_screenshot to see its first frame.` };
+    const source = node.type === 'image' ? node.src : [...node.styles].reverse().find(([name, value]) => (name === 'background-image' || name === 'background') && value.includes('assets/'))?.[1].match(/assets\/[^)'"\s]+/)?.[0];
+    if (!source) return { text: 'No image fill on this node.' };
+    const match = ASSET_PATH.exec(source);
+    if (!match) return { text: 'Image fill asset is unavailable.' };
+    await deps.assets.resolve(deps.files.path(ctx.file), match[1], match[2]);
+    const image = await ctx.entry.store.run(() => ctx.worker.imageJpeg(source), ctx.signal, () => { void ctx.worker.interrupt?.(); });
+    return { text: `${ctx.file}: ${source} (${image.width}×${image.height}px original)`, images: [{ data: image.data, mimeType: 'image/jpeg' }] };
+  });
+  add('get_screenshot', 'read', 'check', 'Capture a node image (pass state to preview a component state without mutating the doc).', z.object({ ...file, nodeId: id, scale: z.number().positive().max(4).default(1), format: z.enum(['png', 'webp', 'jpg']).default('webp'), maxLongEdge: z.number().int().min(64).max(2400).default(1200), maxAspect: z.number().positive().max(20).optional(), region: rect.optional(), state: z.string().min(1).optional() }), async (a, ctx) => {
+    const { box, bytes, mime, fallback } = await ctx.entry.store.run(async doc => {
+      assertNode(doc, a.nodeId);
+      const box = await ctx.worker.rect(a.nodeId);
+      const capture = await ctx.worker.capture(a.nodeId, a.format, a.scale, { maxLongEdge: a.maxLongEdge, ...(a.maxAspect !== undefined ? { maxAspect: a.maxAspect } : {}), region: a.region, ...(a.state ? { state: a.state } : {}) });
+      return { box, ...capture };
+    }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
+    if (!box) throw Error('Node has no rendered box');
+    const clippedWidth = a.region ? Math.min(box.width, a.region.x + a.region.width) - Math.max(0, a.region.x) : box.width;
+    let clippedHeight = a.region ? Math.min(box.height, a.region.y + a.region.height) - Math.max(0, a.region.y) : box.height;
+    if (a.maxAspect) clippedHeight = Math.min(clippedHeight, clippedWidth * a.maxAspect);
+    const ratio = Math.min(a.scale, a.maxLongEdge / Math.max(clippedWidth, clippedHeight));
+    const width = Math.round(clippedWidth * ratio);
+    const height = Math.round(clippedHeight * ratio);
+    const scaleWarning = ratio < 0.4 ? ` (downscaled to ${Math.round(ratio * 100)}%; pass region or screenshot individual section IDs for detail)` : '';
+    const warning = fallback ? `\nShaders drawn as a flat gradient in this screenshot (WebGL unavailable or shader failed): ${fallback.join(', ')}. The editor may look different.` : '';
+    return { text: `${ctx.file}: ${a.nodeId} ${width}×${height}px${scaleWarning}${warning}`, images: [{ data: Buffer.from(bytes).toString('base64'), mimeType: mime }] };
+  }, targets('nodeId'));
+  async function sanitized(doc: Doc, rootId: string, worker: Context['worker']) {
+    const kids = byParent(doc);
+    const items: { id: string; text?: string; svg?: string }[] = [];
+    const walk = (nodeId: string) => {
+      const node = doc.nodes[nodeId];
+      if (!node) return;
+      if (node.type === 'text') items.push({ id: nodeId, text: node.text ?? '' });
+      else if (node.type === 'svg') items.push({ id: nodeId, svg: node.svg ?? '' });
+      for (const child of kids.get(nodeId) ?? []) walk(child.id);
+    };
+    walk(rootId);
+    if (!items.length) return Object.create(null) as Record<string, { text?: string; svg?: string }>;
+    if (typeof worker.sanitizeMarkupBatch === 'function') return worker.sanitizeMarkupBatch(items);
+    const markup: Record<string, { text?: string; svg?: string }> = Object.create(null);
+    for (const item of items) markup[item.id] = await worker.sanitizeMarkup(item.text !== undefined ? { text: item.text } : { svg: item.svg });
+    return markup;
+  }
+  add('get_jsx', 'read', 'read', 'Copy node JSX.', z.object({ ...file, nodeId: id, format: z.enum(['inline-styles', 'tailwind']).default('inline-styles'), includeNodeIds: z.boolean().default(true), includeRootPositioning: z.boolean().default(false), resetStyles: z.boolean().default(false), offset: z.number().int().nonnegative().optional(), characterOffset: z.number().int().nonnegative().optional() }), async (a, ctx) => ctx.entry.store.run(async doc => {
+    const root = assertNode(doc, a.nodeId);
+    const markup = await sanitized(doc, a.nodeId, ctx.worker);
+    const kids = byParent(doc), list = (nodeId: string) => kids.get(nodeId) ?? [], count = subtreeCount(kids);
+    const top = a.offset === undefined ? [root] : list(root.id).slice(a.offset);
+    const base = { includeNodeIds: a.includeNodeIds, includeRootPositioning: a.includeRootPositioning, resetStyles: a.resetStyles, format: a.format, offset: a.offset };
+    const show = (jsx: string, skip: (nodeId: string) => boolean, extra: object = {}) => {
+      const notes: { id: string; name: string; note: string }[] = [];
+      const collect = (node: Node) => { if (skip(node.id)) return; if (node.note) notes.push({ id: node.id, name: node.name, note: node.note }); list(node.id).forEach(collect); };
+      top.forEach(collect);
+      const trailer = { ...(notes.length ? { notes } : {}), ...extra };
+      return `${ctx.file}\n${jsx}${Object.keys(trailer).length ? `\n\n${text(trailer)}` : ''}`;
+    };
+    const sizes = new Map<string, number>();
+    const whole = show(getJsx(doc, a.nodeId, markup, { ...base, sizes }), () => false);
+    const chunk = (start: number) => {
+      const render = (length: number) => {
+        const end = start + length;
+        return resultFor(ctx.file, { format: 'text-chunk', text: whole.slice(start, end), characterOffset: start, total: whole.length, ...(end < whole.length ? { next: [{ tool: 'get_jsx', args: { fileId: ctx.file, nodeId: a.nodeId, format: a.format, includeNodeIds: a.includeNodeIds, includeRootPositioning: a.includeRootPositioning, ...(a.resetStyles ? { resetStyles: true } : {}), ...(a.offset === undefined ? {} : { offset: a.offset }), characterOffset: end } }] } : {}), assembly: 'Concatenate text values in characterOffset order to reconstruct the complete get_jsx result; individual chunks are not valid JSX.' });
+      };
+      let low = 0, high = whole.length - start;
+      while (low < high) { const mid = (low + high + 1) >> 1; if (render(mid).text.length <= READ_BUDGET) low = mid; else high = mid - 1; }
+      if (!low && start < whole.length) throw Error('get_jsx chunk metadata exceeds read budget');
+      return render(low);
+    };
+    if (a.characterOffset !== undefined) return chunk(Math.min(a.characterOffset, whole.length));
+    if (whole.length <= READ_BUDGET) return { text: whole };
+    // Too big: whole child subtrees become placeholders, largest first; if that is not enough, each parent also keeps only its first `cap` children.
+    const order = new Map<string, number>(); const number = (node: Node) => { order.set(node.id, order.size); list(node.id).forEach(number); }; top.forEach(number);
+    const candidates = [...sizes].filter(([nodeId, size]) => nodeId !== root.id && size > 300 && !(size > READ_BUDGET && list(nodeId).length)).sort((x, y) => y[1] - x[1] || order.get(y[0])! - order.get(x[0])!).map(([nodeId]) => nodeId);
+    const quote = (node: Node) => JSON.stringify(node.name).replace(/\*\//g, '* /');
+    const options = { ...(a.format !== 'inline-styles' ? { format: a.format } : {}), ...(a.includeNodeIds ? {} : { includeNodeIds: false }), ...(a.resetStyles ? { resetStyles: true } : {}) };
+    const attempt = (omitted: Set<string>, cap: number) => {
+      const truncated: string[] = [], next: { tool: string; args: Record<string, unknown> }[] = [], hidden = new Set<string>();
+      const place = (parent: Node, items: Node[], from: number) => {
+        const out: (Node | string)[] = items.slice(0, cap).map(child => {
+          if (!omitted.has(child.id)) return child;
+          const args = { fileId: ctx.file, nodeId: child.id, includeRootPositioning: true, ...options };
+          truncated.push(child.id); next.push({ tool: 'get_jsx', args }); hidden.add(child.id);
+          return `{/* ${child.id} ${quote(child)}: ${count(child.id)} nodes not shown. get_jsx ${JSON.stringify(args)} */}`;
+        });
+        if (items.length > cap) {
+          const args = { fileId: ctx.file, nodeId: parent.id, offset: from + cap, ...options };
+          truncated.push(parent.id); next.push({ tool: 'get_jsx', args }); items.slice(cap).forEach(child => hidden.add(child.id));
+          out.push(`{/* ${items.length - cap} more children of ${parent.id} ${quote(parent)} (${items.slice(cap).reduce((sum, child) => sum + count(child.id), 0)} nodes) not shown. get_jsx ${JSON.stringify(args)} */}`);
+        }
+        return out;
+      };
+      const jsx = getJsx(doc, a.nodeId, markup, { ...base, place });
+      return show(jsx, nodeId => hidden.has(nodeId), { truncated, next });
+    };
+    const omit = (k: number) => {
+      const set = new Set<string>();
+      for (const nodeId of candidates.slice(0, k)) { let parent = doc.nodes[nodeId].parent, inside = false; while (doc.nodes[parent] && !inside) { inside = set.has(parent); parent = doc.nodes[parent].parent; } if (!inside) set.add(nodeId); }
+      return set;
+    };
+    const fits = (out: string) => out.length <= READ_BUDGET;
+    let low = 1, high = candidates.length;
+    if (candidates.length && fits(attempt(omit(high), Infinity))) {
+      while (low < high) { const mid = (low + high) >> 1; if (fits(attempt(omit(mid), Infinity))) high = mid; else low = mid + 1; }
+      return { text: attempt(omit(low), Infinity) };
+    }
+    const all = omit(candidates.length);
+    const paged = attempt(all, fitCount(Math.max(1, ...[...kids.values()].map(items => items.length)), cap => attempt(all, cap)));
+    return paged.length <= READ_BUDGET ? { text: paged } : chunk(0);
+  }, ctx.signal, () => { void ctx.worker.interrupt?.(); }), targets('nodeId'));
+
+  const pageOf = (doc: Doc, fileName: string, pageId?: string, sessionId?: string) => {
+    const focused = deps.focus.pageFor(fileName, sessionId);
+    const page = pageId ?? (focused && !doc.pages[focused]?.archive ? focused : firstPage(doc)?.id ?? '');
+    if (!doc.pages[page]) throw Error(`Unknown page: ${page}`);
+    if (doc.pages[page].archive) throw Error('The Archive page only holds superseded boards. Restore a board first with move_nodes to a normal page, or pass a normal pageId.');
+    return page;
+  };
+  // No position given: right of the page's last visual row, wrapping before rows run too wide.
+  async function boardLayoutRects(doc: Doc, page: string, worker: Context['worker']): Promise<LayoutRect[]> {
+    const boards = Object.values(doc.nodes).filter(node => node.parent === page);
+    if (!boards.length) return [];
+    const needsMeasure = boards.some(node => authoredPx(node.styles, 'width') === null || authoredPx(node.styles, 'height') === null);
+    const measured = needsMeasure ? await worker.measure(boards.map(node => node.id)).catch(() => ({} as Record<string, { width?: number; height?: number } | null>)) : {};
+    return boards.map(node => ({
+      x: authoredPx(node.styles, 'left') ?? 0,
+      y: authoredPx(node.styles, 'top') ?? 0,
+      width: authoredPx(node.styles, 'width') ?? (measured[node.id] as { width?: number } | undefined)?.width ?? FALLBACK_BOARD_WIDTH,
+      height: authoredPx(node.styles, 'height') ?? (measured[node.id] as { height?: number } | undefined)?.height ?? FALLBACK_BOARD_HEIGHT,
+    }));
+  }
+  const nextBoardPosition = async (doc: Doc, page: string, worker: Context['worker'], size?: { width?: number; height?: number }) =>
+    placeNextBoard(await boardLayoutRects(doc, page, worker), size);
+  add('create_artboard', 'write', 'write', 'Create an artboard on a page.', z.object({ ...file, pageId: id.optional(), name: z.string().min(1).default('Artboard'), styles: z.object({ width: z.string(), height: z.string() }).catchall(z.union([z.string(), z.number()])), x: z.number().finite().optional(), y: z.number().finite().optional() }), async (a, ctx) => {
+    let measured: Record<string, unknown> = {};
+    const commit = await ctx.commit(async doc => {
+      const parent = pageOf(doc, ctx.file, a.pageId, ctx.sessionId);
+      const styles = Object.fromEntries(Object.entries(a.styles).map(([name, value]) => [cssName(name), String(value)]));
+      const { x, y } = a.x === undefined && a.y === undefined
+        ? await nextBoardPosition(doc, parent, ctx.worker, {
+            width: authoredPx(Object.entries(styles), 'width') ?? FALLBACK_BOARD_WIDTH,
+            height: authoredPx(Object.entries(styles), 'height') ?? FALLBACK_BOARD_HEIGHT,
+          })
+        : { x: a.x ?? 0, y: a.y ?? 0 };
+      return { name: 'insertNodes', args: { parent, nodes: [{ type: 'frame', name: a.name, styles: Object.entries({ position: 'absolute', left: `${x}px`, top: `${y}px`, ...('background' in styles || 'background-color' in styles ? {} : { 'background-color': BOARD_BACKGROUND }), ...styles }) }] } };
+    }, async (_next, result) => { measured = await ctx.worker.measure(result.created); }, { clonePlan: false });
+    return resultFor(ctx.file, { created: commit.created.map(id => ({ id, name: a.name, type: 'frame', w: (measured[id] as { width?: number } | undefined)?.width, h: (measured[id] as { height?: number } | undefined)?.height })), warnings: [], rev: commit.rev });
+  });
+
+  add('write_html', 'write', 'write', 'Write HTML nodes.', z.object({ ...file, ...expectedRev, targetNodeId: id, html: z.string().min(1).max(5_000_000), mode: z.enum(['insert-children', 'replace']).default('insert-children') }), async (a, ctx) => {
+    let ignoredStyles: Record<string, string[]> = {};
+    let warnings: string[] = [];
+    let boxes: Record<string, unknown> = {};
+    let createdNodes: Node[] = [];
+    const commit = await ctx.commit(async doc => {
+      if (!doc.nodes[a.targetNodeId] && !doc.pages[a.targetNodeId]) throw Error(`Unknown target: ${a.targetNodeId}`);
+      const { nodes, ...rest } = await importHtml(doc, a.html, { parent: a.targetNodeId, mode: a.mode }, { normalize: ctx.worker.normalize, assets: deps.assets, fileDir: deps.files.path(ctx.file), signal: ctx.signal });
+      ignoredStyles = rest.ignoredStyles; warnings = rest.warnings;
+      return a.mode === 'replace' ? { name: 'replaceNodes', args: { target: a.targetNodeId, nodes } } as Operation : { name: 'insertNodes', args: { parent: a.targetNodeId, nodes } } as Operation;
+    }, async (next, result) => {
+      createdNodes = result.created.map(id => next.nodes[id]);
+      boxes = await ctx.worker.measure(result.created);
+      const checked = await ctx.worker.check(a.targetNodeId, Object.keys(result.touched));
+      warnings.push(...checked.issues.filter((issue: DesignIssue) => issue.rule !== 'spread').map((issue: DesignIssue) => issue.message));
+    }, { clonePlan: false, expectedRev: a.expectedRev });
+    // A board is hundreds of unnamed layers; echo the top-level ones and those the agent named, count the rest.
+    const made = new Set(createdNodes.map(node => node.id)), named = new Set([...a.html.matchAll(/(?:layer-name|data-name)=(["'])(.*?)\1/g)].map(match => match[2]));
+    const created = createdNodes.filter(node => !made.has(node.parent) || (node.type !== 'text' && named.has(node.name))).map(node => ({ id: node.id, name: node.name, type: node.type, w: (boxes[node.id] as { width?: number } | undefined)?.width, h: (boxes[node.id] as { height?: number } | undefined)?.height }));
+    const scope = a.mode === 'replace' ? createdNodes[0]?.parent ?? a.targetNodeId : a.targetNodeId;
+    const few = warnings.length > 20 ? [...warnings.slice(0, 20), `${warnings.length - 20} more warnings; run check_design on the target to see them all.`] : warnings;
+    return bounded(ctx.file, created, all => ({ created: all, createdTotal: createdNodes.length, ignoredStyles, warnings, rev: commit.rev }), shown => ({ created: shown, createdTotal: createdNodes.length, ignoredStyles, warnings: few, rev: commit.rev, truncated: true, next: [{ tool: 'get_tree_summary', args: { fileId: ctx.file, ...(ctx.entry.store.snapshot().pages[scope] ? { pageId: scope } : { nodeId: scope }), depth: 10 } }] }));
+  }, targets('targetNodeId'));
+  add('snapshot_url', 'write', 'write', 'Import a live web page as one new artboard.', z.object({ ...file, url: z.string().max(2048), width: z.number().int().min(320).max(3840).optional(), pageId: id.optional() }), async (a, ctx) => {
+    const shot = await deps.workers.snapshot(a.url, a.width ?? 1440); // snapshotPage checks the scheme
+    if (Buffer.byteLength(shot.html) > 5_000_000) throw Error('HTML exceeds 5 MB');
+    let warnings: string[] = shot.warnings;
+    let created: Node | undefined;
+    await ctx.commit(async doc => {
+      const page = pageOf(doc, ctx.file, a.pageId, ctx.sessionId);
+      const { nodes, ...rest } = await importHtml(doc, shot.html, { parent: page, mode: 'insert-children' }, { normalize: ctx.worker.normalize, assets: deps.assets, fileDir: deps.files.path(ctx.file), signal: ctx.signal, lenient: true, localOrigin: localOrigin(new URL(a.url)) });
+      warnings = [...warnings, ...rest.warnings];
+      const { x, y } = await nextBoardPosition(doc, page, ctx.worker, { width: shot.width, height: shot.height });
+      return { name: 'insertNodes', args: { parent: page, nodes: [{ ...nodes[0], styles: [...nodes[0].styles, ['left', `${x}px`], ['top', `${y}px`]] }] } };
+    }, async (next, result) => { created = next.nodes[result.created[0]]; }, { clonePlan: false });
+    return resultFor(ctx.file, { created: created ? [{ id: created.id, name: created.name, type: created.type, w: shot.width, h: shot.height }] : [], warnings });
+  });
+
+  add('update_styles', 'write', 'write', 'Set CSS on nodes; state applies to a component state on its main.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeIds: ids, styles: styleRecord, remove: z.array(z.string()).optional(), state: z.string().optional() })).min(1) }), async (a, ctx) => {
+    const fileDir = deps.files.path(ctx.file);
+    const operations = await Promise.all(a.updates.map(async (item: { nodeIds: string[]; styles: Record<string, string | number>; remove?: string[]; state?: string }) => {
+      const set = await Promise.all(Object.entries(item.styles).map(async ([name, value]): Promise<[string, string]> => {
+        const prop = cssName(name), raw = String(value);
+        return [prop, ['background-image', 'background', 'mask-image', 'mask'].includes(prop) ? await ingestStyleUrls(raw, url => deps.assets.ingest(url, fileDir, ctx.signal)) : raw];
+      }));
+      return parseOperation('setStyles', { ids: item.nodeIds, set, remove: item.remove?.map(cssName), state: item.state }, ctx.actor);
+    }));
+    const commit = await ctx.commit({ name: 'batch', args: { operations } }, undefined, { expectedRev: a.expectedRev });
+    return resultFor(ctx.file, { updated: [...new Set(a.updates.flatMap((item: { nodeIds: string[] }) => item.nodeIds))], rev: commit.rev });
+  }, updateTargets);
+  add('set_text_content', 'write', 'write', 'Set safe inline HTML on text nodes.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeId: id, html: z.string().max(1_000_000) })) }), async (a, ctx) => {
+    if (!a.updates.length) {
+      if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
+      return resultFor(ctx.file, { updated: [], rev: ctx.entry.store.rev });
+    }
+    const commit = await ctx.commit(async doc => {
+      const items: { nodeId: string; html: string; target: { parent: string; mode: 'insert-children' } }[] = a.updates.map((item: { nodeId: string; html: string }) => {
+        const node = assertNode(doc, item.nodeId);
+        if (node.type !== 'text') throw Error(`Not a text node: ${item.nodeId}. Find a child text ID with get_children or get_tree_summary, or use write_html with mode: "replace".`);
+        return { nodeId: item.nodeId, html: `<span>${item.html}</span>`, target: { parent: node.parent, mode: 'insert-children' as const } };
+      });
+      const normalized = typeof ctx.worker.normalizeBatch === 'function'
+        ? await ctx.worker.normalizeBatch(items.map(({ html, target }) => ({ html, target })))
+        : await Promise.all(items.map(({ html, target }) => ctx.worker.normalize(html, target)));
+      const ops = items.map((item, index) => parseOperation('setText', { id: item.nodeId, text: normalized[index].nodes.find((node: NewNode) => node.type === 'text')?.text ?? '' }, ctx.actor));
+      return { name: 'batch', args: { operations: ops } };
+    }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
+    return resultFor(ctx.file, { updated: a.updates.map((item: { nodeId: string }) => item.nodeId), rev: commit.rev });
+  }, updateTargets);
+  add('set_image', 'write', 'write', 'Replace image src/alt in place.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeId: id, src: z.string().min(1).max(14_000_000), alt: z.string().max(10_000).optional() })).min(1) }), async (a, ctx) => {
+    const fileDir = deps.files.path(ctx.file);
+    const commit = await ctx.commit(async doc => {
+      const updates = await Promise.all(a.updates.map(async (item: { nodeId: string; src: string; alt?: string }) => {
+        const node = assertNode(doc, item.nodeId);
+        if (node.type !== 'image') throw Error('Not an image node');
+        let src = item.src;
+        if (src.startsWith('assets/')) {
+          const match = ASSET_PATH.exec(src);
+          if (!match) throw Error(`Invalid asset reference "${item.src}"; assets/ paths are reserved for content-hashed bundle assets (assets/<sha256>.<ext>). Pass a file path inside the chort workspace, a data:image/... URL, or a public https:// URL.`);
+          await deps.assets.resolve(fileDir, match[1], match[2]);
+        } else {
+          src = (await deps.assets.ingest(src, fileDir, ctx.signal)).url;
+        }
+        return { id: item.nodeId, src, ...(item.alt === undefined ? {} : { alt: item.alt }) };
+      }));
+      return parseOperation('setImage', { updates }, ctx.actor);
+    }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
+    return resultFor(ctx.file, { updated: a.updates.map((item: { nodeId: string }) => item.nodeId), rev: commit.rev });
+  }, updateTargets);
+  add('duplicate_nodes', 'write', 'write', 'Duplicate nodes with descendants. Returns an ID map, or one map per copy root when sources overlap.', z.object({ ...file, nodes: z.array(z.object({ id, parentId: id.optional() })).min(1).describe('Required array, e.g. nodes: [{id: "n2"}].') }), async (a, ctx) => {
+    let roots: { from: string; to: string; name: string }[] = [];
+    let mappings: [string, string][][] = [];
+    const commit = await ctx.commit(async doc => {
+      const placed = new Map<string, LayoutRect[]>();
+      const measured = new Map<string, { width?: number; height?: number }>();
+      const ops: Operation[] = [];
+      for (const item of a.nodes as { id: string; parentId?: string }[]) {
+        const source = assertNode(doc, item.id);
+        const targetParent = item.parentId ?? source.parent;
+        if (!doc.pages[targetParent]) {
+          ops.push(parseOperation('duplicateNodes', { ids: [item.id], parent: item.parentId }, ctx.actor));
+          continue;
+        }
+        let rects = placed.get(targetParent);
+        if (!rects) { rects = await boardLayoutRects(doc, targetParent, ctx.worker); placed.set(targetParent, rects); }
+        let width = authoredPx(source.styles, 'width'), height = authoredPx(source.styles, 'height');
+        if (width === null || height === null) {
+          if (!measured.size) {
+            const boxes = await ctx.worker.measure(a.nodes.map((n: { id: string }) => n.id)).catch(() => ({} as Record<string, { width?: number; height?: number } | null>));
+            for (const [k, v] of Object.entries(boxes)) if (v) measured.set(k, v);
+          }
+          width ??= measured.get(item.id)?.width ?? FALLBACK_BOARD_WIDTH;
+          height ??= measured.get(item.id)?.height ?? FALLBACK_BOARD_HEIGHT;
+        }
+        const { x, y } = placeNextBoard(rects, { width, height });
+        rects.push({ x, y, width, height });
+        ops.push(parseOperation('duplicateNodes', { ids: [item.id], parent: item.parentId, styles: [{ set: [['left', `${x}px`], ['top', `${y}px`]] }] }, ctx.actor));
+      }
+      return { name: 'batch', args: { operations: ops } };
+    }, async (next, result) => {
+      const copies = result.copies ?? [];
+      roots = copies.map(([[from, to]]) => ({ from, to, name: next.nodes[to].name }));
+      mappings = copies.map(pairs => pairs.filter(([, to]) => next.nodes[to]));
+    }, { clonePlan: false });
+    const output = { created: commit.created, roots, rev: commit.rev };
+    if (mappings.reduce((count, pairs) => count + pairs.length, 0) > 200) return resultFor(ctx.file, { ...output, mapTruncated: true, hint: 'Call get_tree_summary on a copy root for its ids' });
+    const pairs = mappings.flat();
+    const map = Object.fromEntries(pairs);
+    if (Object.keys(map).length === pairs.length) return resultFor(ctx.file, { ...output, map });
+    return resultFor(ctx.file, { ...output, roots: roots.map((root, i) => ({ ...root, map: Object.fromEntries(mappings[i]) })) });
+  });
+  add('create_component', 'write', 'write', 'Make a frame a component; its instances follow every edit to it.', z.object({ ...file, nodeId: id }), async (a, ctx) => {
+    const commit = await ctx.commit(parseOperation('createComponent', { id: a.nodeId }, ctx.actor));
+    return resultFor(ctx.file, { component: a.nodeId, rev: commit.rev });
+  }, targets('nodeId'));
+  add('create_instance', 'write', 'write', 'Place a component instance in a page or frame.', z.object({ ...file, componentId: id, parentId: id, before: id.optional(), x: z.number().finite().optional(), y: z.number().finite().optional() }), async (a, ctx) => {
+    const set = [...(a.x === undefined ? [] : [['left', `${a.x}px`]]), ...(a.y === undefined ? [] : [['top', `${a.y}px`]])];
+    const commit = await ctx.commit(parseOperation('insertInstance', { component: a.componentId, parent: a.parentId, before: a.before, ...(set.length ? { styles: { set } } : {}) }, ctx.actor));
+    return resultFor(ctx.file, { instance: commit.created[0], created: commit.created, rev: commit.rev });
+  }, targets('parentId'));
+  add('detach_instance', 'write', 'write', 'Turn instances into plain layers.', z.object({ ...file, nodeIds: ids }), async (a, ctx) => {
+    const commit = await ctx.commit(parseOperation('detachInstance', { ids: a.nodeIds }, ctx.actor));
+    return resultFor(ctx.file, { detached: a.nodeIds, rev: commit.rev });
+  }, targets('nodeIds'));
+  add('manage_states', 'write', 'write', 'Edit component states, pick instance preview state, or reset overrides.', z.object({
+    ...file,
+    action: z.enum(['edit', 'pick', 'reset_overrides']),
+    nodeId: id.optional(),
+    nodeIds: ids.optional(),
+    add: z.array(z.string().min(1)).optional(),
+    remove: z.array(z.string().min(1)).optional(),
+    state: z.string().nullable().optional(),
+    keys: z.array(z.string().min(1)).optional(),
+    deep: z.boolean().optional(),
+  }), async (a, ctx) => {
+    if (a.action === 'edit') {
+      if (!a.nodeId) throw Error('edit requires nodeId');
+      const commit = await ctx.commit(parseOperation('editStates', { id: a.nodeId, add: a.add, remove: a.remove }, ctx.actor));
+      return resultFor(ctx.file, { nodeId: a.nodeId, states: Object.keys(ctx.entry.store.snapshot().nodes[a.nodeId]?.states ?? {}), rev: commit.rev });
+    }
+    if (a.action === 'pick') {
+      const list = a.nodeIds ?? (a.nodeId ? [a.nodeId] : []);
+      if (!list.length || a.state === undefined) throw Error('pick requires nodeIds (or nodeId) and state');
+      const commit = await ctx.commit(parseOperation('pickState', { ids: list, state: a.state }, ctx.actor));
+      return resultFor(ctx.file, { updated: list, state: a.state, rev: commit.rev });
+    }
+    if (!a.nodeId) throw Error('reset_overrides requires nodeId');
+    const commit = await ctx.commit(parseOperation('resetOverrides', { id: a.nodeId, keys: a.keys, deep: a.deep }, ctx.actor));
+    return resultFor(ctx.file, { reset: a.nodeId, rev: commit.rev });
+  }, args => typeof args.nodeId === 'string' ? [args.nodeId] : Array.isArray(args.nodeIds) ? args.nodeIds as string[] : []);
+  add('move_nodes', 'write', 'write', 'Move nodes sequentially.', z.object({ ...file, ...expectedRev, moves: z.array(z.union([
+    z.object({ nodeId: id, before: id }), z.object({ nodeId: id, after: id }), z.object({ nodeId: id, parentId: id, index: z.number().int().nonnegative().optional() })
+  ])).min(1) }), async (a, ctx) => {
+    const commit = await ctx.commit(async snapshot => {
+    const ops: Operation[] = [];
+    const doc = structuredClone(snapshot);
+    for (const move of a.moves) {
+      let parent = 'parentId' in move ? move.parentId : doc.nodes[move.before ?? move.after]?.parent;
+      if (parent === 'root') { let n = assertNode(doc, move.nodeId); while (doc.nodes[n.parent]) n = doc.nodes[n.parent]; parent = n.parent; }
+      if (!parent) throw Error('Unknown move destination');
+      const siblings = children(doc, parent).filter(node => node.id !== move.nodeId);
+      if ('after' in move && !siblings.some(node => node.id === move.after)) throw Error(`Not a sibling: ${move.after}`);
+      const before = 'before' in move ? move.before : 'after' in move ? siblings[siblings.findIndex(node => node.id === move.after) + 1]?.id : siblings[move.index ?? siblings.length]?.id;
+      const op = parseOperation('moveNodes', { ids: [move.nodeId], parent, before }, ctx.actor);
+      ops.push(op);
+      applyOperation(doc, op);
+    }
+    return { name: 'batch', args: { operations: ops } };
+    }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
+    return resultFor(ctx.file, { moved: a.moves.map((item: { nodeId: string }) => item.nodeId), rev: commit.rev });
+  });
+  add('delete_nodes', 'write', 'write', 'Delete nodes and their descendants.', z.object({ ...file, ...expectedRev, nodeIds: ids }), async (a, ctx) => {
+    const commit = await ctx.commit(parseOperation('removeNodes', { ids: a.nodeIds }, ctx.actor), undefined, { expectedRev: a.expectedRev });
+    return resultFor(ctx.file, { deleted: a.nodeIds, rev: commit.rev });
+  }, targets('nodeIds'));
+  add('rename_nodes', 'write', 'write', 'Rename layers.', z.object({ ...file, updates: z.array(z.object({ nodeId: id, name: z.string().min(1).max(1_000) })).min(1).describe('Required array, e.g. updates: [{nodeId: "n2", name: "Title"}].') }), async (a, ctx) => {
+    const commit = await ctx.commit({ name: 'batch', args: { operations: a.updates.map((item: { nodeId: string; name: string }) => parseOperation('renameNodes', { ids: [item.nodeId], name: item.name }, ctx.actor)) } });
+    return resultFor(ctx.file, { renamed: a.updates.map((item: { nodeId: string }) => item.nodeId), rev: commit.rev });
+  }, updateTargets);
+  add('archive_nodes', 'write', 'write', 'Move boards to the Archive page.', z.object({ ...file, nodeIds: ids }), async (a, ctx) => {
+    let alreadyThere: string[] = [];
+    const commit = await ctx.commit(async doc => { alreadyThere = a.nodeIds.filter((id: string) => doc.pages[doc.nodes[id]?.parent]?.archive); return parseOperation('moveToPage', { ids: a.nodeIds, page: 'archive' }, ctx.actor); }, undefined, { clonePlan: false });
+    return resultFor(ctx.file, { pageId: Object.values(ctx.entry.store.snapshot().pages).find(page => page.archive)?.id, moved: a.nodeIds.filter((id: string) => !alreadyThere.includes(id)), alreadyThere, rev: commit.rev });
+  }, targets('nodeIds'));
+  add('set_notes', 'write', 'write', 'Set document brief (id: "brief"), page or node dev notes; empty clears.', z.object({ ...file, notes: z.array(z.object({ id, note: z.string() })).min(1) }), async (a, ctx) => {
+    const commit = await ctx.commit({ name: 'batch', args: { operations: a.notes.map((item: { id: string; note: string }) => item.id === 'brief' ? parseOperation('setBrief', { brief: item.note }, ctx.actor) : parseOperation('setNote', item, ctx.actor)) } });
+    return resultFor(ctx.file, { updated: a.notes.map((item: { id: string }) => item.id), rev: commit.rev });
+  });
+
+  add('get_font_family_info', 'fonts', 'read', 'List font styles and weights (returns per-family found: false for unknown families without failing the batch).', z.object({ ...file, familyNames: z.array(z.string().min(1)).min(1) }), async (a, ctx) => resultFor(ctx.file, await fontInfoBatch(a.familyNames)));
+  add('check_design', 'check', 'check', 'Check design issues (pass widths like [375, 1440] for responsive multi-width checks).', z.object({ ...file, nodeId: id, widths: z.array(z.number().int().min(280).max(3840)).min(1).max(6).optional(), offset: z.number().int().nonnegative().default(0) }), async (a, ctx) => {
+    assertNode(ctx.entry.store.snapshot(), a.nodeId);
+    const { issues } = await ctx.entry.store.run(() => ctx.worker.check(a.nodeId, undefined, a.widths), ctx.signal, () => { void ctx.worker.interrupt?.(); });
+    // Grouped by rule with a count each, so a messy board reads as a summary before the list.
+    const counts: Record<string, number> = {};
+    for (const issue of issues) counts[issue.rule] = (counts[issue.rule] ?? 0) + 1;
+    const sorted = Object.keys(counts).flatMap(rule => issues.filter(issue => issue.rule === rule)), rest = sorted.slice(a.offset);
+    const result = (shown: DesignIssue[]) => ({ total: issues.length, counts, issues: shown, review: REVIEW, ...(a.offset + shown.length < issues.length ? { truncated: true, next: [{ tool: 'check_design', args: { fileId: ctx.file, nodeId: a.nodeId, offset: a.offset + shown.length } }] } : {}) });
+    return bounded(ctx.file, rest, result, result);
+  }, targets('nodeId'));
+  add('list_checkpoints', 'check', 'read', 'List saved turn snapshots for recovery.', z.object(file), async (_a, ctx) => resultFor(ctx.file, ctx.entry.history.list()));
+  add('restore_checkpoint', 'check', 'write', 'Restore a checkpoint.', z.object({ ...file, ...expectedRev, turnId: id }), async (a, ctx) => {
+    // History lists the newest turn first, so the turns before this one in the list are the ones rolled back.
+    let later = 0;
+    const commit = await ctx.commit(async doc => { later = ctx.entry.history.list().findIndex(row => row.id === a.turnId); return { name: 'restoreCheckpoint', args: { doc: await ctx.entry.history.after(a.turnId, doc) } }; }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
+    return resultFor(ctx.file, { restored: a.turnId, rolledBackTurns: later, ...(later ? { note: `Edits from the ${later} later turn${later === 1 ? '' : 's'} are no longer in the document.` } : {}), rev: commit.rev });
+  });
+  const commentPage = (doc: Doc, nodeId: string) => { if (doc.pages[nodeId]) return nodeId; let node = doc.nodes[nodeId]; while (node && doc.nodes[node.parent]) node = doc.nodes[node.parent]; return node?.parent; };
+  add('list_comment_threads', 'comments', 'read', 'Filter and page comment threads; get_comment_thread reads one in full.', z.object({ ...file, pageId: id.optional(), currentPageOnly: z.boolean().optional(), nodeId: id.optional(), status: z.enum(['open', 'resolved', 'all']).default('open'), search: z.string().optional(), searchScope: z.enum(['first-message', 'all-messages']).default('all-messages'), participantUserId: id.optional(), threadAuthorUserId: id.optional(), sortField: z.enum(['page', 'createdAt', 'updatedAt']).default('page'), sortDirection: z.enum(['asc', 'desc']).default('asc'), limit: z.number().int().positive().default(50), offset: z.number().int().nonnegative().default(0), previewLength: z.number().int().nonnegative().default(240) }), async (a, ctx) => {
+    const doc = ctx.entry.store.snapshot();
+    if (a.currentPageOnly && !a.pageId && !deps.focus.pageFor(ctx.file, ctx.sessionId)) return resultFor(ctx.file, { total: 0, threads: [] });
+    const page = a.pageId ?? (a.currentPageOnly ? deps.focus.pageFor(ctx.file, ctx.sessionId) : undefined);
+    const participant = a.participantUserId === 'current-user' ? 'local' : a.participantUserId;
+    const author = a.threadAuthorUserId === 'current-user' ? 'local' : a.threadAuthorUserId;
+    const found = Object.values(doc.comments).filter(comment => (!page || commentPage(doc, comment.nodeId) === page) && (!a.nodeId || comment.nodeId === a.nodeId) && (a.status === 'all' || comment.status === a.status) && (!a.search || (a.searchScope === 'first-message' ? comment.messages.slice(0, 1) : comment.messages).some(message => `${message.author.name} ${message.text}`.toLowerCase().includes(a.search.toLowerCase()))) && (!participant || comment.messages.some(message => message.author.id === participant)) && (!author || comment.messages[0]?.author.id === author));
+    const timestamp = (comment: typeof found[number], field: 'createdAt' | 'updatedAt') => field === 'createdAt' ? comment.messages[0]?.at ?? '' : comment.messages.at(-1)?.at ?? '';
+    found.sort((x, y) => {
+      const left = a.sortField === 'page' ? doc.pages[commentPage(doc, x.nodeId) ?? '']?.order ?? '' : timestamp(x, a.sortField);
+      const right = a.sortField === 'page' ? doc.pages[commentPage(doc, y.nodeId) ?? '']?.order ?? '' : timestamp(y, a.sortField);
+      return (left < right ? -1 : left > right ? 1 : x.id < y.id ? -1 : 1) * (a.sortDirection === 'asc' ? 1 : -1);
+    });
+    const threads = found.slice(a.offset, a.offset + a.limit).map(comment => {
+      const onPage = !!doc.pages[comment.nodeId];
+      return { id: comment.id, nodeId: onPage ? null : comment.nodeId, pageId: commentPage(doc, comment.nodeId), ...(onPage ? { offset: comment.offset } : {}), status: comment.status, resolvedBy: comment.resolvedBy, author: comment.messages[0]?.author, createdAt: comment.messages[0]?.at, updatedAt: comment.messages.at(-1)?.at, messageCount: comment.messages.length, preview: comment.messages[0]?.text.slice(0, Math.min(a.previewLength, 2_000)) ?? '' };
+    });
+    const result = (shown: typeof threads) => ({ total: found.length, threads: shown, ...(a.previewLength > 2_000 ? { previewLengthCappedAt: 2_000 } : {}), ...(a.offset + shown.length < found.length ? { truncated: true, next: [{ tool: 'list_comment_threads', args: { ...a, fileId: ctx.file, offset: a.offset + shown.length } }] } : {}) });
+    return bounded(ctx.file, threads, result, result);
+  }, targets('nodeId'));
+  add('get_comment_thread', 'comments', 'read', 'Read comment thread.', z.object({ ...file, commentThreadId: id, offset: z.number().int().nonnegative().default(0), textOffset: z.number().int().nonnegative().default(0) }), async (a, ctx) => {
+    const doc = ctx.entry.store.snapshot();
+    const comment = doc.comments[a.commentThreadId];
+    if (!comment) throw Error(`Unknown comment thread: ${a.commentThreadId}`);
+    const base = doc.pages[comment.nodeId] ? { ...comment, nodeId: null as string | null, pageId: comment.nodeId } : comment;
+    const messages = comment.messages.slice(a.offset);
+    if (a.textOffset > (messages[0]?.text.length ?? 0)) throw Error('textOffset exceeds message length');
+    if (!a.textOffset) {
+      const whole = (all: typeof messages) => ({ ...base, messages: all });
+      const cut = (shown: typeof messages) => ({ ...base, messages: shown, messageCount: comment.messages.length, truncated: true, next: [{ tool: 'get_comment_thread', args: { fileId: ctx.file, commentThreadId: comment.id, offset: a.offset + shown.length } }] });
+      if (!messages.length || resultFor(ctx.file, whole(messages)).text.length <= READ_BUDGET || resultFor(ctx.file, cut(messages.slice(0, 1))).text.length <= READ_BUDGET) return bounded(ctx.file, messages, whole, cut);
+    }
+    const message = messages[0];
+    if (!message) return resultFor(ctx.file, { ...base, messages: [] });
+    const chunk = (end: number) => ({ ...base, messages: [{ ...message, text: message.text.slice(a.textOffset, end) }], messageCount: comment.messages.length, messageOffset: a.offset, textOffset: a.textOffset, textLength: message.text.length, ...(end < message.text.length || a.offset + 1 < comment.messages.length ? { truncated: true, next: [{ tool: 'get_comment_thread', args: { fileId: ctx.file, commentThreadId: comment.id, offset: end < message.text.length ? a.offset : a.offset + 1, ...(end < message.text.length ? { textOffset: end } : {}) } }] } : {}) });
+    let end = fitCount(message.text.length - a.textOffset, n => resultFor(ctx.file, chunk(a.textOffset + n)).text) + a.textOffset;
+    if (end < message.text.length && /[\uD800-\uDBFF]/.test(message.text[end - 1])) end--;
+    if (end <= a.textOffset || resultFor(ctx.file, chunk(end)).text.length > READ_BUDGET) throw Error('Comment metadata exceeds read budget');
+    return resultFor(ctx.file, chunk(end));
+  });
+  add('set_comment_thread_status', 'comments', 'write', 'Mark one or more comments open or resolved.', z.object({ ...file, commentThreadId: id.optional(), commentThreadIds: ids.optional(), status: z.enum(['open', 'resolved']) }), async (a, ctx) => {
+    const list = [...new Set([...(a.commentThreadId ? [a.commentThreadId] : []), ...(a.commentThreadIds ?? [])])];
+    if (!list.length) throw Error('Provide commentThreadId or commentThreadIds');
+    const op = list.length === 1
+      ? parseOperation('setCommentStatus', { id: list[0], status: a.status }, ctx.actor)
+      : { name: 'batch' as const, args: { operations: list.map(cid => parseOperation('setCommentStatus', { id: cid, status: a.status }, ctx.actor)) } };
+    const commit = await ctx.commit(op);
+    return resultFor(ctx.file, a.commentThreadIds ? { commentThreadIds: list, status: a.status, rev: commit.rev } : { commentThreadId: list[0], status: a.status, rev: commit.rev });
+  });
+  const tokenName = z.string().regex(/^--[a-zA-Z0-9_-]+$/);
+  const tokenType = z.enum(['breakpoint', 'color', 'container', 'fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'lineHeight', 'opacity', 'radius', 'shadow', 'spacing']);
+  const tokenValue = z.union([z.string(), z.number()]);
+  add('get_tokens', 'tokens', 'read', 'Read design tokens.', z.object({ ...file, types: z.array(tokenType).optional(), namePattern: z.string().optional(), format: z.enum(['json', 'css', 'tailwind', 'shadcn']).default('json'), offset: z.number().int().nonnegative().default(0) }), async (a, ctx) => {
+    const doc = ctx.entry.store.snapshot();
+    const pattern = a.namePattern && glob(a.namePattern);
+    const allEntries = Object.entries(doc.tokens);
+    const entries = allEntries.filter(([name]) => (!a.types || a.types.includes(doc.tokenMeta[name]?.type)) && (!pattern || pattern.test(name)));
+    const rest = entries.slice(a.offset);
+    const next = (shown: number) => a.offset + shown < entries.length ? { total: entries.length, truncated: true, next: [{ tool: 'get_tokens', args: { ...a, fileId: ctx.file, offset: a.offset + shown } }] } : undefined;
+    if (a.format === 'json') { const result = (shown: typeof rest) => { const more = next(shown.length); const tokens = shown.map(([name, value]) => ({ name, value, ...doc.tokenMeta[name] })); return more ? { tokens, ...more } : tokens; }; return bounded(ctx.file, rest, result, result); }
+    // CSS text stays valid CSS; a cut ends in a comment holding the JSON for the call that returns the rest (`*\/` is still valid JSON).
+    const sheet = (rules: (shown: typeof rest) => string) => { const render = (n: number) => { const more = next(n); return `${rules(rest.slice(0, n))}${more ? `\n\n/* ${text(more).replaceAll('*/', '*\\/')} */` : ''}`; }; return { text: render(fitCount(rest.length, render)) }; };
+    if (a.format === 'css') return sheet(shown => `:root {\n${shown.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`);
+    if (a.format === 'shadcn') return sheet(shown => formatShadcnTokensCss(shown, doc.tokenMeta, allEntries).css);
+    return sheet(shown => formatTailwindTokensCss(shown, doc.tokenMeta, allEntries).css);
+  });
+  // bind: the token change and the rewrite of matching raw values are one commit, so one undo step. doc must already hold the token change.
+  const bindOps = (doc: Doc, names: string[], actor: Actor) => {
+    const binding = bindTokens(doc, names);
+    return { ops: binding.updates.length ? [parseOperation('setStyles', { updates: binding.updates }, actor)] : [], result: { bound: binding.bound, ...(binding.skipped.length ? { unbound: binding.skipped } : {}) } };
+  };
+  add('set_tokens', 'tokens', 'write', 'Upsert, rename or delete design tokens; bind swaps matching values.', z.object({ ...file, tokens: z.array(z.object({ name: tokenName, type: tokenType.optional(), newName: tokenName.optional(), value: tokenValue.optional(), description: z.string().max(1024).optional(), delete: z.boolean().optional() })).min(1), bind: z.boolean().optional() }), async (a, ctx) => {
+    let bound = {};
+    const created: string[] = [], updated: string[] = [], deleted: string[] = [];
+    const commit = await ctx.commit(async snapshot => {
+      const doc = structuredClone(snapshot);
+      const planned: Operation[] = [];
+      for (const item of a.tokens) {
+        if (item.delete) {
+          if (!Object.hasOwn(doc.tokens, item.name)) throw Error(`Unknown token: ${item.name}`);
+          const op = parseOperation('setTokens', { remove: [item.name] }, ctx.actor);
+          applyOperation(doc, op); planned.push(op); deleted.push(item.name);
+        } else if (Object.hasOwn(doc.tokens, item.name)) {
+          const name = item.newName ?? item.name;
+          const meta = item.type === undefined && item.description === undefined ? undefined : { [name]: { ...doc.tokenMeta[item.name], ...(item.type === undefined ? {} : { type: item.type }), ...(item.description === undefined ? {} : { description: item.description }) } };
+          const op = parseOperation('setTokens', { rename: item.newName ? { [item.name]: item.newName } : undefined, set: item.value === undefined ? undefined : { [name]: String(item.value) }, meta }, ctx.actor);
+          applyOperation(doc, op); planned.push(op); updated.push(name);
+        } else {
+          if (item.newName) throw Error(`Unknown token: ${item.name}`);
+          if (item.value === undefined) throw Error(`Token ${item.name} requires a value to create`);
+          const meta = item.type === undefined && item.description === undefined ? undefined : { [item.name]: { ...(item.type === undefined ? {} : { type: item.type }), ...(item.description === undefined ? {} : { description: item.description }) } };
+          const op = parseOperation('setTokens', { set: { [item.name]: String(item.value) }, meta }, ctx.actor);
+          applyOperation(doc, op); planned.push(op); created.push(item.name);
+        }
+      }
+      if (a.bind) { const binding = bindOps(doc, a.tokens.filter((item: { delete?: boolean }) => !item.delete).map((item: { name: string; newName?: string }) => item.newName ?? item.name), ctx.actor); planned.push(...binding.ops); bound = binding.result; }
+      return { name: 'batch', args: { operations: planned } };
+    }, undefined, { clonePlan: false });
+    return resultFor(ctx.file, { created, updated, deleted, rev: commit.rev, ...bound });
+  });
+  add('open_file', 'files', 'read', 'Open an existing file by fileId, or create one by name if absent; return its basic info.', z.object({ fileId: z.string().describe('Workspace file ID from list_resources, including its suffix.').optional(), name: z.string().describe('Document name without a suffix.').optional(), pageId: id.optional() }), async (a, ctx) => {
+    const requested = a.fileId ? await deps.files.resolveFileId(a.fileId) : undefined;
+    if (requested) deps.files.path(requested);
+    const listed = await withAbort(deps.files.list(), ctx.signal);
+    const existing = requested ? listed.find(item => item.file === requested) : a.name
+      ? listed.find(item => item.file === a.name + DOCUMENT_SUFFIX) ?? listed.find(item => item.file === a.name + LEGACY_DOCUMENT_SUFFIX)
+      : undefined;
+    if (a.fileId && !existing) throw Error(`Unknown file: ${a.fileId}`);
+    const info = existing ?? await deps.files.create(a.name ?? 'Untitled', ctx.signal);
+    let entry;
+    try { entry = await withAbort(deps.open.get(info.file, 'agent'), ctx.signal); }
+    catch (error) { if (existing || !ctx.signal.aborted) throw error; throw error; }
+    const focused = deps.focus.get(ctx.sessionId);
+    const pageId = a.pageId ?? (focused.file === info.file && focused.page && entry.store.snapshot().pages[focused.page] ? focused.page : firstPage(entry.store.snapshot())?.id ?? '');
+    if (!entry.store.snapshot().pages[pageId]) throw Error(`Unknown page: ${pageId}`);
+    deps.focus.set(info.file, pageId, ctx.sessionId);
+    const worker = deps.workers.get(info.file);
+    if (!worker) throw Error(`Worker unavailable for ${info.file}`);
+    return basicInfo({ pageId }, { file: info.file, entry, worker, signal: ctx.signal, sessionId: ctx.sessionId } as Context);
+  });
+  const icon = z.enum(['arrow', 'padlock', 'check', 'cross', 'info', 'question', 'design', 'vector', 'images', 'table', 'presentation', 'blueprint', 'swatches', 'bar-chart', 'line-chart', 'pie-chart', 'paper']);
+  add('create_page', 'files', 'write', 'Add a page to a document.', z.object({ ...file, name: z.string().min(1).optional(), icon: icon.optional(), background: z.string().optional() }), async (a, ctx) => {
+    const commit = await ctx.commit(async doc => parseOperation('addPage', { name: a.name ?? `Page ${Object.keys(doc.pages).length + 1}`, icon: a.icon, background: a.background }, ctx.actor), undefined, { clonePlan: false });
+    return resultFor(ctx.file, { pageId: commit.patches.find(patch => patch.path[0] === 'pages' && patch.op === 'add')?.path[1], rev: commit.rev });
+  });
+  add('update_pages', 'files', 'write', 'Rename pages or set their icon or canvas background.', z.object({ ...file, updates: z.array(z.object({ pageId: id, name: z.string().min(1).optional(), icon: icon.nullable().optional(), background: z.string().optional() })).min(1) }), async (a, ctx) => {
+    const commit = await ctx.commit({ name: 'batch', args: { operations: a.updates.map((item: { pageId: string; name?: string; icon?: string | null; background?: string }) => parseOperation('updatePage', { id: item.pageId, name: item.name, icon: item.icon, background: item.background }, ctx.actor)) } });
+    return resultFor(ctx.file, { updated: a.updates.map((item: { pageId: string }) => item.pageId), rev: commit.rev });
+  });
+  add('arrange_pages', 'files', 'write', 'Arrange every page and divider.', z.object({ ...file, order: z.array(z.union([id, z.object({ type: z.literal('divider') })])), removeDividerIds: z.array(id).optional() }), async (a, ctx) => {
+    const commit = await ctx.commit(parseOperation('arrangePages', { order: a.order, removeDividerIds: a.removeDividerIds }, ctx.actor));
+    return resultFor(ctx.file, { order: [...Object.values(ctx.entry.store.snapshot().pages), ...Object.values(ctx.entry.store.snapshot().dividers)].sort((x, y) => x.order < y.order ? -1 : 1).map(item => item.id), rev: commit.rev });
+  });
+  const exportSetting = z.object({
+    format: z.enum(['avif', 'jpg', 'mp4', 'pdf', 'png', 'svg', 'webm', 'webp']),
+    scale: z.string().regex(/^\d+(\.\d+)?(x|w|h|p)$/).describe('Units: x=scale, w=width, h=height, p=short-edge px'),
+    durationSeconds: z.number().min(1).max(60).optional(),
+  });
+  add('export', 'export', 'read', 'Export nodes as images, PDF, combined PDF, or MP4/WebM video.', z.object({ ...file, pageId: id.optional(), type: z.enum(['image', 'video']).default('image'), nodes: z.union([z.literal('nodes-with-exports-only'), z.record(z.string(), z.array(exportSetting))]).optional(), combinedPdf: ids.optional() }), async (a, ctx) => {
+    if (Boolean(a.nodes) === Boolean(a.combinedPdf)) throw Error('Provide either nodes or combinedPdf');
+    return ctx.entry.store.run(async doc => {
+      if (a.combinedPdf) {
+        const placed = await Promise.all(a.combinedPdf.map(async (nodeId: string) => { assertNode(doc, nodeId); const box = await ctx.worker.rect(nodeId); if (!box) throw Error(`Node has no rendered box: ${nodeId}`); return { id: nodeId, box }; }));
+        placed.sort((x, y) => x.box.y - y.box.y || x.box.x - y.box.x);
+        const bytes = await ctx.worker.combinedPdf(placed.map(item => item.id));
+        const path = await saveExport(ctx.file, 'pdf', bytes, ctx.signal);
+        return resultFor(ctx.file, { path, nodeIds: placed.map(item => item.id), pages: placed.length, bytes: bytes.length });
+      }
+      const page = a.pageId ?? deps.focus.pageFor(ctx.file, ctx.sessionId) ?? firstPage(doc)?.id;
+      // Handoff rows are a package written by export_handoff, not a rendered image.
+      const saved = (node: Node) => (node.exports ?? []).filter((item): item is typeof item & { format: Exclude<typeof item.format, 'handoff'> } => item.format !== 'handoff');
+      const selected: Record<string, z.infer<typeof exportSetting>[]> = a.nodes === 'nodes-with-exports-only' ? Object.fromEntries(Object.values(doc.nodes).filter(node => {
+        let top = node; while (doc.nodes[top.parent]) top = doc.nodes[top.parent];
+        return top.parent === page && saved(node).length > 0;
+      }).map(node => [node.id, saved(node)])) : a.nodes;
+      const rendered: { nodeId: string; format: string; bytes: Uint8Array; mime: string }[] = [];
+      for (const [nodeId, requested] of Object.entries(selected)) {
+        const node = assertNode(doc, nodeId);
+        const settings: (z.infer<typeof exportSetting> & { seconds?: number })[] = requested.length ? requested : saved(node).length ? saved(node) : [{ format: a.type === 'video' ? 'mp4' : 'png', scale: '1x' }];
+        for (const setting of settings) {
+          if (setting.format === 'avif') throw Error('AVIF export is unavailable in this Chrome build.');
+          if (setting.format === 'svg' && node.type !== 'svg') throw Error('SVG export requires an SVG node');
+          const box = await ctx.worker.rect(nodeId);
+          if (!box || box.width <= 0 || box.height <= 0) throw Error(`Node has no rendered box: ${nodeId}`);
+          const [, number, unit] = /^([0-9]+(?:\.[0-9]+)?)([xwhp])$/.exec(setting.scale)!;
+          const amount = Number(number), scale = unit === 'x' ? amount : unit === 'w' ? amount / box.width : unit === 'h' ? amount / box.height : amount / Math.min(box.width, box.height);
+          if (!Number.isFinite(scale) || scale <= 0 || scale * Math.max(box.width, box.height) > 100_000) throw Error('Export scale is out of range');
+          const output = setting.format === 'mp4' || setting.format === 'webm' ? await ctx.worker.record(nodeId, setting.format, scale, setting.durationSeconds ?? setting.seconds ?? 5) : await ctx.worker.capture(nodeId, setting.format as 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale);
+          rendered.push({ nodeId, format: setting.format, bytes: output.bytes, mime: output.mime });
+        }
+      }
+      const paths: string[] = [];
+      try {
+        for (const item of rendered) { ctx.signal.throwIfAborted(); paths.push(await saveExport(ctx.file, item.format, item.bytes, ctx.signal)); }
+      } catch (error) { await Promise.all(paths.map(path => rm(path, { force: true }))); throw error; }
+      return resultFor(ctx.file, rendered.map((item, index) => ({ nodeId: item.nodeId, path: paths[index], mime: item.mime, bytes: item.bytes.length })));
+    }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
+  });
+
+  add('export_handoff', 'export', 'read', 'Freeze one board (`nodeId`) or many boards (`nodeIds`) into a single folder for porting (pass format: "shadcn" for Tailwind v4 / shadcn/ui, "tailwind", or "inline-styles").', z.object({ ...file, nodeId: id.optional(), nodeIds: z.array(id).min(1).max(60).optional(), format: z.enum(['inline-styles', 'tailwind', 'shadcn']).default('inline-styles') }), async (a, ctx) => {
+    if (Boolean(a.nodeId) === Boolean(a.nodeIds)) throw Error('Provide either nodeId or nodeIds');
+    const fileDir = deps.files.path(ctx.file);
+    const captureBoard = async (doc: Doc, nid: string, tokenMap?: Map<string, string>) => {
+      const jsx = getJsx(doc, nid, await sanitized(doc, nid, ctx.worker), { includeNodeIds: true, includeRootPositioning: false, format: a.format === 'shadcn' ? 'tailwind' : a.format, tokenMap, pretty: true });
+      const box = await ctx.worker.rect(nid).catch(() => null);
+      let screenshot: Uint8Array | string = 'no renderer was available';
+      if (box && box.width > 0 && box.height > 0) {
+        try { screenshot = (await ctx.worker.capture(nid, 'png', 1)).bytes; }
+        catch (error) { screenshot = `capture failed (${(error as Error).message})`; }
+      }
+      return { nodeId: nid, jsx, measured: box ?? undefined, screenshot };
+    };
+    const readAsset = handoffAssetReader(deps.assets, fileDir);
+    const fontSource = (family: string) => deps.fonts.info(family).then(info => info.source, () => undefined);
+    const baseName = stripDocumentSuffix(ctx.file);
+
+    if (a.nodeIds) {
+      const uniqueIds = [...new Set(a.nodeIds as string[])];
+      const built = await ctx.entry.store.run(async doc => {
+        uniqueIds.forEach(nid => assertNode(doc, nid));
+        const tokenMap = a.format === 'shadcn' ? formatShadcnTokensCss(Object.entries(doc.tokens), doc.tokenMeta).map : undefined;
+        const boards = [];
+        for (const nid of uniqueIds) {
+          ctx.signal.throwIfAborted();
+          boards.push(await captureBoard(doc, nid, tokenMap));
+        }
+        const rev = ctx.entry.store.rev;
+        return { name: baseName, rev, ...await buildBatchHandoff({ doc, boards, file: baseName, fileId: ctx.file, rev, format: a.format, exportedAt: new Date().toISOString(), readAsset, fontSource }) };
+      }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
+      const folder = await writeHandoff(deps.assets, fileDir, built.name, built.rev, built.files, ctx.signal);
+      return resultFor(ctx.file, { path: folder, boards: built.boards, files: Object.keys(built.files).sort(), rev: built.rev, notes: built.notes, assets: built.assets, warnings: built.warnings });
+    }
+
+    const built = await ctx.entry.store.run(async doc => {
+      const node = assertNode(doc, a.nodeId);
+      const tokenMap = a.format === 'shadcn' ? formatShadcnTokensCss(Object.entries(doc.tokens), doc.tokenMeta).map : undefined;
+      const captured = await captureBoard(doc, a.nodeId, tokenMap);
+      const rev = ctx.entry.store.rev;
+      return { name: node.name, rev, ...await buildHandoff({ doc, nodeId: a.nodeId, file: baseName, fileId: ctx.file, rev, jsx: captured.jsx, format: a.format, exportedAt: new Date().toISOString(), measured: captured.measured, screenshot: captured.screenshot, readAsset, fontSource }) };
+    }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
+    const folder = await writeHandoff(deps.assets, fileDir, built.name, built.rev, built.files, ctx.signal);
+    return resultFor(ctx.file, { path: folder, files: Object.keys(built.files).sort(), rev: built.rev, notes: built.notes, assets: built.assets, warnings: built.warnings });
+  }, args => typeof args.nodeId === 'string' ? [args.nodeId] : Array.isArray(args.nodeIds) ? args.nodeIds as string[] : []);
+
+  add('import_tokens', 'tokens', 'write', 'Parse CSS :root or Tailwind @theme tokens into the file (optionally binding matching raw values).', z.object({ ...file, css: z.string().min(1).max(500_000), bind: z.boolean().optional() }), async (a, ctx) => {
+    const parsed = parseCssTokens(a.css);
+    if (!parsed.tokens.length) return resultFor(ctx.file, { imported: 0, rev: ctx.entry.store.rev, warnings: parsed.warnings });
+    let bound = {};
+    const commit = await ctx.commit(async doc => {
+      const set = Object.fromEntries(parsed.tokens.map(token => [token.name, token.value]));
+      const meta = Object.fromEntries(parsed.tokens.filter(token => token.type).map(token => [token.name, { type: token.type }]));
+      const op = parseOperation('setTokens', { set, ...(Object.keys(meta).length ? { meta } : {}) }, ctx.actor);
+      if (!a.bind) return op;
+      const working = structuredClone(doc);
+      applyOperation(working, op);
+      const binding = bindOps(working, Object.keys(set), ctx.actor); bound = binding.result;
+      return binding.ops.length ? { name: 'batch', args: { operations: [op, ...binding.ops] } } : op;
+    }, undefined, { clonePlan: false });
+    return resultFor(ctx.file, { imported: parsed.tokens.length, names: parsed.tokens.map(token => token.name), rev: commit.rev, ...bound, ...(parsed.warnings.length ? { warnings: parsed.warnings } : {}) });
+  });
+
+  add('compare_url', 'check', 'check', 'Compare a designed board against a live URL screenshot using pixelmatch and return diff metrics plus diff image.', z.object({ ...file, nodeId: id, url: z.string().max(2048), width: z.number().int().min(320).max(3840).optional(), height: z.number().int().min(100).max(16_000).optional() }), async (a, ctx) => {
+    const board = await ctx.entry.store.run(async doc => {
+      assertNode(doc, a.nodeId);
+      const box = await ctx.worker.rect(a.nodeId);
+      if (!box || box.width <= 0 || box.height <= 0) throw Error(`Node has no rendered box: ${a.nodeId}`);
+      const shot = await ctx.worker.capture(a.nodeId, 'png', 1);
+      return { box, bytes: shot.bytes };
+    }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
+    const targetWidth = a.width ?? Math.max(320, Math.min(3840, Math.round(board.box.width)));
+    const targetHeight = a.height ?? Math.max(100, Math.min(16_000, Math.round(board.box.height)));
+    const live = await deps.workers.captureUrl(a.url, targetWidth, targetHeight);
+    const diff = pixelDiffPng(board.bytes, live.bytes);
+    return {
+      text: `${ctx.file}\n${text({ nodeId: a.nodeId, url: a.url, diffPct: diff.diffPct, diffPixels: diff.diffPixels, totalPixels: diff.totalPixels, boardSize: { width: Math.round(board.box.width), height: Math.round(board.box.height) }, urlSize: { width: live.width, height: live.height } })}`,
+      images: [{ data: Buffer.from(diff.diffPng).toString('base64'), mimeType: 'image/png' }],
+    };
+  }, targets('nodeId'));
+
+  add('import_paper', 'write', 'write', 'Import a Paper JSX/HTML export or Paper JSON backup into the current file (tokens + pages/boards).', z.object({ ...file, content: z.string().min(1).max(5_000_000), pageId: id.optional() }), async (a, ctx) => {
+    const parsed = parsePaperExport(a.content);
+    const warnings = [...parsed.warnings];
+    const tokenEntries = Object.entries(parsed.tokens);
+    const pages = parsed.pages.length ? parsed.pages : parsed.html.trim() ? [{ name: 'Imported', html: parsed.html }] : [];
+    const NOOP = Symbol('noop');
+    let createdCount = 0;
+    if (tokenEntries.length || pages.some(spec => spec.html.trim())) {
+      // One commit for tokens and every page: a refused page (stale pageId, bad HTML) leaves the file and its revision untouched.
+      try {
+        const commit = await ctx.commit(async doc => {
+          const working = structuredClone(doc);
+          const ops: Operation[] = [];
+          const push = (op: Operation) => { applyOperation(working, op); ops.push(op); };
+          if (tokenEntries.length) push(parseOperation('setTokens', { set: parsed.tokens }, ctx.actor));
+          for (let i = 0; i < pages.length; i++) {
+            const spec = pages[i];
+            if (!spec.html.trim()) continue;
+            let parent = i === 0 ? pageOf(working, ctx.file, a.pageId) : undefined;
+            if (!parent) {
+              const before = new Set(Object.keys(working.pages));
+              push(parseOperation('addPage', { name: spec.name || `Page ${before.size + 1}` }, ctx.actor));
+              parent = Object.keys(working.pages).find(pageId => !before.has(pageId))!;
+            }
+            const imported = await importHtml(working, spec.html, { parent, mode: 'insert-children' }, { normalize: ctx.worker.normalize, assets: deps.assets, fileDir: deps.files.path(ctx.file), signal: ctx.signal, lenient: true });
+            warnings.push(...imported.warnings);
+            if (imported.nodes.length) {
+              const existingRects = await boardLayoutRects(working, parent, ctx.worker);
+              const boards = imported.nodes.every(node => node.type === 'frame')
+                ? imported.nodes
+                : [{ type: 'frame' as const, name: spec.name || 'Imported', styles: [['width', '1440px'] as [string, string], ['height', 'fit-content'] as [string, string]], children: imported.nodes }];
+              const placed = boards.map(node => {
+                const width = authoredPx(node.styles, 'width') ?? FALLBACK_BOARD_WIDTH;
+                const height = authoredPx(node.styles, 'height') ?? FALLBACK_BOARD_HEIGHT;
+                const { x, y } = placeNextBoard(existingRects, { width, height });
+                existingRects.push({ x, y, width, height });
+                const clean = node.styles.filter(([prop]) => prop !== 'position' && prop !== 'left' && prop !== 'top');
+                return { ...node, styles: [...clean, ['position', 'absolute'] as [string, string], ['left', `${x}px`] as [string, string], ['top', `${y}px`] as [string, string]] };
+              });
+              push({ name: 'insertNodes', args: { parent, nodes: placed } });
+            }
+          }
+          if (!ops.length) throw NOOP;
+          return ops.length === 1 ? ops[0] : { name: 'batch', args: { operations: ops } };
+        }, undefined, { clonePlan: false });
+        createdCount = commit.created.length;
+      } catch (error) { if (error !== NOOP) throw error; }
+    }
+    return resultFor(ctx.file, { kind: parsed.kind, tokensImported: tokenEntries.length, pagesImported: pages.length, createdCount, rev: ctx.entry.store.rev, warnings });
+  });
+
+  return { tools, call };
+}

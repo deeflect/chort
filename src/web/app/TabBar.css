@@ -1,0 +1,44 @@
+/* Window tab bar, Paper board 13. */
+.tabbar {
+  display: flex; align-items: center; gap: var(--spacing-1); flex: none; height: 40px; /* tab bar height, matches the macOS title bar */
+  padding: 0 10px 0 calc(14px + var(--window-controls)); /* 14 + half the 28px glyph = 28, the centre of the 24px tiles below (16px in) */
+  background: var(--color-canvas); box-shadow: var(--shadow-divider);
+  user-select: none;
+}
+
+.tab-home {
+  display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-row); height: var(--container-row);
+  border-radius: var(--radius-md);
+}
+.tab-home.is-active { background: var(--color-chip); box-shadow: var(--shadow-chip); }
+.tab-home.is-active .glyph { color: var(--color-fg); }
+
+.tabstrip { display: flex; align-items: center; gap: var(--spacing-1); flex: 1; min-width: 0; height: 100%; }
+
+.tab {
+  display: flex; align-items: center; gap: var(--spacing-2); flex: 0 1 160px; min-width: 0; height: var(--container-row); /* off-scale: locked tab width */
+  padding: 0 6px 0 var(--spacing-2); border-radius: var(--radius-md); color: var(--color-fg-2); /* off-scale: 6px trailing inset for the close button */
+}
+.tab-icon { display: flex; flex: none; color: var(--color-fg-3); }
+.tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.tab-close.icon-button {
+  width: var(--container-tile); height: var(--container-tile); border-radius: var(--radius-sm); color: var(--color-fg-3);
+  --hover: var(--color-chip); --pressed: var(--color-raised); /* steps over the hovered tab's surface */
+}
+.tab:hover .tab-icon, .tab:hover .tab-close { color: var(--color-fg-2); }
+.tab.is-active .tab-close { --hover: var(--color-raised); --pressed: var(--color-surface); }
+.tab.is-active { background: var(--color-chip); box-shadow: var(--shadow-chip); color: var(--color-fg); }
+.tab.is-active .tab-icon, .tab.is-active .tab-close { color: var(--color-fg-2); }
+
+.tab-overflow { position: relative; display: flex; flex: none; }
+.tab-overflow-mark {
+  position: absolute; top: var(--spacing-1); right: var(--spacing-1); width: var(--container-dot); height: var(--container-dot); border-radius: 3px; /* off-scale: 3px radius rounds the 6px dot */
+  background: var(--color-mark); pointer-events: none;
+}
+
+/* Desktop shell (hiddenInset title bar): clear the traffic lights and drag the window by the empty bar. */
+.app.is-desktop { --window-controls: 70px; } /* 14px inset + 52px lights + 4px, so 18px to the glyph */
+/* Bare editor (no tab bar): an empty strip the tab bar's height keeps the traffic lights off the editor. */
+.app.is-desktop:not(:has(> .tabbar))::before { content: ''; flex: none; height: 40px; -webkit-app-region: drag; } /* tab bar height, matches the macOS title bar */
+.is-desktop .tabbar { -webkit-app-region: drag; }
+.is-desktop .tabbar :is(button, [role="tab"], input) { -webkit-app-region: no-drag; }

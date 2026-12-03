@@ -1,0 +1,26 @@
+/* Desktop pages, Paper B8 (splash) and B9 (stopped). The window is hiddenInset: the top 40px drags it. */
+.desk-drag { position: fixed; inset: 0 0 auto; height: var(--container-float); -webkit-app-region: drag; }
+.desk-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; padding: var(--container-float) var(--spacing-4); overflow-y: auto; }
+.desk-stage :is(button, pre) { -webkit-app-region: no-drag; }
+.desk-stage.is-splash { gap: var(--spacing-4); }
+.desk-stage.is-stopped { gap: var(--spacing-8); }
+.desk-status { color: var(--color-fg-3); }
+.desk-error .glyph { color: var(--color-mark); }
+
+.desk-copy { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-2); max-width: 480px; text-align: center; }
+.desk-title { margin: 0; font-size: 24px; line-height: 32px; letter-spacing: -0.01em; font-weight: var(--font-weight-medium); } /* off-scale: B9 24/32 headline */
+.desk-sub { margin: 0; color: var(--color-fg-2); }
+
+.desk-details { display: flex; flex-direction: column; flex: none; width: 480px; max-width: 100%; border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-line); } /* B9 card width */
+.desk-details-head { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-2); height: var(--container-float); padding: 0 var(--spacing-2) 0 var(--spacing-4); color: var(--color-fg-2); box-shadow: var(--shadow-divider); }
+.button-quiet.desk-copy-button { height: var(--container-row); padding: 0 10px 0 var(--spacing-2); border-radius: var(--radius-sm); background: none; box-shadow: none; color: var(--color-fg-2); --hover: var(--color-chip); }
+.button-quiet.desk-copy-button:not(:disabled):is(:hover, [data-force~="hover"]) { box-shadow: none; color: var(--color-fg); }
+.button-quiet.desk-copy-button:not(:disabled):is(:active, [data-force~="pressed"]) { box-shadow: var(--shadow-line-strong); }
+.desk-log { max-height: 240px; margin: 0; padding: var(--spacing-3) var(--spacing-4) 14px; overflow: auto; color: var(--color-fg-3); font-size: var(--text-mono); line-height: var(--leading-ui); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; } /* off-scale: B9 14px bottom inset */
+.desk-log-first { color: var(--color-fg); }
+
+.desk-actions { display: flex; align-items: center; gap: var(--spacing-2); }
+.button.desk-button { height: var(--container-float); border-radius: 20px; font-weight: var(--font-weight-medium); } /* off-scale: B9 40-high pills */
+.button-quiet.desk-button { padding: 0 var(--spacing-4); background: var(--color-chip); box-shadow: none; --hover: color-mix(in srgb, var(--color-chip), var(--color-fg) 6%); }
+.button-quiet.desk-button:not(:disabled):is(:active, [data-force~="pressed"]) { box-shadow: var(--shadow-line-strong); }
+.button-primary.desk-button { padding: 0 18px 0 14px; } /* off-scale: B9 18/14 insets */

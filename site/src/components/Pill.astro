@@ -1,0 +1,7 @@
+---
+// The drawn pages' outlined pill; solid is the white primary, small the 32 px quiet one. Off-site pills open in a new tab.
+interface Props { href: string; solid?: boolean; small?: boolean; id?: string }
+const { href, solid, small, id } = Astro.props;
+const away = href.startsWith('https://');
+---
+<a class:list={['pill', { 'pill-solid': solid, 'pill-small': small }, 'interactive', { ext: away }]} href={href} id={id} target={away ? '_blank' : undefined} rel={away ? 'noopener' : undefined}><slot /></a>

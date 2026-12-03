@@ -1,0 +1,23 @@
+---
+// Every page but the landing: the nav pill, one text column, the red call card, the footer.
+import Base from './Base.astro';
+import Call from '../components/Call.astro';
+import { Footer, Nav } from '../Chrome.tsx';
+import '../styles/doc.css';
+
+type Props = Parameters<typeof Base>[0] & { call?: boolean };
+const { call = true, ...head } = Astro.props;
+---
+<Base {...head}>
+  <slot name="head" slot="head" />
+  <Nav />
+  <script is:inline>
+    // The nav turns into the pill once the page scrolls under it, as on the landing.
+    (function () { var nav = document.querySelector('.nav'); function check() { nav.classList.toggle('is-scrolled', scrollY > 0); } check(); addEventListener('scroll', check, { passive: true }); })();
+  </script>
+  <main class="col">
+    <slot />
+    {call && <Call />}
+  </main>
+  <Footer />
+</Base>

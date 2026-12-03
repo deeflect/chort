@@ -1,0 +1,172 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { FileInfo } from '../src/shared/types.ts';
+import { closeTabsPlan, relativeTime, splitTabs, visibleFiles } from '../src/web/app/logic.ts';
+
+const now = new Date(2026, 10, 14, 15, 0);
+const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
+const file = (name: string, modifiedAt: string, openedAt: string | null = null, archived = false): FileInfo =>
+  ({ file: `${archived ? 'archive/' : ''}${name}.chort`, name, parent: null, archived, modifiedAt, openedAt, pages: 1, artboards: 1, thumb: null });
+
+describe('relativeTime', () => {
+  it('formats minutes, hours, yesterday and dates', () => {
+    expect(relativeTime(ago(10000), now)).toBe('Now');
+    expect(relativeTime(ago(2 * 60000), now)).toBe('2m ago');
+    expect(relativeTime(ago(65 * 60000), now)).toBe('1h ago');
+    expect(relativeTime(new Date(2026, 10, 13, 23, 0).toISOString(), now)).toBe('Yesterday');
+    expect(relativeTime(new Date(2026, 10, 11, 23, 59).toISOString(), now)).toBe('3d ago');
+    expect(relativeTime(new Date(2026, 10, 7, 12).toISOString(), now)).toBe('Nov 7');
+    expect(relativeTime(new Date(2025, 0, 3).toISOString(), now)).toBe('Jan 3, 2025');
+  });
+});
+
+describe('visibleFiles', () => {
+  const files = [file('Bravo', ago(10e6)), file('alpha', ago(5e6), ago(1e3)), file('Charlie', ago(1e6)), file('Old', ago(1), null, true)];
+  it('sorts Recents by max(openedAt, modifiedAt) and leaves archived out', () => {
+    expect(visibleFiles(files, 'recents', '').map(f => f.name)).toEqual(['alpha', 'Charlie', 'Bravo']);
+  });
+  it('sorts All files by name and filters by query', () => {
+    expect(visibleFiles(files, 'all', '').map(f => f.name)).toEqual(['alpha', 'Bravo', 'Charlie']);
+    expect(visibleFiles(files, 'all', 'AR').map(f => f.name)).toEqual(['Charlie']);
+    expect(visibleFiles(files, 'archive', '').map(f => f.name)).toEqual(['Old']);
+    expect(visibleFiles(files, 'recents', 'zzz')).toEqual([]);
+  });
+});
+
+describe('splitTabs', () => {
+  const tabs = ['a', 'b', 'c', 'd', 'e'];
+  it('shows everything when it fits', () => {
+    expect(splitTabs(tabs, 'a', 816)).toEqual({ shown: tabs, hidden: [] });
+    expect(splitTabs(tabs, 'a', 815)).toEqual({ shown: ['a', 'b', 'c', 'd'], hidden: ['e'] });
+  });
+  it('moves the rest behind the chevron and keeps the active tab visible', () => {
+    expect(splitTabs(tabs, 'b', 530)).toEqual({ shown: ['a', 'b', 'c'], hidden: ['d', 'e'] });
+    expect(splitTabs(tabs, 'e', 530)).toEqual({ shown: ['a', 'b', 'e'], hidden: ['c', 'd'] });
+  });
+  it('always shows at least one tab', () => expect(splitTabs(tabs, 'd', 50).shown).toEqual(['d']));
+});
+
+describe('closeTabsPlan', () => {
+  const tabs = ['a', 'b', 'c', 'd'];
+  it('closes one tab and shifts active to neighbour when closing the active tab', () => {
+    expect(closeTabsPlan(tabs, 'b', 'one', 'b')).toEqual({ tabs: ['a', 'c', 'd'], active: 'c', closed: ['b'] });
+    expect(closeTabsPlan(tabs, 'd', 'one', 'd')).toEqual({ tabs: ['a', 'b', 'c'], active: 'c', closed: ['d'] });
+    expect(closeTabsPlan(['a'], 'a', 'one', 'a')).toEqual({ tabs: [], active: null, closed: ['a'] });
+    expect(closeTabsPlan(tabs, 'a', 'one', 'c')).toEqual({ tabs: ['a', 'b', 'd'], active: 'a', closed: ['c'] });
+    expect(closeTabsPlan(tabs, 'a', 'one', 'missing')).toEqual({ tabs, active: 'a', closed: [] });
+  });
+  it('closes other tabs and keeps active on target or Home', () => {
+    expect(closeTabsPlan(tabs, 'd', 'others', 'b')).toEqual({ tabs: ['b'], active: 'b', closed: ['a', 'c', 'd'] });
+    expect(closeTabsPlan(tabs, null, 'others', 'b')).toEqual({ tabs: ['b'], active: null, closed: ['a', 'c', 'd'] });
+    expect(closeTabsPlan(['b'], 'b', 'others', 'b')).toEqual({ tabs: ['b'], active: 'b', closed: [] });
+  });
+  it('closes tabs to the right and updates active only if closed', () => {
+    expect(closeTabsPlan(tabs, 'a', 'right', 'b')).toEqual({ tabs: ['a', 'b'], active: 'a', closed: ['c', 'd'] });
+    expect(closeTabsPlan(tabs, 'd', 'right', 'b')).toEqual({ tabs: ['a', 'b'], active: 'b', closed: ['c', 'd'] });
+    expect(closeTabsPlan(tabs, null, 'right', 'b')).toEqual({ tabs: ['a', 'b'], active: null, closed: ['c', 'd'] });
+    expect(closeTabsPlan(tabs, 'b', 'right', 'd')).toEqual({ tabs, active: 'b', closed: [] });
+  });
+  it('closes all tabs and clears active', () => {
+    expect(closeTabsPlan(tabs, 'b', 'all')).toEqual({ tabs: [], active: null, closed: ['a', 'b', 'c', 'd'] });
+    expect(closeTabsPlan([], null, 'all')).toEqual({ tabs: [], active: null, closed: [] });
+  });
+});
+
+function stubDom() {
+  if (typeof globalThis.document === 'undefined') {
+    const el = () => ({ className: '', dataset: {} as Record<string, string>, style: { setProperty() {} }, append() {}, remove() {}, replaceChildren() {} });
+    (globalThis as Record<string, unknown>).document = { createElement: el, head: { append() {} }, addEventListener() {}, removeEventListener() {} };
+  }
+  if (typeof globalThis.localStorage === 'undefined') {
+    const mem = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, v); } };
+  }
+  if (typeof globalThis.IntersectionObserver === 'undefined') {
+    (globalThis as Record<string, unknown>).IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+  }
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    (globalThis as Record<string, unknown>).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  }
+  if (typeof globalThis.matchMedia === 'undefined') {
+    (globalThis as Record<string, unknown>).matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  }
+}
+
+describe('General updates, Onboarding inline errors, agent status & Home folders', () => {
+  const sampleInfo = {
+    version: '0.1.2',
+    system: { version: '0.1.2', commit: 'abc', os: 'darwin', arch: 'arm64' },
+    browser: { found: true, name: 'Chrome' },
+    workspace: { id: 'local' as const, name: 'chort', path: '/Users/dee/Documents/chort' },
+    port: 4117,
+    defaultPort: 4117,
+    mcpUrl: 'http://127.0.0.1:4117/mcp',
+    clients: [{ id: 'claude-code', name: 'Claude Code', command: 'claude mcp add chort', found: true }],
+    apps: [],
+  };
+
+  it('wires General Check for updates to window.chortDesktop and hides it outside desktop', async () => {
+    stubDom();
+    const { General, runUpdateCheck } = await import('../src/web/app/ui/settings/General.tsx');
+    const prevWindow = globalThis.window;
+    try {
+      (globalThis as Record<string, unknown>).window = {};
+      const webHtml = renderToStaticMarkup(createElement(General, { info: sampleInfo }));
+      expect(webHtml).toContain('Updates come with the desktop app');
+      expect(webHtml).not.toContain('Check for updates');
+
+      const checkForUpdates = vi.fn().mockResolvedValue(undefined);
+      (globalThis as Record<string, unknown>).window = { chortDesktop: { checkForUpdates } };
+      const deskHtml = renderToStaticMarkup(createElement(General, { info: sampleInfo }));
+      expect(deskHtml).not.toContain('Updates come with the desktop app');
+      expect(deskHtml).toMatch(/<button(?![^>]*disabled)[^>]*><span>Check for updates<\/span><\/button>/);
+
+      expect(await runUpdateCheck({ checkForUpdates })).toEqual({ state: 'idle', error: null });
+      expect(checkForUpdates).toHaveBeenCalledTimes(1);
+      expect(await runUpdateCheck({ checkForUpdates: vi.fn().mockRejectedValue(new Error('Offline')) })).toEqual({ state: 'error', error: 'Offline' });
+    } finally {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  });
+
+  it('shows Onboarding connect errors on the row, as an alert icon and Retry, instead of global error state', async () => {
+    stubDom();
+    const store = await import('../src/web/app/store.ts');
+    const { OnboardingRowView } = await import('../src/web/app/onboarding/Onboarding.tsx');
+    store.client.error = '';
+    const html = renderToStaticMarkup(createElement(OnboardingRowView, {
+      row: sampleInfo.clients[0], seen: false, busy: false, ok: false, note: 'Claude Code CLI not found', onConnect: () => {},
+    }));
+    expect(html).toContain('aria-label="Claude Code CLI not found"');
+    expect(html).toContain('<span>Retry</span>');
+    expect(store.client.error).toBe('');
+  });
+
+  it('distinguishes active, recent, stale historical, and disconnected agents', async () => {
+    stubDom();
+    const { agentStatus } = await import('../src/web/app/ui/Agents.tsx');
+    const agents = [
+      { id: 'claude-code', name: 'Claude', firstSeen: ago(10 * 60_000), lastSeen: ago(2 * 60_000), turn: null },
+      { id: 'codex', name: 'Codex', firstSeen: ago(5 * 86_400_000), lastSeen: ago(3 * 86_400_000), turn: null },
+    ];
+    expect(agentStatus('claude-code', agents, true, now)).toMatchObject({ kind: 'active', label: 'Active now' });
+    expect(agentStatus('claude-code', agents, false, now)).toMatchObject({ kind: 'recent', label: 'Connected' });
+    expect(agentStatus('codex', agents, false, now)).toMatchObject({ kind: 'stale', label: 'Last seen 3d ago' });
+    expect(agentStatus('cursor', agents, false, now)).toMatchObject({ kind: 'none', label: 'Not connected' });
+  });
+
+  it('derives folders from file parent paths and exposes Export JSON in file menu', async () => {
+    stubDom();
+    const { foldersOf, menuItems } = await import('../src/web/app/home/Home.tsx');
+    const items: FileInfo[] = [
+      { ...file('One', ago(1000)), parent: 'Marketing/Q4' },
+      { ...file('Two', ago(1000)), parent: 'Product' },
+      { ...file('Old', ago(1000), null, true), parent: 'ArchivedFolder' },
+    ];
+    expect(foldersOf(items, ['Empty'])).toEqual(['Empty', 'Marketing', 'Marketing/Q4', 'Product']);
+    const menu = menuItems(items[0], () => {});
+    const exportItem = menu.find(item => item !== 'separator' && item.label === 'Export JSON');
+    expect(exportItem && exportItem !== 'separator' && !('content' in exportItem) && !exportItem.disabled).toBe(true);
+  });
+});

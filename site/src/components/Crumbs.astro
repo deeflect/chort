@@ -1,0 +1,5 @@
+---
+interface Props { href: string; label: string; current: string }
+const { href, label, current } = Astro.props;
+---
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href={href}>{label}</a></li><li><span aria-current="page">{current}</span></li></ol></nav>
