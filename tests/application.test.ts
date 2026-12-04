@@ -93,11 +93,11 @@ describe('running application', () => {
         await page.setContent(`<style>${css}</style>`);
         expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--color-test').trim())).toBe('#123456');
       } finally { await cssBrowser.close(); }
-      await entry.store.commit({ kind: 'human', id: 'local', name: 'You' }, crypto.randomUUID(), { name: 'insertNodes', args: { parent: id, nodes: [{ type: 'text', name: 'Fonts', text: '<span style="font-family: Times New Roman">Inline</span>', styles: [['font-family', 'var(--font-display)']] }] } });
+      await entry.store.commit({ kind: 'human', id: 'local', name: 'You' }, crypto.randomUUID(), { name: 'insertNodes', args: { parent: id, nodes: [{ type: 'text', name: 'Fonts', text: '<span style="font-family: Verdana">Inline</span>', styles: [['font-family', 'var(--font-display)']] }] } });
       const pageId = Object.keys(entry.store.snapshot().pages)[0];
       const pageInfo = await app.registry.call('get_basic_info', { fileId: file, pageId }, 'Codex');
       expect(pageInfo.text).toContain('Georgia');
-      expect(pageInfo.text).toContain('Times New Roman');
+      expect(pageInfo.text).toContain('Verdana');
       const imageNode = (await entry.store.commit({ kind: 'human', id: 'local', name: 'You' }, crypto.randomUUID(), { name: 'insertNodes', args: { parent: id, nodes: [{ type: 'image', name: 'Source', src: asset.url, styles: [['width', '100px'], ['height', '100px']] }] } })).created[0];
       const handoff = JSON.parse((await app.registry.call('export_handoff', { fileId: file, nodeId: id }, 'Codex')).text.split('\n').slice(1).join('\n')) as { path: string; files: string[]; assets: number };
       expect(handoff.files).toContain(asset.url); expect(handoff.assets).toBe(1);

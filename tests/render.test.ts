@@ -405,7 +405,10 @@ describe('renderer patches', () => {
   });
 
   it('pauses the glyph rAF loop when settled in idle or hidden and resumes on state or visibility change', async () => {
-    const result = await page.evaluate(async () => {
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
+    let result: { idleQueued: number; workingQueued: number; stillWorking: number; hiddenQueued: number; resumedQueued: number; settledIdleQueued: number };
+    try {
+    result = await page.evaluate(async () => {
       const { default: G } = await (new Function('return import("/app/ui/glyph/engine.ts")'))();
       const origRaf = window.requestAnimationFrame;
       const origCancel = window.cancelAnimationFrame;
@@ -451,6 +454,9 @@ describe('renderer patches', () => {
         window.cancelAnimationFrame = origCancel;
       }
     });
+    } finally {
+      await page.emulateMediaFeatures([]);
+    }
     expect(result).toEqual({ idleQueued: 0, workingQueued: 1, stillWorking: 1, hiddenQueued: 0, resumedQueued: 1, settledIdleQueued: 0 });
   });
 });
