@@ -76,7 +76,7 @@ export function Pins({ screen, camera, rev }: { screen: (id: string) => Rect | n
     {pins.map(({ comment, pin }) => {
       const first = comment.messages[0]?.author, author = first?.name ?? 'Comment';
       const resolved = comment.status === 'resolved', agent = first?.kind === 'agent';
-      return <button key={comment.id} type="button" data-thread={comment.id} className={`pin${comment.id === thread ? ' is-selected' : ''}${resolved ? ' is-resolved' : agent ? ' is-agent' : ''}`} style={{ left: pin.x, top: pin.y }}
+      return <button key={comment.id} type="button" data-thread={comment.id} className={`pin${comment.id === thread ? ' is-selected' : ''}${resolved ? ' is-resolved' : agent ? ' is-agent' : ''}`} style={{ left: 0, top: 0, transform: `translate(${pin.x}px, ${pin.y}px)` }}
         aria-label={`${author} on ${doc.nodes[comment.nodeId]?.name ?? doc.pages[comment.nodeId]?.name ?? 'Canvas'}`} aria-pressed={comment.id === thread} aria-haspopup="dialog" aria-describedby={`pin-${comment.id}`}
         onPointerDown={event => { event.stopPropagation(); setHover(null); }} onClick={() => openThread(comment.id === thread ? null : comment.id)}
         onPointerEnter={event => enter(comment.id, event.buttons)} onPointerLeave={() => leave(comment.id)}
@@ -88,7 +88,7 @@ export function Pins({ screen, camera, rev }: { screen: (id: string) => Rect | n
     {!draft && open && <ThreadPopover key={open.comment.id} file={file} pin={open.pin} comment={open.comment} label={nodeLabel(doc, open.comment.nodeId)} />}
     {!draft && card && <PinCard pin={card.pin} comment={card.comment} />}
     {draftPin && <>
-      <span className="pin is-selected" style={{ left: draftPin.x, top: draftPin.y }} aria-hidden><User size={12} strokeWidth={2} /></span>
+      <span className="pin is-selected" style={{ left: 0, top: 0, transform: `translate(${draftPin.x}px, ${draftPin.y}px)` }} aria-hidden><User size={12} strokeWidth={2} /></span>
       <Composer anchor={draftPin} />
     </>}
   </>;

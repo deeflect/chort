@@ -3,6 +3,7 @@ import type { ApiMethods } from '../../shared/api.ts';
 import type { Operation } from '../../shared/ops.ts';
 import type { ServerMessage } from '../../shared/wire.ts';
 import { fontKey } from '../../shared/font-family.ts';
+import { setDocRev } from '../app/editor/logic.ts';
 import { api } from './api.ts';
 import { ClientMirror } from './mirror.ts';
 import { ClientSocket } from './socket.ts';
@@ -94,11 +95,14 @@ export class WorkspaceClient {
 
   private message(message: ServerMessage): void {
     switch (message.type) {
-      case 'snapshot':
-        this.documents.set(message.file, { doc: structuredClone(message.doc), rev: message.rev, turn: message.turn, undo: false, redo: false });
+      case 'snapshot': {
+        const doc = structuredClone(message.doc);
+        setDocRev(doc, message.rev);
+        this.documents.set(message.file, { doc, rev: message.rev, turn: message.turn, undo: false, redo: false });
         this.fontFailures.clear();
         if (this.current === message.file) { this.mirror.snapshot(message.file, message.doc, message.rev); void this.loadFonts(); }
         break;
+      }
       case 'commit': {
         const state = this.documents.get(message.file);
         if (!state || message.rev !== state.rev + 1 || this.current === message.file && !this.mirror.commit(message.rev, message.patches)) { this.socket.watch(message.file); break; }
@@ -106,6 +110,7 @@ export class WorkspaceClient {
         const before = new Map(message.patches.filter(({ path }) => path[0] === 'nodes' && path.length > 2).map(({ path }) => [path[1], fontKey(state.doc.nodes[path[1]])]));
         for (const patch of message.patches) patchDoc(state.doc, patch);
         state.rev = message.rev;
+        setDocRev(state.doc, message.rev);
         if (this.current === message.file && message.patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : before.get(path[1]) !== fontKey(state.doc.nodes[path[1]])))) void this.loadFonts();
         if (this.current === message.file) for (const listener of this.commitListeners) listener(message);
         break;

@@ -108,7 +108,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html, body, #app { height: 100%; margin: 0; }
+html, body, #app { height: 100%; margin: 0; overscroll-behavior-x: none; }
 body {
   background: var(--color-canvas);
   color: var(--color-fg);

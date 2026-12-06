@@ -2,10 +2,15 @@
   "name": "chort-site",
   "compatibility_date": "2026-11-01",
   "main": "./worker.ts",
+  "workers_dev": false,
+  "preview_urls": false,
   // Only /api/* runs the Worker; every other path is served straight from the static build.
   "assets": { "directory": "./dist", "binding": "ASSETS", "not_found_handling": "404-page", "run_worker_first": ["/api/*"] },
-  // Bug reports: 5 per IP per minute. namespace_id is any account-unique integer string.
-  "ratelimits": [{ "name": "REPORT_LIMIT", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } }],
+  // Bug reports: 5 per IP per minute and 30 globally per minute. namespace_id is any account-unique integer string.
+  "ratelimits": [
+    { "name": "REPORT_LIMIT", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } },
+    { "name": "REPORT_GLOBAL_LIMIT", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } }
+  ],
   // Private repo that receives report issues and screenshots/<ref>.png; GITHUB_TOKEN is a secret.
   "vars": { "REPORT_REPO": "deeflect/chort-reports" },
   "routes": [

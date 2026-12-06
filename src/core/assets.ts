@@ -74,42 +74,109 @@ function sanitizeSvgCss(css: string): string {
     });
 }
 
+const FORBIDDEN_SVG_TAGS = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed', 'applet', 'base', 'meta', 'link', 'handler', 'listener']);
+const FORBIDDEN_SVG_TAG_RE = /<(?:[\w-]+:)?(?:script|foreignObject|iframe|object|embed|applet|base|meta|link|handler|listener)\b/i;
+
+function sanitizeSvgTag(tag: string, rawAttrs: string, close: string): string {
+  if (!rawAttrs) return `<${tag}${close}>`;
+  let attrs = '';
+  for (const match of rawAttrs.matchAll(/([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    const name = match[1], lower = name.toLowerCase();
+    const val = match[2] ?? match[3] ?? match[4];
+    if (/^on[\w-]*$/.test(lower)) continue;
+    if (lower === 'style' && val !== undefined) { attrs += ` style="${sanitizeSvgCss(val).replace(/"/g, '&quot;')}"`; continue; }
+    if (['href', 'xlink:href', 'src', 'action', 'formaction'].includes(lower)) {
+      const trimmed = (val ?? '').trim();
+      const safeRef = /^#[\w-]+$/.test(trimmed) || /^data:image\/(?:png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon|ico|icon);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed);
+      if (!safeRef) continue;
+    } else if (val !== undefined && /url\s*\(/i.test(val)) {
+      const urls = [...val.matchAll(STYLE_URL)];
+      if (!urls.length || !urls.every(m => /^#[\w-]+$/.test((m[1] ?? m[2] ?? m[3] ?? '').trim()))) continue;
+    }
+    attrs += val === undefined ? ` ${name}` : ` ${name}="${val.replace(/"/g, '&quot;')}"`;
+  }
+  return `<${tag}${attrs}${close}>`;
+}
+
 function sanitizeSvgBytes(bytes: Uint8Array): Uint8Array {
   let svg = Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, '');
   if (/<!entity\b/i.test(svg) || /<!doctype\b[^>\[]*\[/i.test(svg)) throw new Error('Unsupported image or video');
-  svg = svg.replace(/<!doctype\b[^>]*>/gi, '').replace(/<\?(?!xml(?:\s|\?>))[\s\S]*?\?>/gi, '');
-  const forbidden = ['script', 'foreignObject', 'iframe', 'object', 'embed', 'applet', 'base', 'meta', 'link', 'handler', 'listener'];
-  for (let pass = 0; pass < 10; pass++) {
-    const before = svg;
-    for (const tag of forbidden) {
-      svg = svg.replace(new RegExp(`<(?:[\\w-]+:)?${tag}\\b[^>]*>[\\s\\S]*?<\\/(?:[\\w-]+:)?${tag}\\s*>`, 'gi'), '');
-      svg = svg.replace(new RegExp(`<(?:[\\w-]+:)?${tag}\\b[^>]*\\/?>`, 'gi'), '');
+  // Single linear pass: strip non-xml PIs, doctypes, comments, forbidden elements, dangerous animate/set, and sanitize style + attrs.
+  const lastClose = new Map<string, number>();
+  for (const m of svg.matchAll(/<\/(?:[\w-]+:)?([a-zA-Z][\w-]*)\s*>/g)) lastClose.set(m[1].toLowerCase(), m.index);
+  let out = '', pos = 0;
+  let skipTag: string | null = null, skipDepth = 0;
+  let inStyle = false, styleStart = 0;
+  while (pos < svg.length) {
+    const lt = svg.indexOf('<', pos);
+    if (lt < 0) { if (!skipTag && !inStyle) out += svg.slice(pos); break; }
+    if (!skipTag && !inStyle && lt > pos) out += svg.slice(pos, lt);
+    if (svg.startsWith('<!--', lt)) {
+      const end = svg.indexOf('-->', lt + 4);
+      pos = end < 0 ? svg.length : end + 3;
+      continue;
     }
-    svg = svg.replace(/<(?:[\w-]+:)?(?:animate|set)\b[^>]*attributeName\s*=\s*(?:"[^"]*(?:href|^on)[^"]*"|'[^']*(?:href|^on)[^']*'|[^\s>]*(?:href|^on)[^\s>]*)[^>]*\/?>(?:<\/(?:[\w-]+:)?(?:animate|set)\s*>)?/gi, '');
-    if (svg === before) break;
-  }
-  svg = svg.replace(/<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi, (_all, attrs: string, css: string) => `<style${attrs}>${sanitizeSvgCss(css)}</style>`);
-  svg = svg.replace(/<([a-zA-Z][\w:-]*)((?:\s+[^<>]*?)?)(\s*\/?)>/g, (_all, tag: string, rawAttrs: string, close: string) => {
-    if (!rawAttrs) return `<${tag}${close}>`;
-    let attrs = '';
-    for (const match of rawAttrs.matchAll(/([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-      const name = match[1], lower = name.toLowerCase();
-      const val = match[2] ?? match[3] ?? match[4];
-      if (/^on[\w-]*$/.test(lower)) continue;
-      if (lower === 'style' && val !== undefined) { attrs += ` style="${sanitizeSvgCss(val).replace(/"/g, '&quot;')}"`; continue; }
-      if (['href', 'xlink:href', 'src', 'action', 'formaction'].includes(lower)) {
-        const trimmed = (val ?? '').trim();
-        const safeRef = /^#[\w-]+$/.test(trimmed) || /^data:image\/(?:png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon|ico|icon);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed);
-        if (!safeRef) continue;
-      } else if (val !== undefined && /url\s*\(/i.test(val)) {
-        const urls = [...val.matchAll(STYLE_URL)];
-        if (!urls.length || !urls.every(m => /^#[\w-]+$/.test((m[1] ?? m[2] ?? m[3] ?? '').trim()))) continue;
+    if (svg[lt + 1] === '?') {
+      const end = svg.indexOf('?>', lt + 2);
+      if (end < 0) throw new Error('Unsupported image or video');
+      const token = svg.slice(lt, end + 2);
+      if (!skipTag && !inStyle && /^<\?xml(?:\s|\?>)/i.test(token)) out += token;
+      pos = end + 2;
+      continue;
+    }
+    const gt = svg.indexOf('>', lt + 1);
+    if (gt < 0) { if (!skipTag && !inStyle) out += svg.slice(lt); break; }
+    const nextLt = svg.indexOf('<', lt + 1);
+    if (nextLt >= 0 && nextLt < gt) {
+      if (!skipTag && !inStyle) out += svg.slice(lt, nextLt);
+      pos = nextLt;
+      continue;
+    }
+    const raw = svg.slice(lt, gt + 1);
+    pos = gt + 1;
+    if (/^<!doctype\b/i.test(raw)) continue;
+    const closeMatch = /^<\/(?:[\w-]+:)?([a-zA-Z][\w-]*)\s*>$/.exec(raw);
+    if (closeMatch) {
+      const lower = closeMatch[1].toLowerCase();
+      if (skipTag) {
+        if (lower === skipTag && --skipDepth === 0) { skipTag = null; out += ' '; }
+        continue;
       }
-      attrs += val === undefined ? ` ${name}` : ` ${name}="${val.replace(/"/g, '&quot;')}"`;
+      if (inStyle) {
+        if (lower === 'style') { out += sanitizeSvgCss(svg.slice(styleStart, lt)) + raw; inStyle = false; }
+        continue;
+      }
+      if (FORBIDDEN_SVG_TAGS.has(lower)) { out += ' '; continue; }
+      out += raw;
+      continue;
     }
-    return `<${tag}${attrs}${close}>`;
-  });
-  svg = svg.replace(/<svg\b([^>]*)>/i, (full, attrs: string) => /\bxmlns\s*=/i.test(attrs) ? full : `<svg xmlns="http://www.w3.org/2000/svg"${attrs}>`);
+    const openMatch = /^<((?:[\w-]+:)?([a-zA-Z][\w-]*))((?:\s+[^<>]*?)?)(\s*\/?)>$/.exec(raw);
+    if (!openMatch) { if (!skipTag && !inStyle) out += raw; continue; }
+    const [, fullTag, localName, rawAttrs = '', selfClose] = openMatch;
+    const lower = localName.toLowerCase();
+    const isSelfClosing = selfClose.trim() === '/';
+    if (skipTag) {
+      if (lower === skipTag && !isSelfClosing) skipDepth++;
+      continue;
+    }
+    if (inStyle) continue;
+    const dangerousAnim = (lower === 'animate' || lower === 'set') && /\battributeName\s*=\s*(?:"[^"]*(?:href|^on)[^"]*"|'[^']*(?:href|^on)[^']*'|[^\s>]*(?:href|^on)[^\s>]*)/i.test(rawAttrs);
+    if (FORBIDDEN_SVG_TAGS.has(lower) || dangerousAnim) {
+      if (!isSelfClosing && (lastClose.get(lower) ?? -1) >= pos) { skipTag = lower; skipDepth = 1; }
+      else out += ' ';
+      continue;
+    }
+    if (lower === 'style' && !isSelfClosing && (lastClose.get('style') ?? -1) >= pos) {
+      out += sanitizeSvgTag(fullTag, rawAttrs, selfClose);
+      inStyle = true;
+      styleStart = pos;
+      continue;
+    }
+    out += sanitizeSvgTag(fullTag, rawAttrs, selfClose);
+  }
+  if (inStyle) out += sanitizeSvgCss(svg.slice(styleStart));
+  if (FORBIDDEN_SVG_TAG_RE.test(out)) throw new Error('Unsupported image or video');
+  svg = out.replace(/<svg\b([^>]*)>/i, (full, attrs: string) => /\bxmlns\s*=/i.test(attrs) ? full : `<svg xmlns="http://www.w3.org/2000/svg"${attrs}>`);
   const cleaned = Buffer.from(svg, 'utf8');
   if (!isSvgBytes(cleaned)) throw new Error('Unsupported image or video');
   return cleaned;

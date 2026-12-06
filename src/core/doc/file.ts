@@ -14,7 +14,7 @@ const formatMap = <T>(record: Record<string, T>) => {
   return `{\n${entries.map(([key, value]) => `    ${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(',\n')}\n  }`;
 };
 export function serialize(doc: Doc): string {
-  const { nodes, pages, dividers, tokens, tokenMeta, comments, ...header } = doc;
+  const { nodes, pages, dividers, tokens, tokenMeta, themes, comments, ...header } = doc;
   const commentedPages: Record<string, Page & { pageComments: Record<string, Comment> }> = Object.create(null);
   const nodeComments: Record<string, Comment> = Object.create(null);
   // 0.1.6 requires node anchors in the top-level comments map and preserves extra page fields on save.
@@ -25,7 +25,11 @@ export function serialize(doc: Doc): string {
       page.pageComments[id] = comment;
     } else nodeComments[id] = comment;
   }
-  return `{\n  "schema": ${header.schema},\n  "nextId": ${header.nextId},\n  "pages": ${formatMap({ ...pages, ...commentedPages })},\n  "dividers": ${formatMap(dividers)},\n  "nodes": ${formatMap(nodes)},\n  "tokens": ${formatMap(tokens)},\n  "tokenMeta": ${formatMap(tokenMeta)},\n  "comments": ${formatMap(nodeComments)}${header.brief ? `,\n  "brief": ${JSON.stringify(header.brief)}` : ''}${header.thumbnail ? `,\n  "thumbnail": ${JSON.stringify(header.thumbnail)}` : ''}\n}\n`;
+  const hasThemes = themes && Object.keys(themes).length > 0;
+  const themesJson = hasThemes
+    ? `,\n  "themes": {\n${sorted(themes).map(([t, map]) => `    ${JSON.stringify(t)}: ${formatMap(map).replace(/\n  /g, '\n    ')}`).join(',\n')}\n  }`
+    : '';
+  return `{\n  "schema": ${header.schema},\n  "nextId": ${header.nextId},\n  "pages": ${formatMap({ ...pages, ...commentedPages })},\n  "dividers": ${formatMap(dividers)},\n  "nodes": ${formatMap(nodes)},\n  "tokens": ${formatMap(tokens)},\n  "tokenMeta": ${formatMap(tokenMeta)}${themesJson},\n  "comments": ${formatMap(nodeComments)}${header.brief ? `,\n  "brief": ${JSON.stringify(header.brief)}` : ''}${header.thumbnail ? `,\n  "thumbnail": ${JSON.stringify(header.thumbnail)}` : ''}\n}\n`;
 }
 
 export function createDocumentFile(path: string, deps: { onExternal?: (doc: Doc) => Promise<void>; onError?: (error: unknown) => void; onSaved?: () => void; onCheckExternal?: (check: () => Promise<void>) => Promise<void>; baseline?: { hash: string | null; stat: string | null } } = {}) {

@@ -1,7 +1,7 @@
 import type { WorkerBridge } from '../../shared/worker.ts';
 import { Renderer } from '../render/apply.ts';
 import { normalize, safeInline, safeSvg } from './normalize.ts';
-import { measure, computed, rect } from './measure.ts';
+import { measure, measureContent, computed, rect } from './measure.ts';
 import { check } from './check.ts';
 
 const renderer = new Renderer(document.getElementById('world')!);
@@ -48,7 +48,9 @@ const bridge: WorkerBridge = {
   computed: ids => computed(renderer, ids),
   check: (id, fonts, widths) => check(renderer, id, fonts, widths),
   rect: id => rect(renderer, id),
+  measureContent: (id, axes) => measureContent(renderer, id, axes),
   previewState: (mainId, state) => renderer.previewState(mainId, state),
+  previewTheme: (rootId, theme) => renderer.previewTheme(rootId, theme),
   setTime: async seconds => {
     renderer.setTime(seconds);
     for (const video of videos()) video.pause();

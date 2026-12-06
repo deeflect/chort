@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { WorkspaceClient } from '../client/state.ts';
 import { closeTabsPlan, type CloseTabsKind, type View } from './logic.ts';
+import { isCodePath } from '../../shared/document-path.ts';
 import type { Turn } from '../../shared/types.ts';
 
 // One client for the whole app. Its canvas container lives off-DOM until the editor adopts it.
@@ -56,7 +57,7 @@ export function openTab(file: string, focus = true): void {
 export function closeTabs(kind: CloseTabsKind, file?: string): void {
   const plan = closeTabsPlan(ui.tabs, ui.active, kind, file);
   if (!plan.closed.length) return;
-  for (const tab of plan.closed) client.close(tab);
+  for (const tab of plan.closed) if (!isCodePath(tab)) client.close(tab);
   setUi({ tabs: plan.tabs, active: plan.active });
 }
 export function closeTab(file: string): void { closeTabs('one', file); }
@@ -74,19 +75,19 @@ client.onChange(() => {
   const tabs = [...new Set(ui.tabs.map(tab => known.get(tab)).filter((tab): tab is string => tab !== undefined))];
   const active = ui.active ? known.get(ui.active) ?? null : null;
   setUi({ tabs, active });
-  tabs.forEach(tab => client.socket.watch(tab)); // keeps every tab's turn state live
+  tabs.filter(tab => !isCodePath(tab)).forEach(tab => client.socket.watch(tab)); // keeps every tab's turn state live
 });
 
 client.socket.onMessage(message => {
   if (message.type === 'fileMoved') {
     if (!ui.tabs.includes(message.from)) return;
-    if (!message.to || message.to.startsWith('archive/')) { closeTab(message.from); if (message.to) client.close(message.to); }
+    if (!message.to || message.to.startsWith('archive/')) { closeTab(message.from); if (message.to && !isCodePath(message.to)) client.close(message.to); }
     else setUi({ tabs: ui.tabs.map(tab => tab === message.from ? message.to! : tab), active: ui.active === message.from ? message.to : ui.active });
   } else if (message.type === 'opened') {
     // Editor watches (ours included) also emit `opened` with by 'editor'; only agent opens add a tab.
     if (message.by === 'editor' || message.file.startsWith('archive/') || ui.tabs.includes(message.file)) return;
     openTab(message.file, false);
-    client.socket.watch(message.file);
+    if (!isCodePath(message.file)) client.socket.watch(message.file);
   }
 });
 

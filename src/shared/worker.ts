@@ -24,7 +24,9 @@ export type WorkerBridge = {
   computed(ids: string[]): Record<string, Computed | null>;
   check(rootId: string, platformFonts?: Record<string, string[]>, widths?: number[]): DesignReport;
   rect(id: string): Box | null;
+  measureContent(id: string, axes: 'height' | 'width' | 'both'): { width: number; height: number } | null;
   previewState(mainId: string | null, state?: string): void;
+  previewTheme(rootId: string | null, theme?: string): void;
   setTime(seconds: number | null): Promise<void>;
   drawShaders(ratio?: number, nodeId?: string): string[];
 };

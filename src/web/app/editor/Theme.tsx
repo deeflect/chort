@@ -1,6 +1,6 @@
 // Theme tab (Paper board 22): the document's tokens in ten collapsible groups. Every change is one setTokens op.
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronRight, File as FileIcon, FileCode2, FolderInput, Pencil, Trash2, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, File as FileIcon, FileCode2, FolderInput, Pencil, RotateCcw, Trash2, TriangleAlert, X } from 'lucide-react';
 import type { Doc } from '../../../shared/types.ts';
 import { api } from '../../client/api.ts';
 import { useClient } from '../store.ts';
@@ -107,7 +107,8 @@ function Preview({ type, value }: { type: TokenType; value: string }) {
   return null;
 }
 
-function EditRow({ doc, edit, onDone }: { doc: Doc; edit: Edit; onDone: () => void }) {
+// theme: edits to an existing token's value land in that theme's overrides; names and new tokens stay in the default set.
+function EditRow({ doc, edit, theme, onDone }: { doc: Doc; edit: Edit; theme: string | null; onDone: () => void }) {
   const [short, setShort] = useState(edit.short);
   const [value, setValue] = useState(edit.value);
   const name = tokenName(doc, edit.prefix, short, edit.name ?? undefined);
@@ -116,7 +117,8 @@ function EditRow({ doc, edit, onDone }: { doc: Doc; edit: Edit; onDone: () => vo
     if (bad) return;
     const next = value.trim();
     if (edit.name === null) void run({ name: 'setTokens', args: { set: { [name]: next }, meta: { [name]: { type: edit.type } } } });
-    else if (name !== edit.name || next !== edit.value) void run({ name: 'setTokens', args: { ...(name !== edit.name && { rename: { [edit.name]: name } }), set: { [name]: next } } });
+    else if (name !== edit.name || next !== edit.value) void run({ name: 'setTokens', args: { ...(name !== edit.name && { rename: { [edit.name]: name } }),
+      ...(theme ? next !== edit.value && { themes: { [theme]: { [name]: next } } } : { set: { [name]: next } }) } });
     onDone();
   };
   const keys = (event: React.KeyboardEvent) => {
@@ -134,7 +136,7 @@ function EditRow({ doc, edit, onDone }: { doc: Doc; edit: Edit; onDone: () => vo
 }
 
 export function Theme({ doc, adding, onAdded }: { doc: Doc; adding: DOMRect | null; onAdded: () => void }) {
-  const { file } = useEditor();
+  const { file, page, selection } = useEditor();
   const [query, setQuery] = useState('');
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [full, setFull] = useState<Set<string>>(new Set());
@@ -142,16 +144,33 @@ export function Theme({ doc, adding, onAdded }: { doc: Doc; adding: DOMRect | nu
   const [menu, setMenu] = useState<{ name: string; anchor: DOMRect } | null>(null);
   const [importCss, setImportCss] = useState(false);
   const [importFrom, setImportFrom] = useState(false);
+  const themeNames = Object.keys(doc.themes ?? {}).sort();
+  const frameTargets = (() => {
+    const picked = selection.filter(id => doc.nodes[id]?.type === 'frame');
+    return picked.length ? picked : Object.values(doc.nodes).filter(node => node.type === 'frame' && node.parent === page).map(node => node.id);
+  })();
+  const activeThemes = new Set(frameTargets.map(id => doc.nodes[id]?.theme ?? 'default'));
+  const activeTheme = activeThemes.size === 1 ? [...activeThemes][0] : 'mixed';
+  const theme = activeTheme !== 'default' && activeTheme !== 'mixed' ? activeTheme : null;
+  const overridden = (name: string) => theme !== null && doc.themes?.[theme]?.[name] !== undefined;
+  const shownValue = (name: string, fallback: string) => theme ? doc.themes?.[theme]?.[name] ?? fallback : fallback;
   const groups = tokenGroups(doc, query);
   const toggle = (set: Set<string>, key: string) => { const next = new Set(set); if (!next.delete(key)) next.add(key); return next; };
   const rename = (name: string) => setEdit({ name, prefix: tokenPrefix(doc, name), type: groups.find(group => group.rows.some(row => row.name === name))?.type ?? 'other',
-    short: name.slice(tokenPrefix(doc, name).length), value: doc.tokens[name] });
+    short: name.slice(tokenPrefix(doc, name).length), value: shownValue(name, doc.tokens[name]) });
   // A new token shows in its group even when the group is empty or filtered out.
   const shown = edit?.name === null && !groups.some(group => group.type === edit.type)
     ? [...groups, { type: edit.type, label: TOKEN_TYPES.find(item => item.type === edit.type)!.label, rows: [] }] : groups;
 
   return <div className="theme">
     <SearchField className="field-flat theme-search" placeholder="Search tokens" aria-label="Search tokens" value={query} onChange={setQuery} />
+    {themeNames.length > 0 && frameTargets.length > 0 && <SelectTrigger label="Theme" className="field-flat theme-select"
+      lead={<span className="theme-select-label">Theme</span>} value={activeTheme === 'mixed' ? 'Mixed' : activeTheme === 'default' ? 'Default' : activeTheme}
+      items={() => ['default', ...themeNames].map(name => ({
+        label: name === 'default' ? 'Default' : name,
+        checked: activeTheme === name,
+        onSelect: () => void run({ name: 'setTheme', args: { ids: frameTargets, theme: name === 'default' ? null : name } }),
+      }))} />}
     <div className="theme-list">
       {shown.map(group => {
         const open = !closed.has(group.type) || edit?.type === group.type && edit.name === null;
@@ -164,8 +183,9 @@ export function Theme({ doc, adding, onAdded }: { doc: Doc; adding: DOMRect | nu
           </button>
           {open && <>
             {rows.map(row => edit?.name === row.name
-              ? <EditRow key={row.name} doc={doc} edit={edit} onDone={() => setEdit(null)} />
-              : <div key={row.name} className={`token-row interactive${menu?.name === row.name ? ' is-menu' : ''}`} tabIndex={0} title={row.name}
+              ? <EditRow key={row.name} doc={doc} edit={edit} theme={theme} onDone={() => setEdit(null)} />
+              : <div key={row.name} className={`token-row interactive${menu?.name === row.name ? ' is-menu' : ''}${overridden(row.name) ? ' is-override' : ''}`} tabIndex={0}
+                  title={theme ? `${row.name} · ${overridden(row.name) ? `set in ${theme}` : 'from Default'}` : row.name}
                   onClick={() => rename(row.name)}
                   onContextMenu={event => { event.preventDefault(); setMenu({ name: row.name, anchor: new DOMRect(event.clientX, event.clientY, 0, 0) }); }}
                   onKeyDown={event => {
@@ -173,12 +193,12 @@ export function Theme({ doc, adding, onAdded }: { doc: Doc; adding: DOMRect | nu
                     else if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) { event.preventDefault(); setMenu({ name: row.name, anchor: event.currentTarget.getBoundingClientRect() }); }
                   }}>
                   {group.type === 'color'
-                    ? <TokenSwatch doc={doc} name={row.name} value={row.value}><Preview type={group.type} value={row.value} /></TokenSwatch>
-                    : <Preview type={group.type} value={row.value} />}
+                    ? <TokenSwatch doc={doc} name={row.name} theme={theme} value={shownValue(row.name, row.value)}><Preview type={group.type} value={shownValue(row.name, row.value)} /></TokenSwatch>
+                    : <Preview type={group.type} value={shownValue(row.name, row.value)} />}
                   <span className="token-name">{row.short}</span>
-                  <span className="mono token-value">{row.value}</span>
+                  <span className="mono token-value">{shownValue(row.name, row.value)}</span>
                 </div>)}
-            {edit?.name === null && edit.type === group.type && <EditRow doc={doc} edit={edit} onDone={() => setEdit(null)} />}
+            {edit?.name === null && edit.type === group.type && <EditRow doc={doc} edit={edit} theme={null} onDone={() => setEdit(null)} />}
             {rows.length < group.rows.length && <button type="button" className="token-more" onClick={() => setFull(toggle(full, group.type))}>
               {group.rows.length - rows.length} more
             </button>}
@@ -196,6 +216,7 @@ export function Theme({ doc, adding, onAdded }: { doc: Doc; adding: DOMRect | nu
     ]} />}
     {menu && doc.tokens[menu.name] !== undefined && <Menu anchor={menu.anchor} label="Token" onClose={() => setMenu(null)} items={[
       { label: 'Rename', icon: Pencil, onSelect: () => rename(menu.name) },
+      ...(theme && overridden(menu.name) ? [{ label: 'Reset to default', icon: RotateCcw, onSelect: () => void run({ name: 'setTokens', args: { themes: { [theme]: { [menu.name]: null } } } }) }] : []),
       { label: 'Delete', icon: Trash2, onSelect: () => void run({ name: 'setTokens', args: { remove: [menu.name] } }) },
     ]} />}
     {importCss && <ImportCssDialog file={file} onClose={() => setImportCss(false)} />}

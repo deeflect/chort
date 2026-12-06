@@ -1,16 +1,16 @@
 import type { Doc, Patch } from '../../shared/types.ts';
 import type { Box, WorkerBridge } from '../../shared/worker.ts';
 import { gotoWorker, launchBrowser } from './browser.ts';
-import { captureUrl, snapshotPage } from './snapshot.ts';
+import { captureUrl, digestPage, snapshotPage } from './snapshot.ts';
 import { BROWSER_RECYCLE_CAPTURES } from '../../shared/config.ts';
 import { fontKey } from '../../shared/font-family.ts';
 import { isBoundary } from '../../shared/states.ts';
 import { checkVideo, encodeVideo, VIDEO_FPS, type VideoFormat } from '../export.ts';
 
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>['newPage']>>;
-type CaptureOptions = { maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string };
+type CaptureOptions = { maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string; theme?: string };
 // The fonts a page needs change only with added nodes, tokens, or a node's fontKey fields; a resize, reorder or colour change keeps them.
-export const fontsMayChange = (previous: Doc, next: Doc, patches: Patch[]) => patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : fontKey(previous.nodes[path[1]]) !== fontKey(next.nodes[path[1]])));
+export const fontsMayChange = (previous: Doc, next: Doc, patches: Patch[]) => patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'themes' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : fontKey(previous.nodes[path[1]]) !== fontKey(next.nodes[path[1]])));
 
 function stateBoundary(doc: Doc, nodeId: string): string {
   for (let at = doc.nodes[nodeId]; at; at = doc.nodes[at.parent]) if (isBoundary(doc.nodes, at)) return at.id;
@@ -266,6 +266,48 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         });
       },
       async rect(id: string) { return run(page => page.evaluate(id => window.chortWorker.rect(id), id)); },
+      async measureContent(id: string, axes: 'height' | 'width' | 'both') {
+        return run(async target => {
+          await target.evaluate(() => document.fonts.ready);
+          return target.evaluate((nodeId, fitAxes) => window.chortWorker.measureContent(nodeId, fitAxes), id, axes);
+        });
+      },
+      async captureSheet(nodeId: string, format: 'png' | 'jpg' | 'webp', scale = 1, entries: { label: string; state?: string; theme?: string }[], options: { maxLongEdge?: number } = {}): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }> {
+        if (!entries.length) throw Error('Contact sheet needs at least one state or theme');
+        const tiles: { label: string; data: string; width: number; height: number }[] = [];
+        for (const entry of entries) {
+          const box = await stage.rect(nodeId);
+          if (!box || box.width <= 0 || box.height <= 0) throw Error('Node has no rendered box');
+          const shot = await stage.capture(nodeId, 'png', scale, { ...(entry.state !== undefined ? { state: entry.state } : {}), ...(entry.theme !== undefined ? { theme: entry.theme } : {}) });
+          tiles.push({ label: entry.label, data: Buffer.from(shot.bytes).toString('base64'), width: Math.max(1, Math.round(box.width)), height: Math.max(1, Math.round(box.height)) });
+        }
+        const esc = (s: string) => s.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
+        const cols = Math.min(tiles.length, tiles[0].width > 500 ? 2 : 4);
+        const sheet = await (await browser()).newPage();
+        try {
+          await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: 1 });
+          await sheet.setContent(`<!doctype html><html><head><style>
+            * { box-sizing: border-box; margin: 0; padding: 0; }
+            body { background: #0A0A0A; color: #A1A1A1; font: 400 12px/16px ui-monospace, SFMono-Regular, Menlo, monospace; display: inline-block; padding: 32px; }
+            .grid { display: grid; grid-template-columns: repeat(${cols}, max-content); gap: 32px 24px; align-items: start; }
+            .tile { display: flex; flex-direction: column; gap: 12px; }
+            .label { width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .shot { border-radius: 4px; overflow: hidden; box-shadow: 0 0 0 1px #EDEDED24; background: repeating-conic-gradient(#171717 0% 25%, #101010 0% 50%) 50% / 16px 16px; display: flex; }
+            img { display: block; }
+          </style></head><body><div class="grid">${tiles.map(t => `<div class="tile"><div class="label">${esc(t.label)}</div><div class="shot"><img src="data:image/png;base64,${t.data}" width="${t.width}" height="${t.height}"></div></div>`).join('')}</div></body></html>`, { waitUntil: 'load' });
+          const rect = await sheet.evaluate(() => {
+            const b = document.body.getBoundingClientRect();
+            return { x: b.x, y: b.y, width: Math.ceil(b.width), height: Math.ceil(b.height) };
+          });
+          const maxLongEdge = options.maxLongEdge ?? 1600;
+          const ratio = Math.min(scale, maxLongEdge / Math.max(rect.width, rect.height));
+          // Render at the output density so tiles captured at scale > 1 keep their pixels instead of being upsampled from 1x.
+          await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: ratio });
+          const bytes = new Uint8Array(await sheet.screenshot({ type: format === 'jpg' ? 'jpeg' : format, clip: { ...rect, scale: 1 }, captureBeyondViewport: true }));
+          captureCount++;
+          return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, width: Math.round(rect.width * ratio), height: Math.round(rect.height * ratio) };
+        } finally { await sheet.close(); }
+      },
       async combinedPdf(nodeIds: string[]) {
         return withOp(async () => {
           const images = [];
@@ -288,10 +330,15 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         return run(async target => {
           const doc = stagedDoc ?? published;
           const previewed = options.state !== undefined;
+          const themed = options.theme !== undefined;
           try {
             if (previewed) {
               const targetState = options.state === 'default' ? undefined : options.state;
               await target.evaluate((id, state) => window.chortWorker.previewState(id, state), stateBoundary(doc, nodeId), targetState);
+            }
+            if (themed) {
+              const targetTheme = options.theme === 'default' ? undefined : options.theme;
+              await target.evaluate((id, theme) => window.chortWorker.previewTheme(id, theme), nodeId, targetTheme);
             }
             await isolate(target, nodeId);
             const { box, fallback } = await prepare(target, nodeId, scale);
@@ -339,6 +386,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, ...(fallback.length ? { fallback } : {}) };
           } finally {
             if (previewed) await target.evaluate(() => window.chortWorker.previewState(null)).catch(() => { /* page closed or crashed */ });
+            if (themed) await target.evaluate(() => window.chortWorker.previewTheme(null)).catch(() => { /* page closed or crashed */ });
             await reveal(target);
           }
         });
@@ -383,6 +431,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     browserPid: async () => (await browserPromise)?.process()?.pid ?? null,
     recycle: () => recycleBrowser(),
     snapshot: async (url: string, width: number) => withOp(async () => snapshotPage(await browser(), url, width)),
+    digest: async (url: string, width: number) => withOp(async () => digestPage(await browser(), url, width)),
     captureUrl: async (url: string, width: number, height?: number) => withOp(async () => captureUrl(await browser(), url, width, height)),
     async captureDoc(file: string, doc: Doc, nodeId: string, scale = 1): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }> {
       if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
@@ -405,8 +454,9 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
       });
     },
     localFonts: () => localFontPromise ??= withOp(async () => {
-      const target = await (await browser()).newPage();
+      let target: Page | undefined;
       try {
+        target = await (await browser()).newPage();
         await gotoWorker(target, `${deps.baseUrl}/worker.html`, { waitUntil: 'domcontentloaded' });
         const session = await target.createCDPSession();
         await session.send('Browser.grantPermissions', { origin: new URL(deps.baseUrl).origin, permissions: ['localFonts'] });
@@ -424,8 +474,11 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           }
           return [...families.values()];
         });
-      } catch { return []; }
-      finally { await target.close(); }
+      } catch {
+        localFontPromise = undefined;
+        return [];
+      }
+      finally { await target?.close().catch(() => {}); }
     }),
     async capture(file: string, nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale = 1, options?: CaptureOptions) {
       const page = pages.get(file);

@@ -44,7 +44,7 @@ describe('running application', () => {
       const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
       const init = await mcp('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
       expect(init.result).toMatchObject({ serverInfo: { name: 'chort', version } });
-      expect((await mcp('tools/list', {})).result.tools).toHaveLength(48);
+      expect((await mcp('tools/list', {})).result.tools).toHaveLength(49);
       const file = (await app.files.create('Recipe cards')).file;
       const basic = await mcp('tools/call', { name: 'get_basic_info', arguments: { fileId: file } });
       expect(basic.result.content?.[0].text).toContain(file);

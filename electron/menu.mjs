@@ -56,15 +56,19 @@ const helpItems = [
 const settings = ['settings', 'Settings…', 'CmdOrCtrl+,', 'Comma'];
 const canvasCommands = new Set([...fileItems.slice(4), ...editItems, ...viewItems, ...checks, ...layerItems, ...stackingItems].map(([id]) => id));
 const checkedCommands = new Set(checks.map(([id]) => id));
+const editShortcuts = new Set(editItems.map(([, , accelerator, code]) => `${code}:${accelerator.includes('CmdOrCtrl') ? 'C' : ''}${accelerator.includes('Shift+') ? 'S' : ''}`));
 const rendererShortcuts = new Set([settings, ...fileItems, ...editItems, ...viewItems, ...checks, ...layerItems, ...stackingItems, ...helpItems]
   .filter(([, , , code]) => code)
   .map(([, , accelerator, code]) => `${code}:${accelerator.includes('CmdOrCtrl') ? 'C' : ''}${accelerator.includes('Shift+') ? 'S' : ''}`));
 rendererShortcuts.add('Equal:CS'); // ⌘+ uses the shifted equals key on US keyboards.
 
-export function rendererOwnsShortcut(input, mac = process.platform === 'darwin') {
+export function rendererOwnsShortcut(input, mac = process.platform === 'darwin', text = false) {
   if (input.isComposing || !input.meta && !input.control) return true;
   if (input.alt || (mac ? input.control : input.meta)) return false;
-  return rendererShortcuts.has(`${input.code}:C${input.shift ? 'S' : ''}`);
+  const key = `${input.code}:C${input.shift ? 'S' : ''}`;
+  // On macOS, native text fields rely on the Edit menu for ⌘A / ⌘Z / ⇧⌘Z.
+  if (mac && text && editShortcuts.has(key)) return false;
+  return rendererShortcuts.has(key);
 }
 
 // Only bounded display data crosses IPC. Recent IDs are echoed to the renderer, never opened as disk paths.

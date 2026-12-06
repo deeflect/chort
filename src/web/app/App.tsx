@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { commitActiveEdit, desktopNavigationBlocked, DesktopMenus } from './DesktopMenus.tsx';
 import { useBare } from './editor/state.ts';
+import { isCodePath } from '../../shared/document-path.ts';
 import { Home } from './home/Home.tsx';
 import { closeTab, getUi, useUi } from './store.ts';
 import { TabBar } from './TabBar.tsx';
@@ -8,6 +9,7 @@ import { ErrorNotice } from './ui/ErrorNotice.tsx';
 import { ReportHost } from './ui/report/ReportHost.tsx';
 import { SettingsHost } from './ui/Settings.tsx';
 
+const CodeEditor = lazy(() => import('./code/CodeEditor.tsx'));
 const Editor = lazy(() => import('./editor/Editor.tsx').then(m => ({ default: m.Editor })));
 const Onboarding = lazy(() => import('./onboarding/Onboarding.tsx').then(m => ({ default: m.Onboarding })));
 
@@ -40,8 +42,8 @@ export function App() {
     return () => { window.removeEventListener('keydown', key, desktop); window.removeEventListener('pagehide', commitActiveEdit); };
   }, []);
   return <div className={DESKTOP ? 'app is-desktop' : 'app'}>
-    {!(active && bare) && <TabBar />}
-    {active ? <Suspense fallback={null}><Editor file={active} /></Suspense> : <Home searchRequest={searchRequest} onSearchFocused={searchFocused} />}
+    {!(active && !isCodePath(active) && bare) && <TabBar />}
+    {active ? <Suspense fallback={null}>{isCodePath(active) ? <CodeEditor key={active} file={active} /> : <Editor file={active} />}</Suspense> : <Home searchRequest={searchRequest} onSearchFocused={searchFocused} />}
     {window.chortDesktop && <DesktopMenus search={search} />}
     {!onboarded && <Suspense fallback={null}><Onboarding /></Suspense>}
     <SettingsHost />

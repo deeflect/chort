@@ -98,15 +98,32 @@ export function shouldFollow(input: { label: string; board: Rect | null; view: R
   return board.x < view.x || board.y < view.y || board.x + board.width > view.x + view.width || board.y + board.height > view.y + view.height;
 }
 
-export function childrenOf(doc: Doc, parent: string): Node[] {
+const docRevs = new WeakMap<Doc, number>();
+const childCaches = new WeakMap<Doc, { rev: number; map: Map<string, Node[]> }>();
+
+// WorkspaceClient stamps each in-place patched doc's revision so child lookups share one index per revision.
+export function setDocRev(doc: Doc, rev: number): void { docRevs.set(doc, rev); }
+
+export function childrenOf(doc: Doc, parent: string, rev?: number): Node[] {
+  const r = rev ?? docRevs.get(doc);
+  if (r !== undefined) {
+    const list = childMap(doc, r).get(parent);
+    return list ? [...list] : [];
+  }
   return Object.values(doc.nodes).filter(node => node.parent === parent).sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
 }
 
-// Every parent's children in childrenOf order, built in one pass.
-export function childMap(doc: Doc): Map<string, Node[]> {
+// Every parent's children in childrenOf order, built in one pass (cached per revision when rev is known).
+export function childMap(doc: Doc, rev?: number): Map<string, Node[]> {
+  const r = rev ?? docRevs.get(doc);
+  if (r !== undefined) {
+    const hit = childCaches.get(doc);
+    if (hit && hit.rev === r) return hit.map;
+  }
   const kids = new Map<string, Node[]>();
   for (const node of Object.values(doc.nodes)) (kids.get(node.parent) ?? kids.set(node.parent, []).get(node.parent)!).push(node);
   for (const list of kids.values()) list.sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
+  if (r !== undefined) childCaches.set(doc, { rev: r, map: kids });
   return kids;
 }
 

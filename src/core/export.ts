@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path';
 
 export type ExportFormat = 'png' | 'jpg' | 'webp' | 'pdf' | 'svg' | 'mp4' | 'webm';
 export type VideoFormat = 'mp4' | 'webm';
-export type Capture = (file: string, nodeId: string, format: Exclude<ExportFormat, VideoFormat>, scale: number, options?: { maxLongEdge?: number; maxAspect?: number }) => Promise<{ bytes: Uint8Array; mime: string }>;
+export type Capture = (file: string, nodeId: string, format: Exclude<ExportFormat, VideoFormat>, scale: number, options?: { maxLongEdge?: number; maxAspect?: number; state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }>;
 export type RecordVideo = (file: string, nodeId: string, format: VideoFormat, scale: number, seconds: number) => Promise<{ bytes: Uint8Array; mime: string }>;
 
 export const VIDEO_FPS = 30;
@@ -59,7 +59,7 @@ export async function encodeVideo(format: VideoFormat, frames: (write: (jpeg: Ui
 
 export function createExporter({ capture, record }: { capture: Capture; record?: RecordVideo }) {
   return {
-    async render(file: string, nodeId: string, format: ExportFormat, scale = 1, seconds = 5) {
+    async render(file: string, nodeId: string, format: ExportFormat, scale = 1, seconds = 5, options?: { state?: string; theme?: string }) {
       if (isVideo(format)) {
         if (!record) throw Error('Video export unavailable');
         checkVideo(seconds, scale);
@@ -67,7 +67,7 @@ export function createExporter({ capture, record }: { capture: Capture; record?:
       }
       if (!['png', 'jpg', 'webp', 'pdf', 'svg'].includes(format)) throw Error('Unsupported export format');
       if (!Number.isFinite(scale) || scale <= 0 || scale > 4) throw Error('Export scale must be between 0 and 4');
-      return capture(file, nodeId, format, scale);
+      return capture(file, nodeId, format, scale, options);
     },
   };
 }

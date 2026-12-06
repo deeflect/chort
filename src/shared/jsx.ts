@@ -144,7 +144,7 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
     const group = scope === item.id && rules.has(item.id), css = group && !tailwind ? rules.get(item.id)!.join('') : '', notes = scope === item.id ? skipped.get(item.id)?.join('') ?? '' : '';
     // A shader frame exports a static gradient fallback (when it has no fill of its own) and its params as data-shader.
     const shaded = base.type === 'frame' && base.shader ? { ...base, styles: base.styles.some(([name]) => ['background', 'background-color', 'background-image'].includes(name)) ? base.styles : [['background', shaderFallback(base.shader)] as [string, string], ...base.styles] } : base;
-    const data = `${group && !tailwind ? ` data-c="${item.id}"` : ''}${own.data ? ` data-n="${item.id}"` : ''}${scope === item.id && item.state ? ` data-state="${item.state}"` : ''}`;
+    const data = `${group && !tailwind ? ` data-c="${item.id}"` : ''}${own.data ? ` data-n="${item.id}"` : ''}${scope === item.id && item.state ? ` data-state="${item.state}"` : ''}${item.theme ? ` data-theme="${item.theme}"` : ''}`;
     const rootTokens: [string, string][] = isRoot
       ? Object.entries(doc.tokens)
           .map(([name, value]): [string, string] => [tokenMap?.get(name) ?? name, rewriteTokens(value)])

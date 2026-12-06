@@ -74,7 +74,7 @@ function flushWindow() {
   const target = win.webContents;
   return new Promise(resolve => {
     const finish = () => { clearTimeout(timer); ipcMain.off('chort:before-close-done', done); target.off('destroyed', finish); resolve(); };
-    const done = (event, token) => { if (event.sender === target && token === id) finish(); };
+    const done = (event, token) => { if (event.sender === target && event.senderFrame === target.mainFrame && token === id) finish(); };
     const timer = setTimeout(finish, 2_000);
     ipcMain.on('chort:before-close-done', done);
     target.once('destroyed', finish);
@@ -234,7 +234,7 @@ function show() {
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => { if (isMainFrame && !isSameDocument) resetMenu(); });
   win.webContents.on('render-process-gone', resetMenu);
   win.webContents.on('before-input-event', (_, input) => {
-    win.webContents.setIgnoreMenuShortcuts(rendererOwnsShortcut(input));
+    win.webContents.setIgnoreMenuShortcuts(rendererOwnsShortcut(input, process.platform === 'darwin', !!workspaceMenu?.text));
   });
   win.webContents.setUserAgent(`${win.webContents.getUserAgent()} chort-desktop`);
   win.once('ready-to-show', () => win?.show());

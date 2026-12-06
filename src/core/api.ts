@@ -1,3 +1,4 @@
+import type { createCode } from './code/service.ts';
 import { readFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { createAgents } from './agents.ts';
@@ -21,17 +22,20 @@ import { bindTokens } from '../shared/system.ts';
 import type { Actor, Doc } from '../shared/types.ts';
 import type { Operation } from '../shared/ops.ts';
 import { firstPage } from '../shared/pages.ts';
-import { stripDocumentSuffix } from '../shared/document-path.ts';
+import type { createEvents } from './events.ts';
+import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss } from '../shared/tokens.ts';
+import { isCodePath } from '../shared/document-path.ts';
 
+import { stripDocumentSuffix } from '../shared/document-path.ts';
 const humanActor: Actor = { kind: 'human', id: 'local', name: 'You' };
 type Sanitizer = (file: string, items: { id: string; text?: string; svg?: string }[]) => Promise<Record<string, { text?: string; svg?: string }>>;
 type DocCapturer = (file: string, doc: Doc, nodeId: string, scale?: number) => Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }>;
-type Deps = { root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: { list: () => Promise<unknown>; info: (family: string) => Promise<unknown> }; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets> };
+type Deps = { code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: { list: () => Promise<unknown>; info: (family: string) => Promise<unknown> }; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets> };
 
 export function createApi(deps: Deps) {
   const mcpUrl = `http://127.0.0.1:${deps.port}/mcp`;
   const assets = deps.assets ?? createAssets({ root: deps.root });
-  return async (method: string, raw: unknown): Promise<{ body: unknown; mime?: string }> => {
+  return async (method: string, raw: unknown, signal?: AbortSignal): Promise<{ body: unknown; mime?: string }> => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('Expected JSON object');
     let a = raw as Record<string, unknown>;
     if (typeof a.file === 'string') {
@@ -40,8 +44,10 @@ export function createApi(deps: Deps) {
     }
     const str = (key: string) => { if (typeof a[key] !== 'string') throw Error(`Expected ${key}`); return a[key] as string; };
     const parent = (key: string) => a[key] === null || a[key] === undefined ? null : str(key);
+    if (method.startsWith('code/') && deps.code) return { body: await deps.code.call(method.slice(5),a) };
+    const agentUrl = a.profile === 'code' ? mcpUrl + '?profile=code' : mcpUrl;
     switch (method) {
-      case 'info.get': return { body: { version: deps.version ?? '0.0.0', system: deps.system, browser: chrome(), workspace: { id: 'local', name: basename(resolve(deps.root)), path: resolve(deps.root) }, port: deps.port, mcpUrl, clients: deps.agents.connect(mcpUrl), apps: deps.agents.apps(mcpUrl) } };
+      case 'info.get': return { body: { version: deps.version ?? '0.0.0', system: deps.system, browser: chrome(), workspace: { id: 'local', name: basename(resolve(deps.root)), path: resolve(deps.root) }, port: deps.port, mcpUrl: agentUrl, clients: deps.agents.connect(agentUrl), apps: deps.agents.apps(agentUrl) } };
       case 'report.logs': return { body: { text: recentLogs() } };
       case 'report.send': if (!deps.system) throw Error('Reports unavailable'); return { body: await sendReport(a, deps.system, recentLogs()) };
       case 'files.list': return { body: await deps.files.list() };
@@ -62,7 +68,7 @@ export function createApi(deps: Deps) {
       case 'files.archive': return { body: await deps.files.archive(str('file'), a.archived === true) };
       case 'files.reveal': return { body: await deps.files.reveal(str('file')) };
       case 'agents.list': return { body: deps.agents.list() };
-      case 'agents.connect': return { body: await deps.agents.register(str('id'), mcpUrl) };
+      case 'agents.connect': return { body: await deps.agents.register(str('id'), agentUrl) };
       case 'history.list': return { body: (await deps.open.get(str('file'))).history.list() };
       case 'history.diff': {
         const file = str('file'), turnId = str('turnId');
@@ -114,7 +120,8 @@ export function createApi(deps: Deps) {
         await entry.store.commit(humanActor, crypto.randomUUID(), async doc => {
           const set = Object.fromEntries(parsed.tokens.map(token => [token.name, token.value]));
           const meta = Object.fromEntries(parsed.tokens.filter(token => token.type).map(token => [token.name, { type: token.type }]));
-          const op = parseOperation('setTokens', { set, ...(Object.keys(meta).length ? { meta } : {}) }, humanActor);
+          const themes = Object.keys(parsed.themes).length ? parsed.themes : undefined;
+          const op = parseOperation('setTokens', { set, ...(Object.keys(meta).length ? { meta } : {}), ...(themes ? { themes } : {}) }, humanActor);
           if (!bind) return op;
           const next = structuredClone(doc);
           for (const [k, v] of Object.entries(set)) next.tokens[k] = v;
@@ -219,8 +226,94 @@ export function createApi(deps: Deps) {
         if (!deps.exporter) throw Error('Export unavailable');
         const format = str('format'); const scale = Number(a.scale ?? 1); const seconds = Number(a.seconds ?? 5);
         if (!['png', 'jpg', 'webp', 'pdf', 'svg', 'mp4', 'webm'].includes(format) || !Number.isFinite(scale) || scale <= 0 || scale > 4 || !Number.isFinite(seconds)) throw Error('Invalid export options');
-        const result = await deps.exporter.render(str('file'), str('nodeId'), format as ExportFormat, scale, seconds);
+        const opts = (typeof a.state === 'string' || typeof a.theme === 'string') ? { ...(typeof a.state === 'string' ? { state: a.state } : {}), ...(typeof a.theme === 'string' ? { theme: a.theme } : {}) } : undefined;
+        const result = await deps.exporter.render(str('file'), str('nodeId'), format as ExportFormat, scale, seconds, opts);
         return { body: result.bytes, mime: result.mime };
+      }
+      case 'comments.list': {
+        const file = str('file');
+        const status = a.status === undefined ? 'open' : str('status');
+        if (!['open', 'resolved', 'all'].includes(status)) throw Error('Invalid status');
+        if (isCodePath(file)) {
+          if (!deps.code) throw Error('Code projects unavailable');
+          const threads = await deps.code.call('comments', { file }) as { status: string }[];
+          return { body: status === 'all' ? threads : threads.filter(t => t.status === status) };
+        }
+        const entry = await deps.open.get(file);
+        const list = Object.values(entry.store.snapshot().comments).filter(c => status === 'all' || c.status === status);
+        return { body: list };
+      }
+      case 'tokens.get': {
+        const file = str('file');
+        const format = a.format === undefined ? 'json' : str('format');
+        if (!['json', 'css', 'tailwind', 'shadcn'].includes(format)) throw Error('Invalid format');
+        const doc = (await deps.open.get(file)).store.snapshot();
+        const entries = Object.entries(doc.tokens);
+        if (format === 'json') return { body: { tokens: doc.tokens, tokenMeta: doc.tokenMeta, ...(doc.themes ? { themes: doc.themes } : {}) } };
+        if (format === 'css') return { body: { css: [`:root {\n${entries.map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes)].join('\n\n') } };
+        if (format === 'shadcn') return { body: { css: formatShadcnTokensCss(entries, doc.tokenMeta, entries, doc.themes).css } };
+        return { body: { css: formatTailwindTokensCss(entries, doc.tokenMeta, entries, doc.themes).css } };
+      }
+      case 'wait': {
+        if (!deps.events) throw Error('Wait unavailable');
+        const targetFile = typeof a.file === 'string' && a.file ? a.file : undefined;
+        const timeoutMs = a.timeoutMs === undefined ? 1_800_000 : Number(a.timeoutMs);
+        if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 86_400_000) throw Error('timeoutMs must be 1 to 86400000');
+        const since = typeof a.since === 'string' && a.since ? a.since : undefined;
+        const anyEdit = a.anyEdit === true;
+        // Immediate check against comments created after `since` so callers never miss feedback between turns.
+        if (since) {
+          if (targetFile && isCodePath(targetFile) && deps.code) {
+            const threads = await deps.code.call('comments', { file: targetFile }) as { id: string; boardId: string; status: string; messages: { text: string; at: string }[] }[];
+            for (const t of threads) {
+              if (t.status !== 'open') continue;
+              const msg = t.messages.find(m => m.at > since);
+              if (msg) return { body: { timedOut: false, event: t.messages.length > 1 ? 'reply' : 'comment', file: targetFile, threadId: t.id, boardId: t.boardId, text: msg.text, at: msg.at } };
+            }
+          } else {
+            const filesToCheck = targetFile ? [targetFile] : deps.open.list();
+            for (const f of filesToCheck) {
+              if (isCodePath(f)) continue;
+              const doc = targetFile ? (await deps.open.get(f)).store.snapshot() : deps.open.current(f);
+              if (!doc) continue;
+              for (const c of Object.values(doc.comments)) {
+                if (c.status !== 'open') continue;
+                const msg = c.messages.find(m => m.author.kind === 'human' && m.at > since);
+                if (msg) return { body: { timedOut: false, event: c.messages.length > 1 ? 'reply' : 'comment', file: f, commentId: c.id, nodeId: c.nodeId, author: msg.author.name, text: msg.text, at: msg.at } };
+              }
+            }
+          }
+        }
+        if (signal?.aborted) throw signal.reason ?? Error('Aborted');
+        const hit = await new Promise<Record<string, unknown>>((resolve, reject) => {
+          const cleanup = () => { offCommit(); offCode(); clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+          const done = (payload: Record<string, unknown>) => { cleanup(); resolve(payload); };
+          const onAbort = () => { cleanup(); reject(signal?.reason ?? Error('Aborted')); };
+          const timer = setTimeout(() => done({ timedOut: true }), timeoutMs);
+          signal?.addEventListener('abort', onAbort, { once: true });
+          const offCommit = deps.events!.on('commit', ({ file, commit }) => {
+            if (targetFile && file !== targetFile) return;
+            if (commit.actor.kind !== 'human') return;
+            for (const patch of commit.patches) {
+              if (patch.path[0] === 'comments' && patch.op === 'add') {
+                const commentId = String(patch.path[1] ?? '');
+                const doc = deps.open.current(file);
+                const comment = doc?.comments[commentId];
+                const last = comment?.messages.at(-1);
+                if (patch.path.length === 2 || patch.path[2] === 'messages') {
+                  done({ timedOut: false, event: patch.path.length === 2 ? 'comment' : 'reply', file, rev: commit.rev, commentId, nodeId: comment?.nodeId, author: commit.actor.name, text: last?.text ?? '', at: last?.at ?? new Date().toISOString() });
+                  return;
+                }
+              }
+            }
+            if (anyEdit) done({ timedOut: false, event: 'edit', file, rev: commit.rev, label: commit.label, author: commit.actor.name, at: new Date().toISOString() });
+          });
+          const offCode = deps.events!.on('codeComment', ev => {
+            if (targetFile && ev.file !== targetFile) return;
+            done({ timedOut: false, event: ev.kind, file: ev.file, threadId: ev.threadId, boardId: ev.boardId, text: ev.text, at: ev.at });
+          });
+        });
+        return { body: hit };
       }
       case 'export.handoff': {
         const file = str('file'), nodeId = str('nodeId');

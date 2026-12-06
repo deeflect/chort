@@ -1,6 +1,7 @@
 import { ASSET_PATH, NOTE_MAX, SCHEMA_VERSION } from '../../shared/config.ts';
 import { isShader } from '../../shared/shader.ts';
 import { stateName } from '../../shared/states.ts';
+import { themeName } from '../../shared/tokens.ts';
 import type { Doc } from '../../shared/types.ts';
 
 const own = (o: object, key: string) => Object.hasOwn(o, key);
@@ -58,10 +59,18 @@ export function validate(doc: Doc): void {
     if (badGuides(node.guides) || badGrids(node.grids)) throw Error(`Invalid guides or grids at ${id}`);
     if (node.component !== undefined && (node.component !== true || node.type !== 'frame') || node.source !== undefined && typeof node.source !== 'string' || node.over !== undefined && (!Array.isArray(node.over) || node.over.some(item => typeof item !== 'string'))) throw Error(`Invalid component link at ${id}`);
     if (node.states !== undefined && (!record(node.states) || Object.entries(node.states).some(([name, pairs]) => !stateName(name) || !Array.isArray(pairs) || pairs.some(pair => !Array.isArray(pair) || pair.length !== 2 || pair.some(x => typeof x !== 'string')))) || node.state !== undefined && (typeof node.state !== 'string' || !stateName(node.state))) throw Error(`Invalid states at ${id}`);
+    if (node.theme !== undefined && (node.type !== 'frame' || typeof node.theme !== 'string' || !themeName(node.theme))) throw Error(`Invalid theme at ${id}`);
     for (const field of ['tag', 'text', 'svg', 'src', 'alt', 'inputType', 'placeholder'] as const) if (node[field] !== undefined && typeof node[field] !== 'string') throw new Error(`Invalid ${field} at ${id}`);
   }
   for (const [name, value] of Object.entries(doc.tokens)) if (!key(name) || !name.startsWith('--') || typeof value !== 'string') throw new Error(`Invalid token ${name}`);
   for (const [name, meta] of Object.entries(doc.tokenMeta)) if (!own(doc.tokens, name) || !record(meta) || meta.type !== undefined && typeof meta.type !== 'string' || meta.description !== undefined && typeof meta.description !== 'string') throw Error(`Invalid token meta ${name}`);
+  if (doc.themes !== undefined) {
+    if (!record(doc.themes)) throw new Error('Invalid themes');
+    for (const [theme, overrides] of Object.entries(doc.themes)) {
+      if (!key(theme) || !themeName(theme) || !record(overrides)) throw new Error(`Invalid theme ${theme}`);
+      for (const [name, value] of Object.entries(overrides)) if (!key(name) || !own(doc.tokens, name) || typeof value !== 'string') throw new Error(`Invalid theme token ${theme}.${name}`);
+    }
+  }
   for (const [id, comment] of Object.entries(doc.comments)) {
     if (!key(id) || !/^c[0-9a-z]+$/.test(id) || !record(comment) || comment.id !== id || (!own(doc.nodes, comment.nodeId) && !own(doc.pages, comment.nodeId)) || !record(comment.offset) || !Number.isFinite(comment.offset.x) || !Number.isFinite(comment.offset.y) || !['open', 'resolved'].includes(comment.status) || !Array.isArray(comment.messages)) throw new Error(`Invalid comment ${id}`);
     maxId = Math.max(maxId, parseInt(id.slice(1), 36));

@@ -5,7 +5,7 @@ import { setUi, useClient, useUi } from '../store.ts';
 import { Button, Field, IconButton, Keycap, Row } from '../ui/controls.tsx';
 import { Logo } from '../ui/Logo.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
-import { agentItems, Agents, useCopy, useInfo, type ClientRow } from '../ui/Agents.tsx';
+import { agentItems, Agents, shownClients, useCopy, useInfo, type ClientRow } from '../ui/Agents.tsx';
 import { Menu } from '../ui/Menu.tsx';
 import { openSettings } from '../ui/Settings.tsx';
 import { openReport } from '../ui/report/ReportHost.tsx';
@@ -55,7 +55,7 @@ export function Sidebar({ query, setQuery, rail, folders, searchRequest, onSearc
       {VIEWS.map(item => <Tooltip key={item.view} label={item.label}><span className="rail-slot"><Row compact icon={item.icon} label={item.label} selected={view === item.view} onClick={() => setUi({ view: item.view })} /></span></Tooltip>)}
     </div>
     <div className="rail-agents">
-      {info?.clients.map(row => <RailAgent key={row.id} row={row} seen={seen(row.id)} mcpUrl={info.mcpUrl} />)}
+      {info && shownClients(info, client.agents).map(row => <RailAgent key={row.id} row={row} seen={seen(row.id)} mcpUrl={info.mcpUrl} />)}
     </div>
     <div className="sidebar-footer rail-footer"><Tooltip label="Settings" keys={MAC ? '⌘,' : 'Ctrl ,'}><span className="rail-slot"><Row compact icon={Settings} label="Settings" onClick={() => openSettings()} /></span></Tooltip></div>
     {railSearch && <div className="rail-search">{field}</div>}

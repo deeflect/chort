@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launchBrowser } from '../src/core/worker/browser.ts';
-import { SNAPSHOT_LIMIT, snapshotPage } from '../src/core/worker/snapshot.ts';
+import { SNAPSHOT_LIMIT, digestPage, snapshotPage } from '../src/core/worker/snapshot.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==', 'base64');
 // The fixture pages are served by the test itself; nothing leaves the machine.
@@ -28,6 +28,30 @@ beforeAll(async () => {
     if (req.url === '/huge-svg') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<svg width="10" height="10">${'<rect width="1" height="1"/>'.repeat(SNAPSHOT_LIMIT + 1)}</svg>`); return; }
     if (req.url?.startsWith('/cross-private?port=')) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<img src="http://127.0.0.1:${new URL(req.url, base).searchParams.get('port')}/private.png" width="10" height="10">`); return; }
     if (req.url?.startsWith('/cross-ws?port=')) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<title>WS</title><main>Safe</main><script>new WebSocket('ws://127.0.0.1:${new URL(req.url, base).searchParams.get('port')}/private')</script>`); return; }
+    if (req.url === '/digest') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><html><head><title>Taste Demo</title><style>
+        :root { --accent: #2f5bff; --radius: 8px; }
+        @keyframes pulse { from { opacity: 0.6; } to { opacity: 1; } }
+        @keyframes unusedSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        body { margin: 0; background: #ffffff; color: #16171a; font-family: Georgia, serif; }
+        .cta { display: inline-block; padding: 12px 20px; border-radius: var(--radius); background: var(--accent); color: #ffffff; transition: background-color 120ms ease-out; animation: pulse 1s linear infinite; }
+        .cta:hover { background: #1d44d8; }
+        .banner { position: fixed; bottom: 0; left: 0; right: 0; height: 80px; background: #eee; }
+        .spacer { height: 1400px; }
+      </style></head><body>
+        <div class="banner" id="cookie-banner">We use cookies for privacy.<button onclick="this.parentElement.remove()">Accept all</button></div>
+        <main><h1 style="font-size:48px;line-height:1.1">Plan the work</h1><button class="cta">Get started</button><button id="ok">OK</button></main>
+        <div class="spacer"></div><p id="lazy"></p>
+        <script>window.addEventListener('scroll', () => { if (scrollY > 200) document.getElementById('lazy').textContent = 'Revealed on scroll'; });</script>
+      </body></html>`);
+      return;
+    }
+    if (req.url === '/canvas-heavy') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><html><body style="margin:0"><canvas width="800" height="600" style="display:block;width:800px;height:600px"></canvas></body></html>');
+      return;
+    }
     if (req.url === '/slow') return; // never answers
     res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGE);
   });
@@ -117,6 +141,29 @@ describe('page snapshot', () => {
     await expect(snapshotPage(browser, 'file:///etc/hosts')).rejects.toThrow(/http or https/);
     await expect(snapshotPage(browser, `${base}/`, 10)).rejects.toThrow(/320 to 3840/);
     await expect(snapshotPage(browser, 'http://127.0.0.1:1/')).rejects.toThrow(/failed to load/);
+    expect(browser.browserContexts()).toHaveLength(1);
+  }, 30000);
+
+  it('dismisses consent banners, settles lazy scroll content, warns on drawn surfaces, and extracts a measured digest with hover diffs', async () => {
+    const shot = await snapshotPage(browser, `${base}/digest`, 1280);
+    expect(shot.html).not.toContain('We use cookies');
+    expect(shot.html).toContain('Revealed on scroll');
+    expect(shot.html).toContain('OK');
+
+    const heavy = await snapshotPage(browser, `${base}/canvas-heavy`, 1280);
+    expect(heavy.warnings.some(w => /canvas, video or iframe/.test(w))).toBe(true);
+
+    const digest = await digestPage(browser, `${base}/digest`, 1280);
+    expect(digest.title).toBe('Taste Demo');
+    expect(digest.consentDismissed).toBe('Accept all');
+    expect(digest.rootVars).toEqual(expect.arrayContaining(['--accent: #2f5bff', '--radius: 8px']));
+    expect(digest.ink.map(i => i.value)).toContain('#16171a');
+    expect(digest.fill.map(f => f.value)).toContain('#2f5bff');
+    expect(digest.keyframes.join('\n')).toContain('pulse');
+    expect(digest.unusedKeyframes).toContain('unusedSpin');
+    const ctaHover = digest.hovers.find(h => h.label === 'Get started');
+    expect(ctaHover).toBeDefined();
+    expect(ctaHover?.changes.backgroundColor).toEqual(['rgb(47, 91, 255)', 'rgb(29, 68, 216)']);
     expect(browser.browserContexts()).toHaveLength(1);
   }, 30000);
 });

@@ -11,6 +11,7 @@ export type Node = {
   component?: true; source?: NodeId; over?: string[]; // local components: see src/core/doc/components.ts
   states?: Record<string, Style[]>; // per-state style deltas on a main's nodes, mirrored to its instances (src/shared/states.ts)
   state?: string; // instance roots only: the state this instance is shown in; instance-local
+  theme?: string; // frame nodes only: token theme override name (e.g. "dark"); omitted inherits parent/default
   guides?: Guide[]; grids?: LayoutGrid[]; // set on artboards (kept if the board is nested later): editor guides in board px and layout grids, document data, never CSS or output
 };
 export type Guide = { axis: 'x' | 'y'; at: number }; // x: a vertical line at that x; y: a horizontal one; whole px
@@ -24,6 +25,7 @@ export type Doc = {
   schema: number; nextId: number; pages: Record<string, Page>; nodes: Record<NodeId, Node>;
   dividers: Record<string, { id: string; order: string }>;
   tokens: Record<string, string>; tokenMeta: Record<string, { type?: string; description?: string }>;
+  themes?: Record<string, Record<string, string>>; // per-theme token overrides (keyed by theme slug, e.g. "dark")
   comments: Record<string, Comment>;
   brief?: string; // document-level brief: product context, visual direction and rules for agents and handoff
   thumbnail?: NodeId; // node shown as the file's thumbnail; missing or deleted falls back to the first artboard
@@ -35,5 +37,5 @@ export type Commit = {
 };
 export type Notice = { kind: 'instancesUpdated' | 'overridesLost' | 'instancesDetached'; component: NodeId; name: string; instances: number; roots: NodeId[]; layers?: string[] };
 export type Turn = { id: string; file: string; actor: Actor; startedAt: string; state: 'running' | 'idle'; status: 'drawing' | 'reading' | 'checking' | 'waiting'; artboards: NodeId[]; targets: NodeId[]; touched: Record<NodeId, string[] | '*'>; ended?: { at: string; by: 'done' | 'stopped' } };
-export type FileInfo = { file: string; name: string; parent: string | null; archived: boolean; modifiedAt: string; openedAt: string | null; pages: number; artboards: number; thumb: string | null; legacyFile?: string };
+export type FileInfo = { kind?: 'canvas' | 'code'; file: string; name: string; parent: string | null; archived: boolean; modifiedAt: string; openedAt: string | null; pages: number; artboards: number; thumb: string | null; legacyFile?: string };
 export type HistoryRow = { id: string; actor: Actor; startedAt: string; endedAt: string; summary: string; nodeCount: number; current: boolean };

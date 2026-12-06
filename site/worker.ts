@@ -4,6 +4,7 @@ import { validateReport } from '../src/shared/report.ts';
 export type Env = {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   REPORT_LIMIT: { limit: (options: { key: string }) => Promise<{ success: boolean }> };
+  REPORT_GLOBAL_LIMIT?: { limit: (options: { key: string }) => Promise<{ success: boolean }> };
   GITHUB_TOKEN: string;
   REPORT_REPO: string;
 };
@@ -43,7 +44,7 @@ export function issue(report: ReturnType<typeof parseReport>, ref: string, scree
 
 async function github(env: Env, method: string, path: string, body: unknown) {
   const response = await fetch(`https://api.github.com/repos/${env.REPORT_REPO}/${path}`, {
-    method, body: JSON.stringify(body),
+    method, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
     headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'chort-report', 'x-github-api-version': '2022-11-28' },
   });
   if (!response.ok) throw Error(`GitHub ${response.status}`);
@@ -54,6 +55,7 @@ export async function handleReport(request: Request, env: Env) {
   if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
   // Rate limit before reading a byte, then cap the body as it streams in.
   if (!(await env.REPORT_LIMIT.limit({ key: request.headers.get('cf-connecting-ip') ?? 'unknown' })).success) return json({ error: 'Too many reports, try again in a minute' }, 429);
+  if (env.REPORT_GLOBAL_LIMIT && !(await env.REPORT_GLOBAL_LIMIT.limit({ key: 'global' })).success) return json({ error: 'Too many reports, try again in a minute' }, 429);
   let report: ReturnType<typeof parseReport>;
   try {
     if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY) throw Error('Too large');

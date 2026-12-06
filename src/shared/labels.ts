@@ -25,6 +25,7 @@ export function label(op: Operation, doc: Doc): string {
     case 'pickState': return op.args.state ? `Showed state ${op.args.state}` : 'Showed default state';
     case 'resetOverrides': return 'Reset overrides';
     case 'setTokens': return 'Updated tokens';
+    case 'setTheme': return op.args.theme ? `Applied theme ${op.args.theme}` : 'Reset theme to default';
     case 'addPage': return `Added page ${op.args.name}`;
     case 'updatePage': return `Updated page ${doc.pages[op.args.id]?.name ?? op.args.id}`;
     case 'removePage': return `Deleted page ${doc.pages[op.args.id]?.name ?? op.args.id}`;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, CircleAlert, Copy, Plug } from 'lucide-react';
 import { setUi, useClient, useUi } from '../store.ts';
 import { createFile } from '../TabBar.tsx';
-import { useCopy, useInfo, type Info } from '../ui/Agents.tsx';
+import { shownClients, useCopy, useInfo, type Info } from '../ui/Agents.tsx';
 import { Button } from '../ui/controls.tsx';
 import { Glyph } from '../ui/glyph/Glyph.tsx';
 import { Logo } from '../ui/Logo.tsx';
@@ -76,7 +76,7 @@ export function Onboarding() {
         <span className="onb-glyph"><Glyph state="waiting" size={80} /></span>
         <div className="onb-copy"><h1>Bring your agent</h1><p>chort works with any agent that speaks MCP</p></div>
         <div className="onb-card">
-          {info?.clients.map(row => <OnboardingClientRow key={row.id} row={row} />)}
+          {info && shownClients(info, client.agents).map(row => <OnboardingClientRow key={row.id} row={row} />)}
           {info && <OtherRow url={info.mcpUrl} />}
         </div>
         <Next label="Continue" onClick={() => setStep(2)} />

@@ -1,6 +1,7 @@
 import type { Actor, Attachment, Doc, Node, NodeId, Notice, Style } from '../../shared/types.ts';
 import { authoredPx, BOARD_GAP_X, BOARD_GAP_Y, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard } from '../../shared/layout.ts';
 import { mainOf, shownState } from '../../shared/states.ts';
+import { themeName } from '../../shared/tokens.ts';
 import type { NewNode, Operation } from '../../shared/ops.ts';
 import type { Box } from '../../shared/worker.ts';
 import { childrenIndex, compareOrder, orderAfter, orderBetween, orderBetweenKeys, pageOrder } from './order.ts';
@@ -21,10 +22,10 @@ const copyStates = (states: NonNullable<Node['states']>) => Object.fromEntries(O
 // Editor-owned fields a replaced node keeps from its retained id unless the input sets them; one rule for the replace root and its descendants.
 const retained = (input: NewNode, before: Node | undefined): Partial<Node> => {
   const off = input.off ?? before?.off, exports = input.exports ?? before?.exports;
-  const states = input.states ?? before?.states, state = input.state ?? before?.state;
+  const states = input.states ?? before?.states, state = input.state ?? before?.state, theme = input.theme ?? before?.theme;
   const note = input.note ?? before?.note, locked = input.locked ?? before?.locked, guides = input.guides ?? before?.guides, grids = input.grids ?? before?.grids;
   const component = input.component ?? before?.component, source = input.source ?? before?.source, over = input.over ?? before?.over;
-  return { ...(off ? { off: off.map(pair => [...pair] as typeof pair) } : {}), ...(exports ? { exports: exports.map(item => ({ ...item })) } : {}), ...(states ? { states: copyStates(states) } : {}), ...(state ? { state } : {}), ...(note ? { note } : {}), ...(locked ? { locked } : {}), ...(guides ? { guides: guides.map(guide => ({ ...guide })) } : {}), ...(grids ? { grids: grids.map(grid => ({ ...grid })) } : {}), ...(component ? { component } : {}), ...(source ? { source } : {}), ...(over ? { over: [...over] } : {}) };
+  return { ...(off ? { off: off.map(pair => [...pair] as typeof pair) } : {}), ...(exports ? { exports: exports.map(item => ({ ...item })) } : {}), ...(states ? { states: copyStates(states) } : {}), ...(state ? { state } : {}), ...(theme ? { theme } : {}), ...(note ? { note } : {}), ...(locked ? { locked } : {}), ...(guides ? { guides: guides.map(guide => ({ ...guide })) } : {}), ...(grids ? { grids: grids.map(grid => ({ ...grid })) } : {}), ...(component ? { component } : {}), ...(source ? { source } : {}), ...(over ? { over: [...over] } : {}) };
 };
 const alloc = (doc: Doc, kind: 'n' | 'p' | 'c' | 'd') => `${kind}${(doc.nextId++).toString(36)}`;
 const descendants = (doc: Doc, id: string, index = childrenIndex(doc)): string[] => {
@@ -357,11 +358,50 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
           }
         }
         for (const token of Object.keys(doc.tokens)) doc.tokens[token] = replaceBinding(doc.tokens[token]);
+        if (doc.themes) for (const overrides of Object.values(doc.themes)) {
+          if (own(overrides, oldName)) { overrides[newName] = overrides[oldName]; delete overrides[oldName]; }
+          for (const token of Object.keys(overrides)) overrides[token] = replaceBinding(overrides[token]);
+        }
         for (const page of Object.values(doc.pages)) page.background = replaceBinding(page.background);
       }
-      for (const name of op.args.remove ?? []) { if (!safe(name)) throw new Error('Invalid token'); delete doc.tokens[name]; delete doc.tokenMeta[name]; }
+      for (const name of op.args.remove ?? []) {
+        if (!safe(name)) throw new Error('Invalid token');
+        delete doc.tokens[name]; delete doc.tokenMeta[name];
+        if (doc.themes) for (const overrides of Object.values(doc.themes)) delete overrides[name];
+      }
       for (const [name, value] of Object.entries(op.args.set ?? {})) { if (!safe(name) || !name.startsWith('--')) throw new Error('Invalid token'); doc.tokens[name] = value; }
       for (const [name, meta] of Object.entries(op.args.meta ?? {})) { if (!own(doc.tokens, name)) throw Error(`Unknown token: ${name}`); doc.tokenMeta[name] = meta; }
+      if (op.args.themes) {
+        for (const [theme, overrides] of Object.entries(op.args.themes)) {
+          if (!safe(theme) || !themeName(theme)) throw new Error(`Invalid theme: ${theme}`);
+          if (overrides === null) {
+            if (doc.themes) delete doc.themes[theme];
+            for (const node of Object.values(doc.nodes)) if (node.theme === theme) { delete node.theme; mark(result, node.id); }
+            continue;
+          }
+          doc.themes ??= {};
+          const bucket = doc.themes[theme] ??= {};
+          for (const [name, value] of Object.entries(overrides)) {
+            if (!safe(name) || !name.startsWith('--')) throw new Error(`Invalid token: ${name}`);
+            if (value === null) { delete bucket[name]; continue; }
+            if (!own(doc.tokens, name)) throw new Error(`Unknown token: ${name}`);
+            bucket[name] = value;
+          }
+        }
+        if (doc.themes && !Object.keys(doc.themes).length) delete doc.themes;
+      }
+      break;
+    }
+    case 'setTheme': {
+      const theme = op.args.theme;
+      if (theme !== null && (!safe(theme) || !themeName(theme))) throw new Error(`Invalid theme: ${theme}`);
+      for (const id of op.args.ids) {
+        const node = need(doc.nodes, id, unknownNode);
+        if (node.type !== 'frame') throw new Error(`Only frames can carry a theme: ${id}`);
+        if (theme === null) delete node.theme;
+        else node.theme = theme;
+        mark(result, id);
+      }
       break;
     }
     case 'addPage': {
@@ -520,6 +560,9 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
             if (field === 'nodes') mark(result, key);
           }
         }
+      }
+      if (!sameValue(target.themes, doc.themes)) {
+        if (target.themes === undefined) delete doc.themes; else doc.themes = structuredClone(target.themes);
       }
       if (target.brief !== doc.brief) {
         if (target.brief === undefined) delete doc.brief; else doc.brief = target.brief;

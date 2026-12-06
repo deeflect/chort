@@ -67,6 +67,7 @@ export const examples: Record<string, Json> = {
   import_tokens: { css: ':root { --color-surface: #ffffff; --radius-sm: 6px; }' },
   compare_url: { nodeId: 'n2', url: 'https://example.com' },
   import_paper: { content: '<div layer-name="Card" style={{ width: "320px", padding: "16px" }}><p>Hello</p></div>' },
+  search_icons: { query: 'arrow', prefix: 'lucide', limit: 2 },
 };
 // Examples whose arguments depend on runtime state (random turn ids); the test checks these against their schema only.
 export const schemaOnlyExamples = new Set(['restore_checkpoint', 'compare_url']);

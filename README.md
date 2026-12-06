@@ -13,7 +13,7 @@ The beta is free, with no account or call limits.
 
 Grab the latest signed & notarized macOS beta installer from **[GitHub Releases](https://github.com/deeflect/chort/releases/latest)**:
 
-- **macOS (Apple silicon):** `chort-0.1.16-mac-arm64.dmg`
+- **macOS (Apple silicon):** `chort-0.1.17-mac-arm64.dmg`
 
 Automatic updates are built in and pull directly from this repository's GitHub Releases (`chort → Check for Updates…`).
 
@@ -40,18 +40,22 @@ Open `http://127.0.0.1:4117/`. The workspace directory holds your designs. Set `
 
 ## MCP setup
 
-In the desktop app, open **Settings → Agents** to connect Claude Code or Codex and install the bundled skill. Start a new agent session and keep chort open. For a source checkout, run the command for your client while the server is running:
+In the desktop app, open **Settings → Agents** to connect Claude Code, Codex, Antigravity, Grok Build, OpenCode, or Gemini CLI and install the bundled skill. Start a new agent session and keep chort open. For a source checkout, run the command for your client while the server is running:
 
 ```sh
 claude mcp add --scope user --transport http chort http://127.0.0.1:4117/mcp/claude-code
 codex mcp add chort --url http://127.0.0.1:4117/mcp/codex
+agy mcp add --type http chort http://127.0.0.1:4117/mcp/antigravity
+grok mcp add --scope user --transport http chort http://127.0.0.1:4117/mcp/grok
+opencode mcp add --global --url http://127.0.0.1:4117/mcp/opencode chort
+gemini mcp add --scope user --transport http chort http://127.0.0.1:4117/mcp/gemini-cli
 ```
 
 Other HTTP MCP clients can connect to `http://127.0.0.1:4117/mcp`. The [agent guide](skills/chort/SKILL.md) walks through creating, inspecting, and exporting a board.
 
 ## Build a DMG
 
-On Apple silicon macOS, run `npm ci` and `npm run app:build`. The local installer is written to `release/chort-0.1.16-mac-arm64.dmg`. Automatic updates require a signed release. See [macOS updates](docs/mac-updates.md).
+On Apple silicon macOS, run `npm ci` and `npm run app:build`. The local installer is written to `release/chort-0.1.17-mac-arm64.dmg`. Automatic updates require a signed release. See [macOS updates](docs/mac-updates.md).
 
 ## Tests
 

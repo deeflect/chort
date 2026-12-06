@@ -76,3 +76,17 @@ test('next default name is claimed directly, without a full listing per collisio
   expect((await files.create()).file).toBe('Untitled 6.chort');
   expect(error).not.toHaveBeenCalled();
 });
+
+test('duplicate filters relative to the bundle, not ancestor directories named dist or .cache', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'chort-audit-dist-')); roots.push(base);
+  const root = join(base, 'dist', 'ws');
+  await mkdir(root, { recursive: true });
+  const state = createWorkspaceState(root); await state.load();
+  const files = createFiles({ root, state, events: createEvents() });
+  await files.create('Alpha');
+  await mkdir(join(root, 'Alpha.chort', '.cache'), { recursive: true });
+  await writeFile(join(root, 'Alpha.chort', '.cache', 'thumb.webp'), 'x');
+  const copy = await files.duplicate('Alpha.chort');
+  expect(copy.file).toBe('Alpha copy.chort');
+  expect(await stat(join(root, copy.file, '.cache')).then(() => true, () => false)).toBe(false);
+});

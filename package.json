@@ -3,7 +3,7 @@
   "productName": "chort",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "type": "module",
   "main": "electron/main.mjs",
   "engines": {
@@ -21,25 +21,29 @@
     "check:fidelity": "node --experimental-strip-types tools/fidelity.ts",
     "check:tailwind": "node --experimental-strip-types tools/check-tailwind.ts",
     "bench:canvas": "npm run build && node --experimental-strip-types bench/canvas.ts",
-    "build:core": "rolldown src/core/main.ts -p node -f esm -e vite -e puppeteer-core -e ws --no-codeSplitting -o dist-core/core.mjs && node -e \"const fs = require('node:fs'), p = JSON.parse(fs.readFileSync('package.json', 'utf8')); try { p.commit = require('node:child_process').execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(); } catch {} fs.writeFileSync('dist-core/package.json', JSON.stringify(p, null, 2))\"",
+    "build:core": "rolldown src/core/main.ts -p node -f esm -e typescript -e vite -e puppeteer-core -e ws --no-codeSplitting -o dist-core/core.mjs && rolldown src/core/code/runner.ts -p node -f esm -e typescript --no-codeSplitting -o dist-core/code-runner.mjs && node -e \"const fs = require('node:fs'), p = JSON.parse(fs.readFileSync('package.json', 'utf8')); try { p.commit = require('node:child_process').execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(); } catch {} fs.writeFileSync('dist-core/package.json', JSON.stringify(p, null, 2))\"",
     "app:dev": "npm run build && npm run build:core && electron .",
     "app:build": "npm run build && npm run build:core && node tools/prepare-renderer.mjs && electron-builder --mac",
-    "app:release:mac": "bash tools/release-mac.sh"
+    "app:release:mac": "bash tools/release-mac.sh",
+    "check:code": "node --experimental-strip-types tools/code-smoke.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
-    "dompurify": "^3.0.0",
+    "dompurify": "^3.5.1",
     "fractional-indexing": "^4.0.0",
     "lucide-react": "^1.73.0",
+    "magic-string": "^1.4.5",
     "mutative": "^2.0.2",
     "pixelmatch": "^8.0.0",
     "pngjs": "^7.0.0",
+    "postcss": "^8.5.33",
     "puppeteer-core": "^25.17.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "typescript": "^5.0.0",
     "ws": "^8.23.0",
     "zod": "^4.6.7"
   },
@@ -56,16 +60,15 @@
     "electron": "^45.3.2",
     "electron-builder": "^26.18.0",
     "tailwindcss": "^4.3.5",
-    "typescript": "^5.0.0",
     "vite": "^8.3.8",
     "vitest": "^5.1.0"
   },
   "overrides": {
     "app-builder-lib": {
-      "minimatch@^10.2.5": "11.0.1"
+      "minimatch@^10.2.5": "^11.0.10"
     },
     "@electron/universal": {
-      "minimatch@^9.0.3": "11.0.1"
+      "minimatch@^9.0.3": "^11.0.10"
     }
   },
   "build": {
@@ -78,7 +81,8 @@
       "LICENSE",
       "electron/**",
       "dist-core/core.mjs",
-      "!node_modules/{lucide-react,react,react-dom,dompurify,@fontsource-variable,@types}/**"
+      "!node_modules/{lucide-react,react,react-dom,dompurify,@fontsource-variable,@types}/**",
+      "dist-core/code-runner.mjs"
     ],
     "extraResources": [
       {
@@ -96,6 +100,14 @@
       {
         "from": "build/chromium",
         "to": "chromium"
+      },
+      {
+        "from": "templates/code",
+        "to": "templates/code"
+      },
+      {
+        "from": "bin/chort.mjs",
+        "to": "bin/chort"
       }
     ],
     "npmRebuild": false,
@@ -137,6 +149,9 @@
         }
       ]
     }
+  },
+  "bin": {
+    "chort": "bin/chort.mjs"
   },
   "repository": "https://github.com/deeflect/chort",
   "homepage": "https://chort.design",

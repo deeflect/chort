@@ -37,7 +37,10 @@ async function setup() {
     fontFamilies: vi.fn(async () => ['Inter']), imageJpeg: vi.fn(async () => ({ data: 'AA==', width: 2, height: 1 })), combinedPdf: vi.fn(async () => Uint8Array.from([37, 80, 68, 70])),
     textValues: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, 'Title']))),
     check: vi.fn(async () => ({ issues: [] })), rect: vi.fn(async () => ({ x: 0, y: 0, width: 200, height: 50 })),
-    capture: vi.fn(async () => ({ bytes: Uint8Array.from([137, 80, 78, 71]), mime: 'image/png' })), record: vi.fn(async (_n: string, format: string) => ({ bytes: Uint8Array.from([0]), mime: `video/${format}` })),
+    measureContent: vi.fn(async () => ({ width: 200, height: 120 })),
+    capture: vi.fn(async () => ({ bytes: Uint8Array.from([137, 80, 78, 71]), mime: 'image/png' })),
+    captureSheet: vi.fn(async () => ({ bytes: Uint8Array.from([137, 80, 78, 71]), mime: 'image/png', width: 420, height: 140 })),
+    record: vi.fn(async (_n: string, format: string) => ({ bytes: Uint8Array.from([0]), mime: `video/${format}` })),
     close: vi.fn(async () => {}),
   };
   const snapshot = vi.fn(async (url: string, width: number) => ({ html: `<div>${url}</div>`, title: 'Example', width, height: 700, warnings: [] }));
@@ -47,7 +50,7 @@ async function setup() {
   const agents = createAgents({ events, state });
   const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
   const assets = createAssets({ root, fetch: (async () => new Response(png, { headers: { 'content-type': 'image/png' } })) as typeof fetch, resolveHost: async () => ['93.184.215.14'] });
-  const registry = createToolRegistry({ files, open, focus, turns, agents, workers: { get: () => stage, snapshot } as any, assets, fonts: { info: async (family: string) => ({ family, source: 'catalogue', weights: [400], styles: ['normal'], files: [] }) } as any, exporter: createExporter({ capture: async () => ({ bytes: Uint8Array.from([1, 2]), mime: 'image/png' }) }) });
+  const registry = createToolRegistry({ files, open, focus, turns, agents, workers: { get: () => stage, snapshot } as any, assets, fonts: { info: async (family: string) => ({ family, source: 'catalogue', weights: [400], styles: ['normal'], files: [] }) } as any, icons: { lookup: async () => ({ total: 1, icons: [{ id: 'lucide:arrow-right', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M5 12h14"/></svg>' }] }) }, exporter: createExporter({ capture: async () => ({ bytes: Uint8Array.from([1, 2]), mime: 'image/png' }) }) });
   const call = (name: string, args: Record<string, unknown> = {}) => registry.call(name, args, 'Codex');
   const close = async () => { turns.close(); await open.close(); };
   return { files, open, focus, registry, call, close };

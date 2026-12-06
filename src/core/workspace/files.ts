@@ -1,7 +1,8 @@
 import { cp, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { FileInfo } from '../../shared/types.ts';
-import { DOCUMENT_SUFFIX, LEGACY_DOCUMENT_SUFFIX, isDocumentPath, stripDocumentSuffix } from '../../shared/document-path.ts';
+import { readManifest } from '../code/manifest.ts';
+import { CODE_SUFFIX, isCodePath, bundleSuffix, DOCUMENT_SUFFIX, LEGACY_DOCUMENT_SUFFIX, isDocumentPath, stripDocumentSuffix } from '../../shared/document-path.ts';
 import { emptyDoc } from '../doc/migrate.ts';
 import { createTemplateDoc, type TemplateId } from '../templates.ts';
 import { orderAfter } from '../doc/order.ts';
@@ -43,7 +44,7 @@ export function createFiles(deps: Deps) {
   };
   const parentOf = (resource: string) => { const parent = dirname(resource); return parent === '.' || parent === 'archive' ? null : parent; };
   const archiveOf = (resource: string) => resource.startsWith('archive/');
-  const isBundle = async (dir: string, name: string) => name.endsWith(LEGACY_DOCUMENT_SUFFIX) ||
+  const isBundle = async (dir: string, name: string) => isCodePath(name) || name.endsWith(LEGACY_DOCUMENT_SUFFIX) ||
     name.endsWith(DOCUMENT_SUFFIX) && await exists(join(dir, 'doc.json'));
   const folderPath = (folder: string) => {
     if (!validPath(folder)) throw Error('Invalid folder path');
@@ -89,8 +90,9 @@ export function createFiles(deps: Deps) {
     const entry = await lstat(dir);
     if (!entry.isDirectory() || entry.isSymbolicLink()) throw Error('Unsafe workspace path');
     await contained(dir);
-    const docPath = await contained(join(dir, 'doc.json'));
-    if (!(await lstat(join(dir, 'doc.json'))).isFile()) throw Error('Unsafe workspace path');
+    const filename = isCodePath(file) ? 'chort.json' : 'doc.json';
+    const docPath = await contained(join(dir, filename));
+    if (!(await lstat(join(dir, filename))).isFile()) throw Error('Unsafe workspace path');
     return { dir, docPath };
   }
   // Exact paths win for legacy documents left in place, including conflicting or unsafe entries.
@@ -161,16 +163,25 @@ export function createFiles(deps: Deps) {
     const stats = await stat(docPath);
     const key = `${stats.ino}:${stats.mtimeMs}:${stats.size}`;
     let count = counts.get(file);
-    if (count?.key !== key) {
+    if (count?.key !== key && isCodePath(file)) {
+      const manifest = await readManifest(docPath);
+      count = { key, pages: 1, artboards: manifest.boards.length };
+      counts.set(file, count);
+    } else if (count?.key !== key) {
       const doc = await createDocumentFile(docPath).load();
       count = { key, pages: Object.values(doc.pages).filter(page => !page.archive).length, artboards: Object.values(doc.nodes).filter(node => Object.hasOwn(doc.pages, node.parent) && !doc.pages[node.parent].archive).length };
       counts.set(file, count);
     }
-    let thumb: string | null = null;
-    try { await contained(join(dir, '.cache', 'thumb.webp')); thumb = `/api/thumb?file=${encodeURIComponent(file)}`; } catch { /* no cached thumbnail */ }
+    let thumb: string | null = null, thumbMtime = 0;
+    try {
+      const thumbPath = await contained(join(dir, '.cache', 'thumb.webp'));
+      thumbMtime = (await stat(thumbPath)).mtimeMs;
+      thumb = `/api/thumb?file=${encodeURIComponent(file)}`;
+    } catch { /* no cached thumbnail */ }
     const legacy = stripDocumentSuffix(file) + LEGACY_DOCUMENT_SUFFIX;
-    const legacyFile = file !== legacy && await resolveFileId(legacy) === file ? legacy : undefined;
-    return { file, name: nameOf(file), parent: parentOf(file), archived: archiveOf(file), modifiedAt: stats.mtime.toISOString(), openedAt: deps.state.get().opened[file] ?? null, pages: count.pages, artboards: count.artboards, thumb, ...(legacyFile && { legacyFile }) };
+    const legacyFile = !isCodePath(file) && file !== legacy && await resolveFileId(legacy) === file ? legacy : undefined;
+    const modifiedAt = new Date(Math.max(stats.mtimeMs, thumbMtime)).toISOString();
+    return { ...(isCodePath(file) && { kind: 'code' as const }), file, name: nameOf(file), parent: parentOf(file), archived: archiveOf(file), modifiedAt, openedAt: deps.state.get().opened[file] ?? null, pages: count.pages, artboards: count.artboards, thumb, ...(legacyFile && { legacyFile }) };
   }
   async function list(): Promise<FileInfo[]> {
     const entries: string[] = [], folders: string[] = [];
@@ -212,7 +223,7 @@ export function createFiles(deps: Deps) {
       const item = byId.get(id);
       if (!item) throw Error(`Unknown resource: ${id}`);
       if (item.archived && targetParent !== null && targetParent !== 'archive' && !(renamed !== undefined && targetParent === dirname(id))) throw Error('Restore resource before moving into a folder');
-      const name = renamed === undefined ? basename(id) : item.type === 'file' ? `${renamed}${DOCUMENT_SUFFIX}` : renamed;
+      const name = renamed === undefined ? basename(id) : item.type === 'file' ? `${renamed}${bundleSuffix(id)}` : renamed;
       if (item.type === 'file' ? !validName(stripDocumentSuffix(name)) : !validName(name) || renamed !== undefined && isDocumentPath(name)) throw Error('Invalid resource name');
       const to = targetParent === 'archive' ? `archive/${renamed === undefined ? id.replace(/^archive\//, '') : name}` : item.archived && targetParent === null ? id.slice('archive/'.length) : `${targetParent ? `${targetParent}/` : ''}${name}`;
       if (item.type === 'folder' && to !== id && to.startsWith(`${id}/`)) throw Error('Cannot move folder into itself');
@@ -255,11 +266,11 @@ export function createFiles(deps: Deps) {
     });
   }
   // Exclusive mkdir claims the destination atomically; EEXIST (including a case-only alias or an unreadable file) means occupied.
-  async function claim(prefix: string, name: string, next?: (i: number) => string) {
+  async function claim(prefix: string, name: string, next?: (i: number) => string, suffix = DOCUMENT_SUFFIX) {
     for (let i = 2, candidate = name; ; candidate = next!(i++)) {
-      const file = `${prefix}${candidate}${DOCUMENT_SUFFIX}`;
+      const file = `${prefix}${candidate}${suffix}`;
       try {
-        if (!await exists(path(`${prefix}${candidate}${LEGACY_DOCUMENT_SUFFIX}`))) { await mkdir(path(file)); return file; }
+        if (suffix === CODE_SUFFIX || !await exists(path(`${prefix}${candidate}${LEGACY_DOCUMENT_SUFFIX}`))) { await mkdir(path(file)); return file; }
         if (!next) throw Error('File already exists');
       }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !next) throw (error as NodeJS.ErrnoException).code === 'EEXIST' ? Error('File already exists') : error; }
@@ -309,8 +320,19 @@ export function createFiles(deps: Deps) {
     return deps.exclusive ? deps.exclusive(file, action) : action();
   }
   return {
+    async createCode(name: string, template: string) {
+      if (!validName(name)) throw Error('Invalid file name');
+      const file = await claim('', name, undefined, CODE_SUFFIX);
+      try {
+        await cp(template, path(file), { recursive: true });
+        await writeFile(join(path(file), '.gitignore'), 'node_modules/\ndist/\n.cache/\n');
+        const result = await info(file);
+        deps.events.emit('files', {});
+        return result;
+      } catch (error) { await rm(path(file), { recursive: true, force: true }); throw error; }
+    },
     path, list, info, located, create, listResources, createFolder, moveResources, resolveFileId, upgradeLegacyDocuments,
-    async rename(file: string, name: string) { if (!validName(name)) throw Error('Invalid file name'); return move(file, `${dirname(file) === '.' ? '' : `${dirname(file)}/`}${name}${DOCUMENT_SUFFIX}`); },
+    async rename(file: string, name: string) { if (!validName(name)) throw Error('Invalid file name'); return move(file, `${dirname(file) === '.' ? '' : `${dirname(file)}/`}${name}${bundleSuffix(file)}`); },
     async archive(file: string, archived: boolean) { return move(file, `${archived ? 'archive/' : ''}${file.replace(/^archive\//, '')}`); },
     async duplicate(file: string, requested?: string, parent?: string) {
       const action = async () => {
@@ -321,8 +343,9 @@ export function createFiles(deps: Deps) {
       const target = parent ?? (dirname(file) === '.' ? '' : dirname(file));
       const prefix = target ? `${target}/` : '';
       await safeParent(path(`${prefix}${base}${DOCUMENT_SUFFIX}`));
-      const to = await claim(prefix, requested ?? base, requested === undefined ? i => `${base} ${i}` : undefined);
-      try { await cp(path(file), path(to), { recursive: true, filter: source => !source.split(sep).some(part => part === '.history' || part === '.cache') }); }
+      const to = await claim(prefix, requested ?? base, requested === undefined ? i => `${base} ${i}` : undefined, bundleSuffix(file));
+      const srcRoot = path(file);
+      try { await cp(srcRoot, path(to), { recursive: true, filter: source => !relative(srcRoot, source).split(sep).some(part => part === '.history' || part === '.cache' || isCodePath(file) && (part === 'node_modules' || part === 'dist')) }); }
       catch (error) { await rm(path(to), { recursive: true, force: true }); throw error; }
       deps.events.emit('files', {});
       return info(to);

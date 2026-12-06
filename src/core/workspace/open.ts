@@ -1,3 +1,4 @@
+import { isCodePath } from '../../shared/document-path.ts';
 import { join } from 'node:path';
 import type { Doc, Patch } from '../../shared/types.ts';
 import { createDocumentFile } from '../doc/file.ts';
@@ -44,6 +45,7 @@ export function createOpenDocuments(deps: Deps) {
     }, UNLOAD_IDLE));
   }
   async function load(file: string) {
+    if (isCodePath(file)) throw Error('Open this project with code/open');
     await deps.files.info(file);
     let store: ReturnType<typeof createStore>;
     let currentFile = file;

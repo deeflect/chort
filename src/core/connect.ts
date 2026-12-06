@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, constants, readdirSync } from 'node:fs';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
 export type ConnectOutcome = { outcome: 'connected' | 'already' | 'missing' | 'failed'; message?: string };
@@ -12,8 +12,34 @@ type Deps = { env?: NodeJS.ProcessEnv; home?: string; exists?: (path: string) =>
 
 const executable = (path: string) => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } };
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-const sameEndpoint = (saved: string | undefined, requested: string | undefined) => !!saved && !!requested && (saved === requested || saved === requested.replace(/\/(?:claude-code|codex)$/, ''));
+const sameEndpoint = (saved: string | undefined, requested: string | undefined) => !!saved && !!requested && (saved === requested || saved === requested.replace(/\/(?:claude-code|claude|codex|antigravity|grok|opencode|gemini-cli)$/, ''));
+const requestedUrl = (args: string[]) => args.find(arg => /^https?:\/\//i.test(arg));
 const claudeConfigFile = (env: NodeJS.ProcessEnv, home: string) => join(env.CLAUDE_CONFIG_DIR || home, '.claude.json');
+const xdgConfig = (env: NodeJS.ProcessEnv, home: string) => env.XDG_CONFIG_HOME || join(home, '.config');
+const agyConfigFiles = (home: string) => [join(home, '.gemini/config/mcp_config.json'), join(home, '.gemini/antigravity/mcp_config.json')];
+const grokConfigFile = (home: string) => join(home, '.grok/config.toml');
+const opencodeConfigFile = (env: NodeJS.ProcessEnv, home: string) => join(xdgConfig(env, home), 'opencode/opencode.json');
+const geminiConfigFile = (home: string) => join(home, '.gemini/settings.json');
+function tomlServerUrl(toml: string, name: string): string | undefined {
+  const section = new RegExp(`^\\s*\\[mcp_servers\\.(?:${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|"${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}")\\]\\s*$`, 'm');
+  const match = section.exec(toml);
+  if (!match) return undefined;
+  const rest = toml.slice(match.index + match[0].length);
+  const next = rest.search(/^\s*\[/m);
+  const body = next < 0 ? rest : rest.slice(0, next);
+  return /^\s*url\s*=\s*["']([^"']+)["']/m.exec(body)?.[1];
+}
+function skillConfigDir(bin: string, env: NodeJS.ProcessEnv, home: string): string | null {
+  switch (bin) {
+    case 'codex': return env.CODEX_HOME || join(home, '.codex');
+    case 'claude': return env.CLAUDE_CONFIG_DIR || join(home, '.claude');
+    case 'agy': return join(home, '.gemini/config');
+    case 'grok': return join(home, '.grok');
+    case 'opencode': return join(xdgConfig(env, home), 'opencode');
+    case 'gemini': return join(home, '.gemini');
+    default: return null;
+  }
+}
 
 function versionBins(base: string, ...tail: string[]): string[] {
   try {
@@ -59,7 +85,7 @@ export function resolveBin(bin: string, env: NodeJS.ProcessEnv, home: string, ex
 
 // cmd.exe needs an outer quote around the whole command to keep a quoted .cmd path with spaces intact.
 export function windowsCommand(path: string, args: string[]): string {
-  if (/["%!^\r\n]/.test(path) || args.some(arg => !/^[a-z0-9:/._-]+$/i.test(arg))) throw Error('Unsafe CLI command');
+  if (/["%!^\r\n]/.test(path) || args.some(arg => !/^[a-z0-9:/._-]+(?:\?profile=code)?$/i.test(arg))) throw Error('Unsafe CLI command');
   return `""${path}" ${args.join(' ')}"`;
 }
 
@@ -86,12 +112,14 @@ export async function runConnect(spec: { bin: string; args: string[] }, deps: De
   let outcome: ConnectOutcome = { outcome: 'connected' };
   const batch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(path);
   const invoke = (args: string[]) => exec(batch ? process.env.ComSpec ?? 'cmd.exe' : path, batch ? ['/d', '/v:off', '/s', '/c', windowsCommand(path, args)] : args, { ...options, windowsVerbatimArguments: batch });
-  // Codex replaces an existing server on add; check first so a user's configuration survives.
+  // Check existing server configs before running add so an existing differing URL is never silently overwritten.
+  const names = spec.args.includes('chort-code') ? ['chort-code'] : ['chort', 'aiui'];
+  const targetUrl = requestedUrl(spec.args);
   if (spec.bin === 'codex') {
-    for (const name of ['chort', 'aiui']) {
+    for (const name of names) {
       try {
         const existing = JSON.parse((await invoke(['mcp', 'get', name, '--json'])).stdout) as { transport?: { url?: string } };
-        if (!sameEndpoint(existing.transport?.url, spec.args.at(-1))) return { outcome: 'failed', message: `Existing ${name} URL differs. Run codex mcp remove ${name}, then retry Add.` };
+        if (!sameEndpoint(existing.transport?.url, targetUrl)) return { outcome: 'failed', message: `Existing ${name} URL differs. Run codex mcp remove ${name}, then retry Add.` };
         outcome = { outcome: 'already' };
         break;
       } catch (raw) {
@@ -104,12 +132,61 @@ export async function runConnect(spec: { bin: string; args: string[] }, deps: De
   if (spec.bin === 'claude' && outcome.outcome !== 'already') {
     try {
       const saved = JSON.parse(await readFile(claudeConfigFile(env, home), 'utf8')) as { mcpServers?: Record<string, { url?: string }> };
-      const name = saved.mcpServers?.chort ? 'chort' : saved.mcpServers?.aiui ? 'aiui' : null;
+      const name = names.find(name => saved.mcpServers?.[name]);
       if (name) {
-        if (!sameEndpoint(saved.mcpServers![name].url, spec.args.at(-1))) return { outcome: 'failed', message: `Existing ${name} URL differs. Run claude mcp remove ${name} -s user, then retry Add.` };
+        if (!sameEndpoint(saved.mcpServers![name].url, targetUrl)) return { outcome: 'failed', message: `Existing ${name} URL differs. Run claude mcp remove ${name} -s user, then retry Add.` };
         outcome = { outcome: 'already' };
       }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { outcome: 'failed', message: 'Could not check existing Claude Code MCP server' }; }
+  }
+  if (spec.bin === 'agy' && outcome.outcome !== 'already') {
+    for (const file of agyConfigFiles(home)) {
+      try {
+        const saved = JSON.parse(await readFile(file, 'utf8')) as { mcpServers?: Record<string, { url?: string; serverUrl?: string }> };
+        const name = names.find(name => saved.mcpServers?.[name]);
+        if (name) {
+          const entry = saved.mcpServers![name];
+          if (!sameEndpoint(entry.url ?? entry.serverUrl, targetUrl)) return { outcome: 'failed', message: `Existing ${name} URL differs. Run agy mcp remove ${name}, then retry Add.` };
+          outcome = { outcome: 'already' };
+          break;
+        }
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { outcome: 'failed', message: 'Could not check existing Antigravity MCP server' }; }
+    }
+  }
+  if (spec.bin === 'grok' && outcome.outcome !== 'already') {
+    try {
+      const toml = await readFile(grokConfigFile(home), 'utf8');
+      for (const name of names) {
+        const savedUrl = tomlServerUrl(toml, name);
+        if (savedUrl !== undefined) {
+          if (!sameEndpoint(savedUrl, targetUrl)) return { outcome: 'failed', message: `Existing ${name} URL differs. Run grok mcp remove ${name}, then retry Add.` };
+          outcome = { outcome: 'already' };
+          break;
+        }
+      }
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { outcome: 'failed', message: 'Could not check existing Grok Build MCP server' }; }
+  }
+  if (spec.bin === 'opencode' && outcome.outcome !== 'already') {
+    try {
+      const saved = JSON.parse(await readFile(opencodeConfigFile(env, home), 'utf8')) as { mcp?: { servers?: Record<string, { url?: string }> } & Record<string, { url?: string }> };
+      const servers = saved.mcp?.servers ?? saved.mcp;
+      const name = names.find(name => servers && typeof servers[name] === 'object' && servers[name]?.url);
+      if (name) {
+        if (!sameEndpoint(servers![name].url, targetUrl)) return { outcome: 'failed', message: `Existing ${name} URL differs in opencode.json. Update or remove it, then retry Add.` };
+        outcome = { outcome: 'already' };
+      }
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { outcome: 'failed', message: 'Could not check existing OpenCode MCP server' }; }
+  }
+  if (spec.bin === 'gemini' && outcome.outcome !== 'already') {
+    try {
+      const saved = JSON.parse(await readFile(geminiConfigFile(home), 'utf8')) as { mcpServers?: Record<string, { httpUrl?: string; url?: string }> };
+      const name = names.find(name => saved.mcpServers?.[name]);
+      if (name) {
+        const entry = saved.mcpServers![name];
+        if (!sameEndpoint(entry.httpUrl ?? entry.url, targetUrl)) return { outcome: 'failed', message: `Existing ${name} URL differs. Run gemini mcp remove ${name} -s user, then retry Add.` };
+        outcome = { outcome: 'already' };
+      }
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { outcome: 'failed', message: 'Could not check existing Gemini CLI MCP server' }; }
   }
   try {
     if (outcome.outcome !== 'already') await invoke(spec.args);
@@ -121,8 +198,8 @@ export async function runConnect(spec: { bin: string; args: string[] }, deps: De
     const text = `${error.stderr ?? ''}\n${error.stdout ?? ''}`;
     if (/already exists/i.test(text)) {
       try {
-        const saved = JSON.parse(await readFile(claudeConfigFile(env, home), 'utf8')) as { mcpServers?: { chort?: { url?: string } } };
-        if (!sameEndpoint(saved.mcpServers?.chort?.url, spec.args.at(-1))) return { outcome: 'failed', message: 'Existing chort URL differs. Run claude mcp remove chort -s user, then retry Add.' };
+        const saved = JSON.parse(await readFile(claudeConfigFile(env, home), 'utf8')) as { mcpServers?: Record<string,{ url?: string }> };
+        if (!sameEndpoint(saved.mcpServers?.[names[0]]?.url, targetUrl)) return { outcome: 'failed', message: 'Existing chort URL differs. Run claude mcp remove chort -s user, then retry Add.' };
       } catch { return { outcome: 'failed', message: 'Could not verify existing Claude Code MCP server' }; }
       outcome = { outcome: 'already' };
     }
@@ -131,10 +208,8 @@ export async function runConnect(spec: { bin: string; args: string[] }, deps: De
       return { outcome: 'failed', message: line };
     }
   }
-  if (skill) {
-    const config = spec.bin === 'codex' ? env.CODEX_HOME || join(home, '.codex') : env.CLAUDE_CONFIG_DIR || join(home, '.claude');
-    const target = join(config, 'skills', 'chort', 'SKILL.md');
-    const marker = join(dirname(target), '.installed-sha256');
+  async function installSkill(skill: Buffer, target: string): Promise<ConnectOutcome> {
+    const marker = join(dirname(target), basename(target) === 'SKILL.md' ? '.installed-sha256' : '.'+basename(target)+'.sha256');
     try {
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, skill, { flag: 'wx' });
@@ -153,6 +228,19 @@ export async function runConnect(spec: { bin: string; args: string[] }, deps: De
     }
     try { await writeFile(marker, digest(skill)); }
     catch (error) { return { outcome: 'failed', message: `MCP configured; chort skill update marker could not be saved: ${(error as Error).message}` }; }
+    return outcome;
+  }
+  if (skill && deps.skillSource) {
+    const config = skillConfigDir(spec.bin, env, home);
+    if (!config) return outcome;
+    const code = basename(dirname(deps.skillSource)) === 'chort-code';
+    const target = join(config, 'skills', code ? 'chort-code' : 'chort');
+    const main = await installSkill(skill,join(target,'SKILL.md'));
+    if (main.outcome === 'failed') return main;
+    if (code) for (const name of readdirSync(dirname(deps.skillSource)).filter(n => n.endsWith('.md') && n !== 'SKILL.md')) {
+      const result = await installSkill(await readFile(join(dirname(deps.skillSource),name)),join(target,name));
+      if (result.outcome === 'failed') return result;
+    }
   }
   return outcome;
 }

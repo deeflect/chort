@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Doc, Node, Turn } from '../src/shared/types.ts';
-import { changedDots, childMap, childrenOf, createdRoots, dotRows, touchedWithin, footerState, pageColor, copyableStyles, DEFAULT_PREFS, dropTarget, filterShortcuts, fit, flattenLayers, groupPlan, hitPath, isLocked, landCamera, layerRange, nudgeStep, nudgeValue, opacityDigit, opacityKey, readPrefs, SHORTCUTS, pasteStylesUpdate, pasteTarget, replaceOps, resize, roundPlacement, shouldFollow, single, sizeStep, stepMarks, styleObject, textStyleOf, ungroupPlan, wheelZooms, zKey, zOrder, zoomAt } from '../src/web/app/editor/logic.ts';
+import { changedDots, childMap, childrenOf, createdRoots, dotRows, touchedWithin, footerState, pageColor, copyableStyles, DEFAULT_PREFS, dropTarget, filterShortcuts, fit, flattenLayers, groupPlan, hitPath, isLocked, landCamera, layerRange, nudgeStep, nudgeValue, opacityDigit, opacityKey, readPrefs, setDocRev, SHORTCUTS, pasteStylesUpdate, pasteTarget, replaceOps, resize, roundPlacement, shouldFollow, single, sizeStep, stepMarks, styleObject, textStyleOf, ungroupPlan, wheelZooms, zKey, zOrder, zoomAt } from '../src/web/app/editor/logic.ts';
 import { placeNextBoard, tidyBoards } from '../src/shared/layout.ts';
 import { penBack, penDown, penMove, penNode } from '../src/web/app/editor/pen.tsx';
 import { holdStatus } from '../src/web/app/ui/glyph/hold.ts';
@@ -157,6 +157,22 @@ describe('layers', () => {
       .toEqual(['0:home:true', '1:nav:false', '1:hero:true', '2:title:false', '1:footer:false', '0:mobile:false']);
     const touched: Turn['touched'] = { title: ['color'], nav: '*' };
     expect(dotRows(shuffled, 'p', touched, new Set(['home']), kids)).toEqual(dotRows(doc, 'p', touched, new Set(['home'])));
+  });
+
+  it('caches childMap and childrenOf per doc revision and invalidates on setDocRev', () => {
+    const tracked = structuredClone(doc);
+    setDocRev(tracked, 1);
+    const first = childMap(tracked);
+    expect(childMap(tracked)).toBe(first);
+    const kids = childrenOf(tracked, 'home');
+    expect(kids.map(item => item.id)).toEqual(['nav', 'hero', 'footer']);
+    kids.pop(); // mutating the returned copy must not corrupt the cached index
+    expect(childrenOf(tracked, 'home').map(item => item.id)).toEqual(['nav', 'hero', 'footer']);
+    delete tracked.nodes.footer;
+    expect(childrenOf(tracked, 'home').map(item => item.id)).toEqual(['nav', 'hero', 'footer']);
+    setDocRev(tracked, 2);
+    expect(childMap(tracked)).not.toBe(first);
+    expect(childrenOf(tracked, 'home').map(item => item.id)).toEqual(['nav', 'hero']);
   });
 
   it('selects the visible rows between the anchor and the clicked row', () => {

@@ -1,7 +1,7 @@
-import { isShadcnColorToken, isShadcnRadiusToken } from '../shared/tokens.ts';
+import { isShadcnColorToken, isShadcnRadiusToken, themeName } from '../shared/tokens.ts';
 
 export type ParsedToken = { name: string; value: string; type?: string };
-export type ParseCssTokensResult = { tokens: ParsedToken[]; warnings: string[] };
+export type ParseCssTokensResult = { tokens: ParsedToken[]; themes: Record<string, Record<string, string>>; warnings: string[] };
 
 const COLOR_VALUE = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(|transparent$|currentcolor$)/i;
 const FONT_GENERIC = /\b(?:sans-serif|serif|monospace|cursive|fantasy|system-ui|ui-sans-serif|ui-serif|ui-monospace)\b/i;
@@ -41,13 +41,23 @@ function stripCssComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
 }
 
-function isTokenBlockSelector(selector: string): boolean {
+function tokenBlockTheme(selector: string): string | null | undefined {
   const trimmed = selector.trim();
-  if (/^@theme(?:\s+[a-z-]+)*$/i.test(trimmed)) return true;
-  return trimmed.split(',').some(part => {
+  if (/^@theme(?:\s+[a-z-]+)*$/i.test(trimmed)) return null;
+  let foundTheme: string | null | undefined = undefined;
+  for (const part of trimmed.split(',')) {
     const s = part.trim();
-    return /(?:^|[\s>+~])(?::root|html:root)(?:$|[\s.:#\[>+~])/.test(s) || /\[data-theme(?:\s*[~|^$*]?=[^\]]*)?\]/i.test(s);
-  });
+    const attr = /\[data-theme\s*=\s*(?:["']([^"']+)["']|([a-zA-Z0-9_-]+))\s*\]/i.exec(s);
+    if (attr) {
+      const slug = (attr[1] ?? attr[2] ?? '').trim().toLowerCase();
+      if (themeName(slug)) return slug;
+      foundTheme = null;
+      continue;
+    }
+    if (/^(?:(?:html|:root)\s*)?\.dark(?:$|[\s>+~])/.test(s)) return 'dark';
+    if (/(?:^|[\s>+~])(?::root|html:root)(?:$|[\s.:#\[>+~])/.test(s) || /\[data-theme(?:\s*[~|^$*]?=[^\]]*)?\]/i.test(s)) foundTheme = null;
+  }
+  return foundTheme;
 }
 
 function splitDeclarations(body: string): string[] {
@@ -74,8 +84,8 @@ function splitDeclarations(body: string): string[] {
   return parts;
 }
 
-function extractTokenBodies(css: string): string[] {
-  const bodies: string[] = [];
+function extractTokenBodies(css: string): { body: string; theme: string | null }[] {
+  const bodies: { body: string; theme: string | null }[] = [];
   let i = 0;
   let quote: string | null = null;
 
@@ -111,8 +121,9 @@ function extractTokenBodies(css: string): string[] {
           bodyPos++;
         }
         const body = src.slice(pos + 1, depth === 0 ? bodyPos - 1 : bodyPos);
-        if (isTokenBlockSelector(selector)) {
-          bodies.push(body);
+        const blockTheme = tokenBlockTheme(selector);
+        if (blockTheme !== undefined) {
+          bodies.push({ body, theme: blockTheme });
         } else if (/^@(?:layer|media|supports)\b/i.test(selector)) {
           scan(body);
         }
@@ -135,14 +146,15 @@ export function parseCssTokens(css: string): ParseCssTokensResult {
   const bodies = extractTokenBodies(cleaned);
 
   if (!bodies.length) {
-    if (cleaned.trim()) warnings.push('No :root, [data-theme], or @theme blocks found.');
-    return { tokens: [], warnings };
+    if (cleaned.trim()) warnings.push('No :root, .dark, [data-theme], or @theme blocks found.');
+    return { tokens: [], themes: {}, warnings };
   }
 
   const map = new Map<string, ParsedToken>();
+  const themes: Record<string, Record<string, string>> = {};
   const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
 
-  for (const body of bodies) {
+  for (const { body, theme } of bodies) {
     for (const rawDecl of splitDeclarations(body)) {
       const decl = rawDecl.trim();
       if (!decl || !decl.startsWith('--')) continue;
@@ -161,9 +173,16 @@ export function parseCssTokens(css: string): ParseCssTokensResult {
         warnings.push(`Skipped empty value for token "${name}".`);
         continue;
       }
-      if (map.has(name)) warnings.push(`Duplicate token "${name}" (later value kept).`);
       const type = inferTokenType(name, value);
-      map.set(name, type ? { name, value, type } : { name, value });
+      if (theme) {
+        const bucket = themes[theme] ??= {};
+        if (Object.hasOwn(bucket, name)) warnings.push(`Duplicate token "${name}" in theme "${theme}" (later value kept).`);
+        bucket[name] = value;
+        if (!map.has(name)) map.set(name, type ? { name, value, type } : { name, value });
+      } else {
+        if (map.has(name)) warnings.push(`Duplicate token "${name}" (later value kept).`);
+        map.set(name, type ? { name, value, type } : { name, value });
+      }
     }
   }
 
@@ -174,5 +193,5 @@ export function parseCssTokens(css: string): ParseCssTokensResult {
     if (ref && map.get(ref[1])?.type) token.type = map.get(ref[1])!.type;
   }
 
-  return { tokens: [...map.values()], warnings };
+  return { tokens: [...map.values()], themes, warnings };
 }

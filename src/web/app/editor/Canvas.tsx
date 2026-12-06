@@ -261,6 +261,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   // Hover hit-tests once a frame at the latest pointer; the frame runs the newest render's hoverNow so its state is current.
   const hoverAt = useRef<Pointer | null>(null);
   const hoverFrame = useRef(0);
+  const wheelUntil = useRef(0);
   const hoverRun = useRef(hoverNow);
   hoverRun.current = hoverNow;
   const { rev, undo, redo } = client.documents.get(file) ?? {};
@@ -326,17 +327,20 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     worldCache.current.boards = undefined;
     redraw();
   }, [doc, page, redraw]);
-  // useEditor returns a fresh selection array even on a redraw. Compare the IDs to avoid scheduling another frame.
+  // Drop stale hover/locked ids when the document changes, without re-triggering redraw() on every hover change.
   useLayoutEffect(() => {
     if (hover && !doc?.nodes[hover]) setHover(null);
     if (locked && !doc?.nodes[locked]) setLocked(null);
+  }, [doc, rev, page, hover, locked]);
+  // useEditor returns a fresh selection array even on a redraw. Compare the IDs to avoid scheduling another frame.
+  useLayoutEffect(() => {
     const d = drag.current;
     if (d?.kind === 'reorder' && d.ids.some(id => !doc?.nodes[id])) {
       cancel();
       setTick(tick => tick + 1); // Clear the drop markers before the next paint.
     }
     redraw();
-  }, [mounted, file, rev, page, selectionKey, hover, locked, turn, agentHoverKey, redraw]);
+  }, [mounted, file, rev, page, selectionKey, turn, agentHoverKey, redraw]);
 
   // World bounds of the given boards (default: every board on the page).
   const boardsRect = useCallback((ids?: string[]) => {
@@ -436,6 +440,8 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
         if (host && (event.composedPath?.().includes(host) || host.contains(event.target as globalThis.Node | null))) return;
       }
       event.preventDefault();
+      wheelUntil.current = performance.now() + 120;
+      if (hoverFrame.current) { cancelAnimationFrame(hoverFrame.current); hoverFrame.current = 0; }
       const cam = getCamera();
       if (!cam) return;
       const scale = event.deltaMode === 1 ? 16 : 1;
@@ -1003,6 +1009,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   function hoverNow() {
     cancelAnimationFrame(hoverFrame.current);
     hoverFrame.current = 0;
+    if (performance.now() < wheelUntil.current) return;
     const event = hoverAt.current!;
     if (drag.current || latest.current.tool !== 'select' || !latest.current.doc) { if (hover) setHover(null); if (locked) setLocked(null); return; }
     const doc = latest.current.doc, stack = stackAt(event.clientX, event.clientY), ids = hitPath(doc, stack);
@@ -1394,7 +1401,8 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
 
   // Selection chrome: one union box with handles and a size pill; several selected also outline each member.
   const d = drag.current;
-  const place = (rect: Rect) => ({ left: rect.x, top: rect.y, width: rect.width, height: rect.height });
+  // Placed by transform from the overlay's corner so panning writes no layout properties (same as Rulers.tsx).
+  const place = (rect: Rect) => ({ left: 0, top: 0, transform: `translate(${rect.x}px, ${rect.y}px)`, width: rect.width, height: rect.height });
   const lineRect = (line: Line): Rect => ({ x: Math.min(line.x1, line.x2), y: Math.min(line.y1, line.y2), width: Math.max(1, Math.abs(line.x2 - line.x1)), height: Math.max(1, Math.abs(line.y2 - line.y1)) });
   // Point editing reads its path back from the doc after each edit (undo included) and hides the selection box.
   const pe = points.current;
@@ -1450,9 +1458,10 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     const box = (() => {
       if (!single || !sel || !free || sel.width < 48 || sel.height < 48 || d && d.kind !== 'pad' && d.kind !== 'gap') return null;
       const node = doc!.nodes[single], el = renderer.element(single);
-      if (node.type !== 'frame' || !el || !childrenOf(doc!, single).length) return null;
+      if (node.type !== 'frame' || !el) return null;
       let info = liveLayout ? undefined : worldCache.current.layouts.get(single);
       if (!info) {
+        if (!childrenOf(doc!, single).length) return null;
         const style = getComputedStyle(el), values = pads(style);
         const row = style.flexDirection.startsWith('row');
         const flex = (style.display === 'flex' || style.display === 'inline-flex') && style.flexWrap === 'nowrap' && !style.justifyContent.startsWith('space-');
@@ -1502,7 +1511,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
         const comp = node.component || isInstance(doc, node);
         return <div key={node.id} aria-hidden>
           <div className="board-edge" style={place(rect)} />
-          <div ref={el => { if (el && !labelWidths.current.has(node.id)) labelWidths.current.set(node.id, el.offsetWidth); }} className={`artboard-label${working || selection.includes(node.id) ? ' is-live' : ''}${selection.includes(node.id) || node === hovered ? ' has-size' : ''}${covered.has(node.id) ? ' is-covered' : ''}`} style={{ left: rect.x, top: rect.y - 24, maxWidth: comp ? undefined : Math.max(rect.width, 40) }} title={node.name}
+          <div ref={el => { if (el && !labelWidths.current.has(node.id)) labelWidths.current.set(node.id, el.offsetWidth); }} className={`artboard-label${working || selection.includes(node.id) ? ' is-live' : ''}${selection.includes(node.id) || node === hovered ? ' has-size' : ''}${covered.has(node.id) ? ' is-covered' : ''}`} style={{ left: 0, top: 0, transform: `translate(${rect.x}px, ${rect.y - 24}px)`, maxWidth: comp ? undefined : Math.max(rect.width, 40) }} title={node.name}
             onPointerDown={event => { event.stopPropagation(); onCanvas(); select([node.id]); startMove(event, [node.id], node.id); }}>
             <LiveGlyph state={working ? live!.status : null} size={16} />
             {comp && (node.component ? <Component size={12} strokeWidth={1.5} /> : <Diamond size={12} strokeWidth={1.5} />)}

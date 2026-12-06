@@ -40,12 +40,14 @@ async function setup() {
     close: vi.fn(async () => {}),
   };
   const snapshot = vi.fn(async (url: string, width: number) => ({ html: `<div>${url}</div>`, title: 'Example', width, height: 700, warnings: ['capped'] }));
+  const digest = vi.fn(async (url: string, width: number) => ({ title: 'Example', url, viewport: width, height: 700, background: '#ffffff', colorScheme: 'light', fontsLoaded: [], fontFaces: [], type: [], ink: [], fill: [], borders: [], radii: [], shadows: [], gradients: [], filters: [], spacing: [], maxWidths: [], transitions: [], animations: [], keyframes: [], unusedKeyframes: [], rootVars: ['--brand: #111'], hovers: [], drawnPercent: 0, media: { img: 0, svg: 0, video: 0, canvas: 0 }, warnings: [] }));
   const open = createOpenDocuments({ files, state, events, worker: async () => stage });
   const focus = createFocus();
   const turns = createTurns({ events, doc: file => open.current(file) });
   const agents = createAgents({ events, state });
-  const registry = createToolRegistry({ files, open, focus, turns, agents, workers: { get: () => stage, snapshot } as any, assets: createAssets({ root }), fonts: { info: async (family: string) => { if (family === 'Space Grotesk') throw Error(`Unknown font family: ${family}`); return { family, source: 'catalogue', weights: [400], styles: ['normal'], files: [] }; } } as any, exporter: createExporter({ capture: async () => ({ bytes: Uint8Array.from([1, 2]), mime: 'image/png' }) }) });
-  return { root, files, open, focus, turns, agents, registry, stage, snapshot };
+  const assets = createAssets({ root });
+  const registry = createToolRegistry({ files, open, focus, turns, agents, workers: { get: () => stage, snapshot, digest } as any, assets, fonts: { info: async (family: string) => { if (family === 'Space Grotesk') throw Error(`Unknown font family: ${family}`); return { family, source: 'catalogue', weights: [400], styles: ['normal'], files: [] }; } } as any, exporter: createExporter({ capture: async () => ({ bytes: Uint8Array.from([1, 2]), mime: 'image/png' }) }) });
+  return { root, files, open, focus, turns, agents, assets, registry, stage, snapshot, digest };
 }
 
 test('basic info stays valid JSON with large workspaces and file summaries', async () => {
@@ -161,7 +163,7 @@ test('Paper-shaped tools execute against one workspace and writes publish throug
   await call('restore_checkpoint', { turnId });
   await call('archive_nodes', { nodeIds: [board] });
   expect(seen.size).toBeGreaterThan(20);
-  expect(h.registry.tools).toHaveLength(48);
+  expect(h.registry.tools).toHaveLength(49);
   expect(h.stage.apply).toHaveBeenCalled();
   h.turns.close(); await h.open.close();
 });
@@ -183,17 +185,17 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
   try {
     const legacy = await send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, '2025-11-25');
     expect(legacy.status).toBe(200);
-    expect(legacy.result.result.tools).toHaveLength(48);
+    expect(legacy.result.result.tools).toHaveLength(49);
     const coreList = await send({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} }, '2025-11-25', '?profile=core');
     expect(coreList.status).toBe(200);
     const coreNames = coreList.result.result.tools.map((t: { name: string }) => t.name);
-    expect(coreNames).toHaveLength(35);
-    expect(coreNames).toEqual(expect.arrayContaining(['write_html', 'export_handoff', 'set_notes', 'import_tokens', 'list_comment_threads', 'get_comment_thread', 'set_comment_thread_status', 'create_component', 'create_instance', 'manage_states', 'get_tokens', 'create_page', 'update_pages', 'list_resources', 'manage_resources']));
+    expect(coreNames).toHaveLength(36);
+    expect(coreNames).toEqual(expect.arrayContaining(['write_html', 'export_handoff', 'set_notes', 'import_tokens', 'list_comment_threads', 'get_comment_thread', 'set_comment_thread_status', 'create_component', 'create_instance', 'manage_states', 'get_tokens', 'create_page', 'update_pages', 'list_resources', 'manage_resources', 'search_icons']));
     expect(coreNames).not.toContain('snapshot_url');
     const modernMeta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'Claude Code', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} };
     const modern = await send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: modernMeta } }, '2026-07-28');
     expect(modern.status, JSON.stringify(modern.result)).toBe(200);
-    expect(modern.result.result.tools).toHaveLength(48);
+    expect(modern.result.result.tools).toHaveLength(49);
     const tools = modern.result.result.tools as { name: string; annotations: Record<string, boolean> }[];
     for (const { annotations } of tools) expect(annotations).toEqual({ readOnlyHint: expect.any(Boolean), destructiveHint: expect.any(Boolean), idempotentHint: expect.any(Boolean), openWorldHint: expect.any(Boolean) });
     const hints = Object.fromEntries(tools.map(t => [t.name, t.annotations]));
@@ -268,6 +270,11 @@ test('snapshot_url commits one artboard beside the others, with the snapshot war
   const doc = (await h.open.get('Snap.chort')).store.snapshot(), board = doc.nodes[body.created[0].id];
   expect(Object.hasOwn(doc.pages, board.parent)).toBe(true);
   expect(board.styles).toContainEqual(['left', '300px']);
+  const revBeforeDigest = (await h.open.get('Snap.chort')).store.rev;
+  const digested = await h.registry.call('snapshot_url', { fileId: 'Snap.chort', url: 'http://localhost:9/page', width: 1280, mode: 'digest' }, 'Codex');
+  expect(h.digest).toHaveBeenCalledWith('http://localhost:9/page', 1280);
+  expect(JSON.parse(digested.text.split('\n').slice(1).join('\n'))).toMatchObject({ viewport: 1280, rootVars: ['--brand: #111'] });
+  expect((await h.open.get('Snap.chort')).store.rev).toBe(revBeforeDigest);
   await expect(h.registry.call('snapshot_url', { fileId: 'Snap.chort', url: 'ftp://x' }, 'Codex')).rejects.toThrow();
   h.turns.close(); await h.open.close();
 });
@@ -1127,5 +1134,43 @@ test('Wave 4 MCP tools: brief, humanChanges diff, import_tokens, import_paper, m
     expect(listed.threads[0]).toMatchObject({ nodeId: null, pageId, offset: { x: -150, y: 90 } });
     const thread = JSON.parse((await h.registry.call('get_comment_thread', { fileId, commentThreadId: listed.threads[0].id }, 'Codex')).text.split('\n').slice(1).join('\n')) as { nodeId: string | null; pageId: string; offset: { x: number; y: number } };
     expect(thread).toMatchObject({ nodeId: null, pageId, offset: { x: -150, y: 90 } });
+  } finally { h.turns.close(); await h.open.close(); }
+});
+
+test('write_html fetches images outside the document queue and last-seen diffs clear on unload', async () => {
+  const h = await setup();
+  try {
+    await h.registry.call('open_file', { name: 'Queue' }, 'Codex');
+    const fileId = 'Queue.chort';
+    const board = JSON.parse((await h.registry.call('create_artboard', { fileId, name: 'Board', styles: { width: '300px', height: '200px' } }, 'Codex')).text.split('\n').slice(1).join('\n')).created[0].id as string;
+    let releaseIngest!: () => void;
+    const ingestStarted = new Promise<void>(resolve => {
+      vi.spyOn(h.assets, 'ingest').mockImplementationOnce(async () => {
+        resolve();
+        await new Promise<void>(r => { releaseIngest = r; });
+        return { hash: 'a'.repeat(64), mime: 'image/png', url: `assets/${'a'.repeat(64)}.png`, path: '' };
+      });
+    });
+    h.stage.normalize.mockResolvedValueOnce({
+      nodes: [{ type: 'image', name: 'Hero', styles: [], src: 'https://slow.example/a.png' }],
+      ignoredStyles: {},
+      warnings: [],
+    });
+    const pendingWrite = h.registry.call('write_html', { fileId, targetNodeId: board, html: '<img src="https://slow.example/a.png" />' }, 'Codex');
+    await ingestStarted;
+    // While write_html is stalled fetching the image, a concurrent human commit must complete immediately.
+    const entry = await h.open.get(fileId);
+    const human = { kind: 'human' as const, id: 'local', name: 'You' };
+    const humanCommit = await entry.store.commit(human, crypto.randomUUID(), { name: 'renameNodes', args: { ids: [board], name: 'Board Live' } });
+    expect(humanCommit.rev).toBeGreaterThan(0);
+    releaseIngest();
+    await pendingWrite;
+
+    // Unloading the open document drops the WeakMap last-seen cache so reopening starts fresh.
+    await h.open.unload(fileId);
+    const reopened = await h.open.get(fileId);
+    await reopened.store.commit(human, crypto.randomUUID(), { name: 'renameNodes', args: { ids: [board], name: 'Board Reopened' } });
+    const info = JSON.parse((await h.registry.call('get_basic_info', { fileId }, 'Codex')).text.split('\n').slice(1).join('\n'));
+    expect(info.humanChanges).toBeUndefined();
   } finally { h.turns.close(); await h.open.close(); }
 });

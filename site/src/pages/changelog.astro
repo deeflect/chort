@@ -10,7 +10,19 @@ const CHECK = '<path d="M20 6 9 17l-5-5"/>';
 const SPARK = '<path d="M12 3v18M3 12h18"/>';
 const RELEASES = [
   {
-    id: 'v0-1-16', version: '0.1.16', status: 'Latest beta', date: '2026-12-01',
+    id: 'v0-1-17', version: '0.1.17', status: 'Latest beta', date: '2026-12-05',
+    title: 'Code (Beta) canvas, token themes, Iconify icons, contact sheets, and expanded agent setups',
+    summary: 'Signed and notarized Apple silicon macOS beta adding live React/Vite Code (Beta) mode, multi-theme tokens, agent ergonomics, and one-click setup for Antigravity, Grok Build, OpenCode, and Gemini CLI.',
+    items: [
+      'Code (Beta) canvas: open local .chort-code projects or linked React/Vite repos with live boards, a Technical System view, per-board WebP previews, inline text/style/token edits, pinned comments, and the chort code CLI.',
+      'Token themes: define dark or custom theme overrides in set_tokens or import_tokens (.dark and [data-theme]), switch and edit themes in the Theme tab, and export .dark / [data-theme] blocks for shadcn, Tailwind, and CSS.',
+      'Agent ergonomics: fitToContent on write_html and update_styles, state/theme contact sheets in get_screenshot, local-cached search_icons (Iconify), snapshot_url digest mode, and chort wait + CLI commands (files, comments, tokens, screenshot, export).',
+      'One-click agent setup and skill install now support Antigravity (agy), Grok Build (grok), OpenCode, and Gemini CLI alongside Claude Code and Codex, with smart sidebar filtering and monochrome marks.',
+      'Canvas pan/hit-test performance optimizations and hardened SVG sanitization and Code runtime isolation.',
+    ],
+  },
+  {
+    id: 'v0-1-16', version: '0.1.16', status: 'Beta', date: '2026-12-01',
     title: 'Quieter canvas and inspector polish, plus padded artboard fix',
     summary: 'Signed and notarized Apple silicon macOS beta with a cleaner canvas and inspector chrome and a fix for padded artboard paint clipping.',
     items: [
@@ -98,7 +110,7 @@ const jsonld = {
       headline: 'chort changelog: macOS beta release notes',
       description,
       datePublished: '2026-11-20',
-      dateModified: '2026-12-03',
+      dateModified: '2026-12-05',
       mainEntityOfPage: 'https://chort.design/changelog',
       inLanguage: 'en',
       author: { '@type': 'Person', '@id': 'https://www.wikidata.org/entity/Q138828544', name: 'Dmitry (Dee) Kargaev', url: 'https://www.deeflect.com' },

@@ -106,6 +106,27 @@ describe('General updates, Onboarding inline errors, agent status & Home folders
     apps: [],
   };
 
+  it('restores and closes Code tabs without subscribing them to Classic documents', async () => {
+    stubDom();
+    const { client, closeTabs, getUi, setUi } = await import('../src/web/app/store.ts');
+    const previous = getUi(), before = client.files, loaded = client.filesLoaded;
+    const canvas = file('Canvas', ago(1000)), code = { ...canvas, name:'Code', file:'Code.chort-code', kind:'code' };
+    const watch = vi.spyOn(client.socket,'watch').mockImplementation(()=>{});
+    const close = vi.spyOn(client,'close').mockImplementation(()=>{});
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValue(Response.json([canvas,code])));
+    try {
+      setUi({tabs:[canvas.file,code.file],active:code.file});
+      await client.refreshFiles();
+      expect(getUi().active).toBe(code.file);
+      expect(watch.mock.calls).toEqual([[canvas.file]]);
+      closeTabs('all');
+      expect(close.mock.calls).toEqual([[canvas.file]]);
+    } finally {
+      watch.mockRestore(); close.mockRestore(); vi.unstubAllGlobals();
+      client.files=before; client.filesLoaded=loaded; setUi(previous);
+    }
+  });
+
   it('wires General Check for updates to window.chortDesktop and hides it outside desktop', async () => {
     stubDom();
     const { General, runUpdateCheck } = await import('../src/web/app/ui/settings/General.tsx');

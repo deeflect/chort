@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "boards": [
+    {
+      "id": "welcome", "name": "Welcome", "module": "boards/welcome.board.tsx", "export": "Welcome",
+      "group": "Welcome", "variant": "Default",
+      "viewports": [{"width": 960, "height": 640}, {"width": 390, "height": 640}],
+      "states": { "hover": [{ "hover": "button" }] }
+    }
+  ]
+}

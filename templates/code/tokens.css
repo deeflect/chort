@@ -1,0 +1,12 @@
+@import "tailwindcss";
+@theme {
+  --color-paper: #fafaf9;
+  --color-ink: #1c1917;
+  --color-action: #194ea6;
+  --color-hover: #12356e;
+}
+body { background: var(--color-paper); color: var(--color-ink); }
+button { display: inline-flex; align-items: center; gap: .5rem; background: var(--color-action); color: var(--color-paper); padding: .65rem 1rem; border-radius: .4rem; }
+button:hover, button:active { background: var(--color-hover); }
+button:focus-visible { outline: 2px solid var(--color-action); outline-offset: 3px; }
+button:disabled { opacity: .55; }

@@ -27,5 +27,6 @@ dist-core/
 /core.mjs
 release/
 
-# Canvas benchmark results
+# Canvas benchmark results and local maintenance recon
 .bench/
+.maintain/

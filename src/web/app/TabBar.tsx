@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, File, Plus, X } from 'lucide-react';
-import { stripDocumentSuffix } from '../../shared/document-path.ts';
+import { ChevronDown, Code2, File, Plus, X } from 'lucide-react';
+import { isCodePath, stripDocumentSuffix } from '../../shared/document-path.ts';
 import { api } from '../client/api.ts';
 import { splitTabs } from './logic.ts';
 import { client, closeTab, closeTabs, openTab, running, setUi, useClient, useUi } from './store.ts';
@@ -14,14 +14,22 @@ const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
 export const fileName = (file: string) => client.files.find(info => info.file === file)?.name ?? stripDocumentSuffix(file.replace(/^.*\//, ''));
 
-export async function createFile(beforeOpening?: () => void): Promise<void> {
-  try { const info = await api('files.create', {}); await client.refreshFiles(); beforeOpening?.(); openTab(info.file); }
+export async function createFile(beforeOpening?: () => void, kind: 'canvas' | 'code' = 'canvas'): Promise<void> {
+  try { const info = kind === 'code' ? await api('code/create', { name: 'Untitled' }) : await api('files.create', {}); await client.refreshFiles(); beforeOpening?.(); openTab(info.file); }
   catch (error) { client.setError(error); }
+}
+
+export function NewFileMenu({ anchor, close }: { anchor: DOMRect; close: () => void }) {
+  return <Menu anchor={anchor} label="New file" align="end" onClose={close} items={[
+    { label:'Canvas', icon:File, keycap:MAC ? '⌘N' : 'Ctrl N', onSelect:() => void createFile() },
+    { label:'Code', icon:Code2, keycap:'Beta', onSelect:() => void createFile(undefined,'code') },
+  ]} />;
 }
 
 export function TabBar() {
   useClient();
   const { tabs, active } = useUi();
+  const [createMenu,setCreateMenu] = useState<DOMRect | null>(null);
   const strip = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState(Infinity);
   const [menu, setMenu] = useState<DOMRect | null>(null);
@@ -50,11 +58,12 @@ export function TabBar() {
       </span>}
     </div>
     <Tooltip label="New file">
-      <IconButton icon={Plus} label="New file" onClick={() => void createFile()} />
+      <IconButton icon={Plus} label="New file" aria-haspopup="menu" aria-expanded={!!createMenu} onClick={e => setCreateMenu(e.currentTarget.getBoundingClientRect())} />
     </Tooltip>
+    {createMenu && <NewFileMenu anchor={createMenu} close={() => setCreateMenu(null)} />}
     {menu && <Menu anchor={menu} label="More files" align="end" onClose={() => setMenu(null)} items={hidden.map(file => {
       const run = running(file);
-      return { label: fileName(file), icon: File, trailing: run ? <Glyph state={run.state} size={16} /> : undefined, onSelect: () => setUi({ active: file }) };
+      return { label: fileName(file), icon: isCodePath(file) ? Code2 : File, trailing: run ? <Glyph state={run.state} size={16} /> : undefined, onSelect: () => setUi({ active: file }) };
     })} />}
     {tabMenu && tabs.includes(tabMenu.file) && (() => {
       const idx = tabs.indexOf(tabMenu.file);
@@ -72,6 +81,7 @@ export function TabBar() {
 function Tab({ file, active, onContextMenu }: { file: string; active: boolean; onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => void }) {
   const run = running(file);
   const name = fileName(file);
+  const TabIcon = isCodePath(file) ? Code2 : File;
   return <div role="tab" tabIndex={active ? 0 : -1} aria-selected={active} className={`tab interactive${active ? ' is-active' : ''}`} title={name}
     onClick={() => setUi({ active: file })}
     onContextMenu={onContextMenu}
@@ -83,7 +93,7 @@ function Tab({ file, active, onContextMenu }: { file: string; active: boolean; o
         if (next?.getAttribute('role') === 'tab') { next.focus(); next.click(); }
       }
     }}>
-    <Tooltip label={run?.agent ?? ''}><span className="tab-icon"><LiveGlyph state={run?.state} size={16} label={run?.agent} fallback={<File size={16} strokeWidth={1.5} aria-hidden />} /></span></Tooltip>
+    <Tooltip label={run?.agent ?? ''}><span className="tab-icon"><LiveGlyph state={run?.state} size={16} label={run?.agent} fallback={<TabIcon size={16} strokeWidth={1.5} aria-hidden />} /></span></Tooltip>
     <span className="tab-name">{name}</span>
     <IconButton icon={X} size={14} className="tab-close" label={`Close ${name}`} tabIndex={active ? 0 : -1}
       onClick={event => { event.stopPropagation(); closeTab(file); }} />

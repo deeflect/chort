@@ -422,4 +422,41 @@ describe('worker warm-up', () => {
       expect(seen).toEqual(['/mcp?profile=core', '/mcp/claude-code?profile=core']);
     } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   });
+
+  it('retries localFonts() after a transient launch failure and blocks cross-origin code/trust', async () => {
+    let attempts = 0;
+    const workers = createWorkerManager({
+      baseUrl: 'http://127.0.0.1:1',
+      launch: (async () => {
+        if (++attempts === 1) throw Error('chrome busy');
+        return {
+          connected: true,
+          close: async () => {},
+          newPage: async () => ({
+            isClosed: () => false,
+            goto: async () => {},
+            createCDPSession: async () => ({ send: async () => {} }),
+            evaluate: async () => [{ family: 'Inter', weights: [400], styles: ['Regular'] }],
+            close: async () => {},
+          }),
+        };
+      }) as any,
+    });
+    try {
+      expect(await workers.localFonts()).toEqual([]);
+      expect(await workers.localFonts()).toEqual([{ family: 'Inter', weights: [400], styles: ['Regular'] }]);
+      expect(attempts).toBe(2);
+    } finally { await workers.close(); }
+
+    const server = await createHttp({ port: 0, api: async () => ({ body: { ok: true } }) });
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const evil = await fetch(`http://127.0.0.1:${port}/api/code/trust`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+        body: JSON.stringify({ file: 'x.chort-code' }),
+      });
+      expect(evil.status).toBe(403);
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
 });

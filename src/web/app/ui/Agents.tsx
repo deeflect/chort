@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Link, SquareArrowOutUpRight } from 'lucide-react';
+import { Check, Copy, Link, Plus, SquareArrowOutUpRight } from 'lucide-react';
 import type { ApiMethods } from '../../../shared/api.ts';
 import { api } from '../../client/api.ts';
 import { relativeTime } from '../logic.ts';
 import { client, openTab, useClient } from '../store.ts';
 import { LiveGlyph, type GlyphState } from './glyph/Glyph.tsx';
 import { Logo } from './Logo.tsx';
-import { useCopy } from './controls.tsx';
+import { IconButton, useCopy } from './controls.tsx';
 import { Menu, type MenuItem } from './Menu.tsx';
+import { openSettings } from './Settings.tsx';
 import { Tooltip } from './Tooltip.tsx';
 
 // Agents list shared by the Home sidebar and the editor's nothing-selected Styles tab (styles in Home.css).
@@ -36,6 +37,12 @@ export function useInfo(): Info | null {
   const [info, setInfo] = useState<Info | null>(null);
   useEffect(() => { (infoCall ??= api('info.get', {})).then(setInfo, () => { infoCall = null; }); }, []);
   return info;
+}
+
+// CLI clients installed here or seen before; the first two when none are, so the list is never empty.
+export function shownClients(info: Info, agents: readonly { id: string }[]): Info['clients'] {
+  const shown = info.clients.filter(row => row.found || agents.some(agent => agent.id === row.id));
+  return shown.length ? shown : info.clients.slice(0, 2);
 }
 
 // The file an agent's running turn is in: reported by the agent, or the open document it is writing.
@@ -87,9 +94,12 @@ export function Agents({ info }: { info: Info | null }) {
   // The agent whose turn runs in the open file shows the glyph in place of its dot.
   const turn = client.current ? client.documents.get(client.current)?.turn : null, live = turn?.state === 'running' && turn.actor.kind === 'agent' ? turn : null;
   return <section className="agents" aria-labelledby="agents-title">
-    <h2 id="agents-title" className="agents-title">Agents</h2>
+    <div className="agents-head">
+      <h2 id="agents-title" className="agents-title">Agents</h2>
+      <Tooltip label="Add an agent"><IconButton icon={Plus} size={14} label="Add an agent" className="agents-add" onClick={() => openSettings('agents')} /></Tooltip>
+    </div>
     <div className="agents-list">
-      {info?.clients.map(row => {
+      {info && shownClients(info, client.agents).map(row => {
         const working = live?.actor.id === row.id ? live.status : null;
         const status = agentStatus(row.id, client.agents, !!working || !!workFile(row.id));
         return <AgentRow key={row.id} row={row} mcpUrl={info.mcpUrl} status={status} working={working} />;

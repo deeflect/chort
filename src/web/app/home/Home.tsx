@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { Archive, ArchiveRestore, ChevronDown, Clock, Copy, Download, Ellipsis, FileCode, FolderOpen, LayoutDashboard, LayoutGrid, List, PanelTop, Pencil, Plug, Plus, Smartphone, Square, TriangleAlert, Upload, X, type LucideIcon } from 'lucide-react';
+import { Archive, ArchiveRestore, ChevronDown, Clock, Code2, Copy, Download, Ellipsis, FileCode, FolderOpen, LayoutDashboard, LayoutGrid, List, PanelTop, Pencil, Plug, Plus, Smartphone, Square, TriangleAlert, Upload, X, type LucideIcon } from 'lucide-react';
 import type { FileInfo } from '../../../shared/types.ts';
 import { api } from '../../client/api.ts';
 import { relativeTime, touched, visibleFiles } from '../logic.ts';
 import { client, openTab, running, setUi, useClient, useUi } from '../store.ts';
-import { createFile } from '../TabBar.tsx';
+import { NewFileMenu } from '../TabBar.tsx';
 import { Button, Field, IconButton, Segmented, WorkingOutline } from '../ui/controls.tsx';
 import { Dialog } from '../ui/Dialog.tsx';
 import { Glyph, useLive } from '../ui/glyph/Glyph.tsx';
@@ -159,13 +159,13 @@ export const inFolder = (file: FileInfo, folder: string) => file.parent === fold
 
 export function HomeActionsView({ layout, empty, templateMenuOpen, onLayout, onNewFile, onTemplateMenu }: {
   layout: 'grid' | 'list'; empty: boolean; templateMenuOpen: boolean;
-  onLayout: (next: 'grid' | 'list') => void; onNewFile: () => void; onTemplateMenu: (anchor: DOMRect) => void;
+  onLayout: (next: 'grid' | 'list') => void; onNewFile: (anchor: DOMRect) => void; onTemplateMenu: (anchor: DOMRect) => void;
 }) {
   return <div className="home-actions">
     {!empty && <Segmented label="Layout" value={layout} onChange={onLayout}
       options={[{ value: 'grid', icon: LayoutGrid, label: 'Grid' }, { value: 'list', icon: List, label: 'List' }]} />}
     <div className="new-file-split">
-      <Button variant="primary" icon={Plus} className="new-file-main" onClick={onNewFile}>New file</Button>
+      <Button variant="primary" icon={Plus} className="new-file-main" aria-haspopup="menu" onClick={e => onNewFile(e.currentTarget.getBoundingClientRect())}>New file</Button>
       <span className="new-file-divider" aria-hidden />
       <Tooltip label="New from template">
         <IconButton icon={ChevronDown} size={14} label="New from template" className="new-file-more" pressed={templateMenuOpen}
@@ -189,6 +189,7 @@ export function Home({ searchRequest, onSearchFocused }: { searchRequest: number
   const [folder, setFolder] = useState<string | null>(null);
   const [extraFolders, setExtraFolders] = useState<string[]>([]);
   const [addingFolder, setAddingFolder] = useState(false);
+  const [createMenu,setCreateMenu] = useState<DOMRect | null>(null);
   const [templateMenu, setTemplateMenu] = useState<DOMRect | null>(null);
   const [importPaper, setImportPaper] = useState(false);
   useEffect(() => { if (searchRequest) setFolder(null); }, [searchRequest]);
@@ -221,9 +222,10 @@ export function Home({ searchRequest, onSearchFocused }: { searchRequest: number
       <div className="home-header">
         <h1 className="home-title">{activeFolder ?? TITLES[view]}</h1>
         <HomeActionsView layout={layout} empty={empty} templateMenuOpen={!!templateMenu}
-          onLayout={next => setUi({ layout: next })} onNewFile={() => void createFile()}
+          onLayout={next => setUi({ layout: next })} onNewFile={setCreateMenu}
           onTemplateMenu={anchor => setTemplateMenu(templateMenu ? null : anchor)} />
       </div>
+      {createMenu && <NewFileMenu anchor={createMenu} close={() => setCreateMenu(null)} />}
       {templateMenu && <Menu anchor={templateMenu} label="New file" align="end" className="template-menu" onClose={() => setTemplateMenu(null)} items={templateMenuItems(createFromTemplate, () => setImportPaper(true))} />}
       {importPaper && <ImportPaperDialog onClose={() => setImportPaper(false)} />}
       {empty && (agents.length ? <div className="empty-state home-empty">
@@ -251,7 +253,7 @@ export function menuItems(file: FileInfo, rename: () => void): MenuItem[] {
     { label: 'Rename', icon: Pencil, onSelect: rename },
     { label: 'Duplicate', icon: Copy, onSelect: () => void act(() => api('files.duplicate', { file: file.file })) },
     reveal,
-    { label: 'Export JSON', icon: Download, onSelect: () => void exportFileJson(file) },
+    ...(file.kind === 'code' ? [] : [{ label: 'Export JSON', icon: Download, onSelect: () => void exportFileJson(file) }]),
     'separator',
     { label: 'Move to archive', icon: Archive, onSelect: () => void act(() => api('files.archive', { file: file.file, archived: true })) },
   ];
@@ -317,6 +319,7 @@ function Card(props: ItemProps) {
     <div className="card-thumb">
       <button type="button" className="card-open" aria-label={file.name} onClick={open} />
       <div className="card-preview"><Thumb file={file} order={props.order} /></div>
+      {file.kind === 'code' && <span className="card-kind" title="Code (Beta)"><Code2 size={14} /></span>}
       <CardOutline on={!!run} />
       {kebab}
     </div>
@@ -347,6 +350,7 @@ function ListRow(props: ItemProps) {
     <button type="button" className="list-open" aria-label={file.name} onClick={event => { event.stopPropagation(); open(); }} />
     <span className="list-name">
       <span className="list-thumb"><Thumb file={file} order={props.order} /></span>
+      {file.kind === 'code' && <Code2 size={14} aria-label="Code (Beta)" />}
       <Name {...props} />
     </span>
     <span className="list-pages">{file.pages || null}</span>

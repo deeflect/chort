@@ -225,8 +225,9 @@ describe('Wave 4A — CSS/Tailwind Token Parser', () => {
     expect(none.tokens).toEqual([]);
     expect(none.warnings).toHaveLength(1);
 
-    const dup = parseCssTokens(':root { --color-a: #111; } [data-theme="dark"] { --color-a: #eee; }');
-    expect(dup.tokens).toEqual([{ name: '--color-a', value: '#eee', type: 'color' }]);
+    const dup = parseCssTokens(':root { --color-a: #111; } :root { --color-a: #222; } [data-theme="dark"] { --color-a: #eee; }');
+    expect(dup.tokens).toEqual([{ name: '--color-a', value: '#222', type: 'color' }]);
+    expect(dup.themes).toEqual({ dark: { '--color-a': '#eee' } });
     expect(dup.warnings.some(w => w.includes('Duplicate token'))).toBe(true);
   });
 

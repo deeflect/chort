@@ -1,3 +1,4 @@
+import type { CodeMethods } from './code.ts';
 import type { Doc, FileInfo, HistoryRow } from './types.ts';
 import type { NewNode } from './ops.ts';
 
@@ -5,8 +6,8 @@ import type { NewNode } from './ops.ts';
 export type SystemInfo = { version: string; commit: string; os: string; arch: string };
 export type ReportInput = { text: string; email?: string; logs: boolean; screenshot?: string; crash?: string };
 
-export type ApiMethods = {
-  'info.get': { params: Record<string, never>; result: { version: string; system: SystemInfo; browser: { found: boolean; name?: string }; workspace: { id: 'local'; name: string; path: string }; port: number; defaultPort?: number; mcpUrl: string; clients: { id: string; name: string; command: string; found: boolean }[]; apps: { id: string; name: string; file: string; config: string; link?: string; found: boolean }[] } };
+export type ApiMethods = CodeMethods & {
+  'info.get': { params: { profile?: 'code' }; result: { version: string; system: SystemInfo; browser: { found: boolean; name?: string }; workspace: { id: 'local'; name: string; path: string }; port: number; defaultPort?: number; mcpUrl: string; clients: { id: string; name: string; command: string; found: boolean }[]; apps: { id: string; name: string; file: string; config: string; link?: string; found: boolean }[] } };
   'report.logs': { params: Record<string, never>; result: { text: string } };
   'report.send': { params: ReportInput; result: { ref: string } };
   'files.list': { params: Record<string, never>; result: FileInfo[] };
@@ -20,7 +21,7 @@ export type ApiMethods = {
   'files.archive': { params: { file: string; archived: boolean }; result: FileInfo };
   'files.reveal': { params: { file: string }; result: { ok: true } };
   'agents.list': { params: Record<string, never>; result: { id: string; name: string; firstSeen: string; lastSeen: string; turn: { file: string } | null }[] };
-  'agents.connect': { params: { id: string }; result: { outcome: 'connected' | 'already' | 'missing' | 'failed'; message?: string } };
+  'agents.connect': { params: { id: string; profile?: 'code' }; result: { outcome: 'connected' | 'already' | 'missing' | 'failed'; message?: string } };
   'history.list': { params: { file: string }; result: HistoryRow[] };
   'history.diff': { params: { file: string; turnId: string; nodeId?: string }; result: { summary: string; diffPct: number | null; diffImage?: string; beforeImage?: string; afterImage?: string; added: number; removed: number; changed: number; nodeId?: string } };
   'tokens.importCss': { params: { file: string; css: string; bind?: boolean }; result: { imported: number; warnings: string[] } };

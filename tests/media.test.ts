@@ -615,6 +615,15 @@ test('assets ingest data:image URIs, ICO, and sanitized SVGs and serve SVGs sand
   const fromSvgB64 = await assets.ingest(`data:image/svg+xml;base64,${Buffer.from('<svg viewBox="0 0 4 4"><rect width="4" height="4"/></svg>').toString('base64')}`, file);
   expect(fromSvgB64.url).toMatch(/^assets\/[a-f0-9]{64}\.svg$/);
 
+  // Pathological unclosed forbidden tags must sanitize in linear time (not O(n^2)).
+  const pathological = `<svg viewBox="0 0 4 4">${'<script x>'.repeat(32_000)}<rect width="4" height="4"/></svg>`;
+  const started = performance.now();
+  const fromPathological = await assets.ingestBytes(Buffer.from(pathological), file, 'image/svg+xml');
+  expect(performance.now() - started).toBeLessThan(250);
+  const cleanedPathological = await readFile(fromPathological.path, 'utf8');
+  expect(cleanedPathological).toContain('<rect width="4" height="4"/>');
+  expect(cleanedPathological).not.toMatch(/<script/i);
+
   await expect(assets.ingest('data:image/svg+xml,<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg/>', file)).rejects.toThrow('Unsupported');
   await expect(assets.ingest('data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==', file)).rejects.toThrow('Unsupported');
   await expect(assets.ingest('data:video/mp4;base64,AAAA', file)).rejects.toThrow('Unsupported');

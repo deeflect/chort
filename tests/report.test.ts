@@ -139,4 +139,24 @@ describe('chort.design report Worker', () => {
     expect(await (await worker.fetch(new Request('https://chort.design/guides'), env())).text()).toBe('static');
     expect((await worker.fetch(new Request('https://chort.design/api/report'), env())).status).toBe(405);
   });
+
+  it('enforces the global rate limit across IPs and passes an abort signal to GitHub fetch', async () => {
+    const signals: (AbortSignal | null | undefined)[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      signals.push(init.signal);
+      return new Response(JSON.stringify({ html_url: 'https://github.com/owner/reports/issues/1' }), { status: 201 });
+    });
+    let globalCalls = 0;
+    const limited: Env = {
+      ...env(),
+      REPORT_GLOBAL_LIMIT: { limit: async ({ key }) => { expect(key).toBe('global'); return { success: ++globalCalls <= 2 }; } },
+    };
+    const statuses = [
+      (await worker.fetch(post({ text: 'a', system }, '1.1.1.1'), limited)).status,
+      (await worker.fetch(post({ text: 'b', system }, '2.2.2.2'), limited)).status,
+      (await worker.fetch(post({ text: 'c', system }, '3.3.3.3'), limited)).status,
+    ];
+    expect(statuses).toEqual([200, 200, 429]);
+    expect(signals.every(signal => signal instanceof AbortSignal)).toBe(true);
+  });
 });

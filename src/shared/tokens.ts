@@ -1,3 +1,6 @@
+export const THEME_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+export const themeName = (name: string) => THEME_NAME.test(name) && name !== 'default';
+
 export const TAILWIND_TOKEN_NAMESPACE: Record<string, string> = {
   breakpoint: 'breakpoint', color: 'color', container: 'container', fontFamily: 'font', fontSize: 'text',
   fontWeight: 'font-weight', letterSpacing: 'tracking', lineHeight: 'leading', opacity: 'opacity', radius: 'radius', shadow: 'shadow', spacing: 'spacing',
@@ -44,10 +47,37 @@ export function isSelfAlias(name: string, value: string): boolean {
   return !!ref && ref[1] === name;
 }
 
+export function formatThemeBlocksCss(
+  themes: Record<string, Record<string, string>> | undefined,
+  map?: Map<string, string>,
+  options: { shadcn?: boolean; included?: Set<string> } = {},
+): string[] {
+  if (!themes) return [];
+  const rewrite = (value: string) => map
+    ? value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, map.get(token) ?? token))
+    : value;
+  const blocks: string[] = [];
+  for (const [theme, overrides] of Object.entries(themes).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    const lines: string[] = [];
+    for (const [name, value] of Object.entries(overrides).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+      if (options.included && !options.included.has(name)) continue;
+      const target = map?.get(name) ?? name;
+      const val = rewrite(value);
+      if (isSelfAlias(target, val)) continue;
+      lines.push(`  ${target}: ${val};`);
+    }
+    if (!lines.length) continue;
+    const selector = options.shadcn && theme === 'dark' ? '.dark' : `[data-theme="${theme}"]`;
+    blocks.push(`${selector} {\n${lines.join('\n')}\n}`);
+  }
+  return blocks;
+}
+
 export function formatTailwindTokensCss(
   entries: [string, string][],
   tokenMeta: Record<string, { type?: string }>,
   allEntries: [string, string][] = entries,
+  themes?: Record<string, Record<string, string>>,
 ): { css: string; map: Map<string, string> } {
   const map = new Map(allEntries.map(([name]) => [name, tailwindTokenName(name, tokenMeta[name]?.type)]));
   const rewrite = (value: string) => value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, map.get(token) ?? token));
@@ -58,7 +88,8 @@ export function formatTailwindTokensCss(
     if (isSelfAlias(mapped, next)) continue;
     lines.push(`  ${mapped}: ${next};`);
   }
-  return { css: `@theme {\n${lines.join('\n')}\n}`, map };
+  const blocks = [`@theme {\n${lines.join('\n')}\n}`, ...formatThemeBlocksCss(themes, map, { included: new Set(entries.map(([name]) => name)) })];
+  return { css: blocks.join('\n\n'), map };
 }
 
 function classifyShadcnToken(name: string, metaType?: string): string | undefined {
@@ -86,6 +117,7 @@ export function formatShadcnTokensCss(
   entries: [string, string][],
   tokenMeta: Record<string, { type?: string }>,
   allEntries: [string, string][] = entries,
+  themes?: Record<string, Record<string, string>>,
 ): { css: string; map: Map<string, string> } {
   const all = new Map(allEntries);
   const isRedundantColorAlias = (name: string, value: string) => {
@@ -165,6 +197,7 @@ export function formatShadcnTokensCss(
     ];
     blocks.push(`:root {\n${body.join('\n')}\n}`);
   }
+  blocks.push(...formatThemeBlocksCss(themes, map, { shadcn: true, included: new Set(entries.map(([name]) => name)) }));
   if (themeInlineLines.length) blocks.push(`@theme inline {\n${themeInlineLines.join('\n')}\n}`);
   if (themeStaticLines.length) blocks.push(`@theme {\n${themeStaticLines.join('\n')}\n}`);
   return { css: blocks.join('\n\n'), map };

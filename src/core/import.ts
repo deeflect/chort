@@ -70,10 +70,9 @@ export function createImporter(deps: { files: ReturnType<typeof createFiles>; op
     const entry = await deps.open.get(file);
     const worker = deps.workers.get(file);
     if (!worker) throw Error(`Worker unavailable for ${file}`);
-    const result = await entry.store.run(doc => {
-      if (!doc.nodes[parent] && !doc.pages[parent]) throw Error(`Unknown target: ${parent}`);
-      return importHtml(doc, html, { parent, mode: 'insert-children' }, { normalize: worker.normalize, assets: deps.assets, fileDir: deps.files.path(file), lenient: true, localOrigin: allowedLocalOrigin });
-    });
+    const doc = entry.store.snapshot();
+    if (!doc.nodes[parent] && !doc.pages[parent]) throw Error(`Unknown target: ${parent}`);
+    const result = await importHtml(doc, html, { parent, mode: 'insert-children' }, { normalize: worker.normalize, assets: deps.assets, fileDir: deps.files.path(file), lenient: true, localOrigin: allowedLocalOrigin });
     return { nodes: result.nodes, warnings: result.warnings };
   }
   return {

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { ApiMethods } from '../../../../shared/api.ts';
 import { api } from '../../../client/api.ts';
-import { Check, Code, Monitor, MousePointer2, Plug, Sparkles, SquareTerminal, Terminal, Wind, Zap, type LucideIcon } from 'lucide-react';
+import { Check, Code, Monitor, MousePointer2, Plug, Wind, Zap, type LucideIcon } from 'lucide-react';
 import { fileName } from '../../TabBar.tsx';
 import { openTab, useClient } from '../../store.ts';
 import { agentStatus, StateDot, workFile, type Info } from '../Agents.tsx';
@@ -14,10 +14,8 @@ type Entry = Info['clients'][number] | Info['apps'][number];
 type Result = ApiMethods['agents.connect']['result'];
 // Clients this session registered; kept in memory only, so "Added" holds while Settings is closed and reopened.
 const added = new Set<string>();
-const GLYPHS: Record<string, LucideIcon> = {
-  cursor: MousePointer2, vscode: Code, opencode: Terminal, 'gemini-cli': SquareTerminal,
-  antigravity: Sparkles, windsurf: Wind, 'claude-desktop': Monitor, zed: Zap,
-};
+// Editor apps use Lucide glyphs; CLI clients use their brand marks from Logo.tsx.
+const GLYPHS: Record<string, LucideIcon> = { cursor: MousePointer2, vscode: Code, windsurf: Wind, 'claude-desktop': Monitor, zed: Zap };
 const PROMPTS = [
   'Build a pricing section with three plans on a new artboard in chort',
   'Make three colour tokens and a swatch board in chort',
@@ -43,22 +41,32 @@ const Item = ({ n, state, title, children }: { n: number; state: Step; title: st
 </li>;
 
 // Adds chort to a CLI agent (agents.connect); shared by this pane and onboarding.
-export function useConnect(row: { id: string; name: string }) {
-  const [result, setResult] = useState<Result | 'busy' | null>(() => added.has(row.id) ? { outcome: 'connected' } : null);
+export function useConnect(row: { id: string; name: string }, profile?: 'code') {
+  const registration = profile ? row.id + '-code' : row.id;
+  const [result, setResult] = useState<Result | 'busy' | null>(() => added.has(registration) ? { outcome: 'connected' } : null);
   const done = result !== null && result !== 'busy' ? result : null;
   const ok = done?.outcome === 'connected' || done?.outcome === 'already';
   const connect = async () => {
     if (result === 'busy') return;
     setResult('busy');
-    const next = await api('agents.connect', { id: row.id }).catch((error: Error): Result => ({ outcome: 'failed', message: error.message }));
-    if (next.outcome === 'connected' || next.outcome === 'already') added.add(row.id);
+    const next = await api('agents.connect', { id: row.id, profile }).catch((error: Error): Result => ({ outcome: 'failed', message: error.message }));
+    if (next.outcome === 'connected' || next.outcome === 'already') added.add(registration);
     setResult(next);
   };
   const note = done ? done.outcome === 'missing' ? `${row.name} CLI not found` : done.message ?? (!ok ? 'Connect failed' : null) : null;
   return { result, done, ok, note, connect };
 }
 
-export const otherConfig = (url: string) => JSON.stringify({ mcpServers: { chort: { type: 'http', url } } }, null, 2);
+export const otherConfig = (url: string) => JSON.stringify({ mcpServers: { [new URL(url).searchParams.get('profile') === 'code' ? 'chort-code' : 'chort']: { type: 'http', url } } }, null, 2);
+
+function CodeConnection({ row }: { row: Entry }) {
+  const { result,ok,note,connect } = useConnect(row,'code');
+  return <details className="set-manual">
+    <summary className="set-manual-head interactive">Code (Beta)</summary>
+    <Button onClick={()=>void connect()} disabled={result==='busy'||ok}>{ok?'Code profile added':result==='busy'?'Adding…':'Add Code profile'}</Button>
+    {note && <p className="set-connect-note" role="status">{note}</p>}
+  </details>;
+}
 
 function Detail({ row, onClose }: { row: Entry; onClose: () => void }) {
   const client = useClient();
@@ -92,6 +100,7 @@ function Detail({ row, onClose }: { row: Entry; onClose: () => void }) {
       {'file' in row && <span className="set-path mono">{row.file}</span>}
       <Command text={manual} label={'command' in row ? `Copy ${row.name} command` : 'Copy config'} />
     </details>}
+    {'command' in row && <CodeConnection row={row} />}
     {file && <div className="set-fact"><span>File</span><span title={fileName(file)}>{fileName(file)}</span></div>}
   </section>;
 }
@@ -101,6 +110,9 @@ function Other({ url }: { url: string }) {
     <Head logo={<Tile icon={Plug} />} name="Other agents" />
     <p className="set-note">Config formats differ between agents. Most take an HTTP server like this.</p>
     <Command text={otherConfig(url)} label="Copy config" />
+    <details className="set-manual"><summary className="set-manual-head interactive">Code (Beta)</summary>
+      <Command text={otherConfig(url + '?profile=code')} label="Copy Code profile" />
+    </details>
   </section>;
 }
 

@@ -34,16 +34,16 @@ function TokenValue({ name, value, font }: { name: string; value: string; font?:
 }
 
 // Colour token swatch: opens the colour picker; Tokens tab aliases it to another colour token.
-export function TokenSwatch({ doc, name, value, children }: { doc: Doc; name: string; value: string; children?: React.ReactNode }) {
+export function TokenSwatch({ doc, name, value, theme, children }: { doc: Doc; name: string; value: string; theme?: string | null; children?: React.ReactNode }) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  const set = (next: string) => void run({ name: 'setTokens', args: { set: { [name]: next } } });
+  const set = (next: string) => void run({ name: 'setTokens', args: theme ? { themes: { [theme]: { [name]: next } } } : { set: { [name]: next } } });
   return <>
     <button type="button" className="ins-swatch-button" aria-label={`Edit ${shortToken(name)} colour`} aria-haspopup="dialog" aria-expanded={!!anchor}
       onClick={event => { event.stopPropagation(); setAnchor(anchor ? null : (event.currentTarget.parentElement ?? event.currentTarget).getBoundingClientRect()); }}>
       {children ?? <Swatch large background={value} />}
     </button>
     {anchor && <ColourPicker anchor={anchor} label={shortToken(name)} value={value} onClose={() => setAnchor(null)} onCommit={set} onBind={token => set(`var(${token})`)}
-      rows={colorTokens(doc.tokens).filter(([key]) => key !== name).map(([key, raw]) => ({ key, label: shortToken(key), detail: raw, swatch: raw, checked: doc.tokens[name] === `var(${key})` }))} />}
+      rows={colorTokens(doc.tokens).filter(([key]) => key !== name).map(([key, raw]) => ({ key, label: shortToken(key), detail: raw, swatch: raw, checked: value === `var(${key})` }))} />}
   </>;
 }
 

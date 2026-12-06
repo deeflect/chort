@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Doc, Node } from '../shared/types.ts';
 import { mainOf } from '../shared/states.ts';
-import { formatShadcnTokensCss, formatTailwindTokensCss } from '../shared/tokens.ts';
+import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss } from '../shared/tokens.ts';
 import { unknownNode } from './doc/ops.ts';
 
 export type HandoffFormat = 'inline-styles' | 'tailwind' | 'shadcn';
@@ -67,9 +67,10 @@ function buildByParent(doc: Doc): Map<string, Node[]> {
 function formatTokensCss(doc: Doc, format?: HandoffFormat): string | undefined {
   const tokens = Object.entries(doc.tokens);
   if (!tokens.length) return undefined;
-  if (format === 'shadcn') return `${formatShadcnTokensCss(tokens, doc.tokenMeta).css}\n`;
-  if (format === 'tailwind') return `${formatTailwindTokensCss(tokens, doc.tokenMeta).css}\n`;
-  return `:root {\n${tokens.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}\n`;
+  if (format === 'shadcn') return `${formatShadcnTokensCss(tokens, doc.tokenMeta, tokens, doc.themes).css}\n`;
+  if (format === 'tailwind') return `${formatTailwindTokensCss(tokens, doc.tokenMeta, tokens, doc.themes).css}\n`;
+  const blocks = [`:root {\n${tokens.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes)];
+  return `${blocks.join('\n\n')}\n`;
 }
 
 const SHADCN_PORT_RULES = [

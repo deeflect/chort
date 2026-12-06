@@ -8,7 +8,7 @@
 .is-desktop .onboarding button { -webkit-app-region: no-drag; }
 .button-quiet.onb-skip { padding: 0 var(--spacing-2); background: none; box-shadow: none; color: var(--color-fg-2); --hover: var(--color-surface); }
 
-.onb-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--spacing-8); flex: 1; min-height: 0; padding: 0 var(--spacing-8); overflow: auto; }
+.onb-stage { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: var(--spacing-8); flex: 1; min-height: 0; padding: 0 var(--spacing-8); overflow: auto; }
 .onb-glyph { display: flex; }
 .onb-glyph .glyph { color: var(--color-mark); } /* the brand mark in red on every onboarding step */
 .onb-copy { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-3); width: min(480px, 100%); text-align: center; }

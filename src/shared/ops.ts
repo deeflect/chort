@@ -27,7 +27,8 @@ export type Operation =
   | { name: 'editStates'; args: { id: NodeId; add?: string[]; remove?: string[] } } // id: a main root
   | { name: 'pickState'; args: { ids: NodeId[]; state: string | null } } // instance roots only
   | { name: 'resetOverrides'; args: { id: NodeId; keys?: string[]; deep?: boolean } }
-  | { name: 'setTokens'; args: { set?: Record<string, string>; remove?: string[]; rename?: Record<string, string>; meta?: Record<string, { type?: string; description?: string }> } }
+  | { name: 'setTokens'; args: { set?: Record<string, string>; remove?: string[]; rename?: Record<string, string>; meta?: Record<string, { type?: string; description?: string }>; themes?: Record<string, Record<string, string | null> | null> } }
+  | { name: 'setTheme'; args: { ids: NodeId[]; theme: string | null } }
   | { name: 'addPage'; args: { name: string; background?: string; icon?: string } }
   | { name: 'updatePage'; args: { id: string; name?: string; background?: string; icon?: string | null } }
   | { name: 'removePage'; args: { id: string } }

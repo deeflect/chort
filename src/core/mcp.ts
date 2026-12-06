@@ -1,12 +1,14 @@
+import { codeInstructions, codeTools } from './code/profile.ts';
+import type { createCode } from './code/service.ts';
 import { McpServer, createMcpHandler, CLIENT_INFO_META_KEY } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { createToolRegistry } from './tools/registry.ts';
-import type { createAgents } from './agents.ts';
+import { clients, type createAgents } from './agents.ts';
 import { capText } from './tools/contract.ts';
 import { READ_BUDGET } from '../shared/config.ts';
 
-const instructions = 'chort is a design canvas whose document is real HTML and CSS; sizes are CSS pixels. A call without fileId uses the session or editor focused file; once you know the .chort fileId, pass fileId explicitly on every file-scoped call. A new project gets its own named file (open_file({name}) creates and opens it; manage_resources renames or organizes files/folders) and named pages (update_pages); never leave work in an Untitled file or a "Page 1". Loop: get_basic_info, then follow its hints and the file\'s tokens, fonts and boards. Save or update tokens with set_tokens (upserts, supports bind: true; prefer shadcn semantic names like --background, --foreground, --primary, --border, --radius) or import_tokens from an app\'s CSS, and call get_font_family_info before styling type. Build one section per write_html: HTML with inline CSS under an artboard or frame, not JSX; name sections with layer-name. The warnings a write returns are the design check for what it wrote. Then get_screenshot (WebP by default) and fix in place — batch related edits into one update_styles, set_text_content, set_image, rename_nodes, manage_states or write_html replace (keeps IDs, works on leaf nodes too). Batch reads with get_node_info({nodeIds}) and get_computed_styles. Before finishing, run check_design on the whole board; it also flags spread, off-token colours and component instance restyles. To port boards to code, call export_handoff (pass nodeId for one board or nodeIds for many in one bundle, and format: "shadcn" for Tailwind v4 / shadcn/ui targets) and follow its HANDOFF.md. Writes are atomic, cancellable, and accept expectedRev for conflict safety. A rejected call lists the accepted keys and an example; a cut read lists the next calls. Read get_guide({topic: "guide"}) only if the chort skill is not loaded.';
+const instructions = 'chort is a design canvas whose document is real HTML and CSS; sizes are CSS pixels. A call without fileId uses the session or editor focused file; once you know the .chort fileId, pass fileId explicitly on every file-scoped call. A new project gets its own named file (open_file({name}) creates and opens it; manage_resources renames or organizes files/folders) and named pages (update_pages); never leave work in an Untitled file or a "Page 1". Loop: get_basic_info, then follow its hints and the file\'s tokens, fonts and boards. Save or update tokens and theme overrides with set_tokens (upserts, supports themes, applyTheme, bind: true; prefer shadcn semantic names like --background, --foreground, --primary, --border, --radius) or import_tokens from an app\'s CSS, call search_icons for cached Iconify SVGs, and call get_font_family_info before styling type. Build one section per write_html: HTML with inline CSS under an artboard or frame, not JSX; name sections with layer-name and pass fitToContent to snap size when needed. The warnings a write returns are the design check for what it wrote. Then get_screenshot (WebP by default; supports state/theme preview and states/themes contact sheets) and fix in place — batch related edits into one update_styles, set_text_content, set_image, rename_nodes, manage_states or write_html replace (keeps IDs, works on leaf nodes too). Batch reads with get_node_info({nodeIds}) and get_computed_styles. Before finishing, run check_design on the whole board; it also flags spread, off-token colours and component instance restyles. To port boards to code, call export_handoff (pass nodeId for one board or nodeIds for many in one bundle, and format: "shadcn" for Tailwind v4 / shadcn/ui targets) and follow its HANDOFF.md. Writes are atomic, cancellable, and accept expectedRev for conflict safety. A rejected call lists the accepted keys and an example; a cut read lists the next calls. Read get_guide({topic: "guide"}) only if the chort skill is not loaded.';
 
 export const CORE_TOOLS = new Set([
   'open_file', 'get_basic_info', 'get_tree_summary', 'get_node_info', 'get_computed_styles',
@@ -15,25 +17,38 @@ export const CORE_TOOLS = new Set([
   'duplicate_nodes', 'move_nodes', 'delete_nodes', 'rename_nodes', 'set_tokens', 'check_design',
   'export_handoff', 'set_notes', 'import_tokens', 'list_comment_threads', 'get_comment_thread',
   'set_comment_thread_status', 'create_component', 'create_instance', 'manage_states', 'get_tokens',
-  'create_page', 'update_pages', 'list_resources', 'manage_resources',
+  'create_page', 'update_pages', 'list_resources', 'manage_resources', 'search_icons',
 ]);
 
 const mutatingReads = new Set(['open_file', 'export', 'export_handoff', 'finish_working_on_nodes']);
 const destructive = new Set(['delete_nodes', 'archive_nodes', 'restore_checkpoint', 'manage_resources', 'detach_instance', 'write_html', 'set_tokens']);
 const idempotent = new Set(['finish_working_on_nodes', 'rename_nodes', 'set_notes', 'set_text_content', 'set_image', 'update_styles', 'set_comment_thread_status', 'update_pages', 'arrange_pages']);
-const openWorld = new Set(['snapshot_url', 'compare_url', 'write_html', 'update_styles', 'set_image', 'import_paper', 'get_font_family_info', 'export_handoff']);
+const openWorld = new Set(['snapshot_url', 'compare_url', 'write_html', 'update_styles', 'set_image', 'import_paper', 'get_font_family_info', 'export_handoff', 'search_icons']);
 
 function annotations(tool: ReturnType<typeof createToolRegistry>['tools'][number]) {
   const readOnlyHint = tool.kind !== 'write' && !mutatingReads.has(tool.name);
   return { readOnlyHint, destructiveHint: destructive.has(tool.name), idempotentHint: readOnlyHint || idempotent.has(tool.name), openWorldHint: openWorld.has(tool.name) };
 }
 
-const pathClient = (pathname: string) => pathname.endsWith('/codex') ? 'Codex' : /\/claude(?:-code)?$/.test(pathname) ? 'Claude Code' : undefined;
+const pathClient = (pathname: string) => pathname.endsWith('/claude') ? 'Claude Code' : clients.find(client => pathname.endsWith(`/${client.id}`))?.name;
 
-export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry>; agents?: ReturnType<typeof createAgents>; version?: string }) {
+export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry>; code?: ReturnType<typeof createCode>; agents?: ReturnType<typeof createAgents>; version?: string }) {
   const handler = createMcpHandler(request => {
-    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.1.0' }, { instructions, capabilities: { tools: {} } });
     const url = request.requestInfo ? new URL(request.requestInfo.url) : undefined;
+    const code = url?.searchParams.get('profile') === 'code';
+    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.1.0' }, { instructions: code ? codeInstructions : instructions, capabilities: { tools: {} } });
+    if (code) {
+      for (const tool of codeTools) server.registerTool(tool.name, { inputSchema: tool.schema }, async (args: Record<string, unknown>) => {
+        if (!deps.code) throw Error('Code projects unavailable');
+        const result = await deps.code.call(tool.action, { ...args, inline: true });
+        if (tool.action === 'capture') {
+          const { data, mime, ...meta } = result as { data: string; mime: string; path: string };
+          return { content: [{ type: 'text' as const, text: JSON.stringify(meta) }, { type: 'image' as const, mimeType: mime, data }] };
+        }
+        return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
+      });
+      return server;
+    }
     const exposed = url?.searchParams.get('profile') === 'core'
       ? deps.registry.tools.filter(tool => CORE_TOOLS.has(tool.name))
       : deps.registry.tools;

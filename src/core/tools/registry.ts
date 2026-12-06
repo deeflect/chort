@@ -7,7 +7,8 @@ import { authoredPx, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard
 import { BOARD_BACKGROUND, type NewNode, type Operation } from '../../shared/ops.ts';
 import type { DesignIssue } from '../../shared/worker.ts';
 import { getJsx } from '../../shared/jsx.ts';
-import { formatShadcnTokensCss, formatTailwindTokensCss } from '../../shared/tokens.ts';
+import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss, themeName } from '../../shared/tokens.ts';
+import { isBoundary, mainOf, statesOf } from '../../shared/states.ts';
 import { firstPage } from '../../shared/pages.ts';
 import { DOCUMENT_SUFFIX, LEGACY_DOCUMENT_SUFFIX, stripDocumentSuffix } from '../../shared/document-path.ts';
 import { parseOperation } from '../doc/parse.ts';
@@ -21,6 +22,7 @@ import { createAgents } from '../agents.ts';
 import { createWorkerManager } from '../worker/bridge.ts';
 import { createAssets, ingestStyleUrls } from '../assets.ts';
 import { createFonts } from '../fonts.ts';
+import { createIcons } from '../icons.ts';
 import { createExporter } from '../export.ts';
 import { importHtml } from '../import.ts';
 import { localOrigin } from '../network.ts';
@@ -38,6 +40,7 @@ type Deps = {
   focus: ReturnType<typeof createFocus>; turns: ReturnType<typeof createTurns>;
   agents: ReturnType<typeof createAgents>; workers: ReturnType<typeof createWorkerManager>;
   assets: ReturnType<typeof createAssets>; fonts: ReturnType<typeof createFonts>;
+  icons?: ReturnType<typeof createIcons>;
   exporter: ReturnType<typeof createExporter>; appRoot?: string;
 };
 type Image = { data: string; mimeType: string };
@@ -104,8 +107,17 @@ function withAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 
 export function createToolRegistry(deps: Deps) {
   const tools: Tool[] = [];
-  const lastSeenByAgent = new Map<string, { rev: number; doc: Doc }>();
-  const agentDocKey = (file: string, actorId: string, sessionId?: string) => `${file}\0${sessionId ?? actorId}`;
+  const lastSeenByEntry = new WeakMap<Context['entry'], Map<string, { rev: number; doc: Doc }>>();
+  const agentSessionKey = (actorId: string, sessionId?: string) => sessionId ?? actorId;
+  const getLastSeen = (entry: Context['entry'], actorId: string, sessionId?: string) => lastSeenByEntry.get(entry)?.get(agentSessionKey(actorId, sessionId));
+  const setLastSeen = (entry: Context['entry'], actorId: string, sessionId: string | undefined, seen: { rev: number; doc: Doc }) => {
+    let map = lastSeenByEntry.get(entry);
+    if (!map) { map = new Map(); lastSeenByEntry.set(entry, map); }
+    const key = agentSessionKey(actorId, sessionId);
+    map.delete(key);
+    map.set(key, seen);
+    if (map.size > 32) map.delete(map.keys().next().value!);
+  };
   const add = (name: string, group: string, kind: Tool['kind'], description: string, schema: Tool['schema'], handler: Tool['handler'], target?: Tool['targets']) => tools.push({ name, group, kind, description, schema: schema.strict(), strict: strictDeep(schema.strict()), handler, targets: target });
   async function chooseFile(explicit?: string, sessionId?: string) {
     if (explicit) {
@@ -148,6 +160,7 @@ export function createToolRegistry(deps: Deps) {
     await deps.agents.seen(actor);
     const deadline = AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]);
     if (name === 'get_font_family_info') return resultFor('workspace', await withAbort(fontInfoBatch(args.familyNames), deadline));
+    if (name === 'search_icons') return tool.handler(args, { signal: deadline, sessionId } as Context);
     if (name === 'get_guide') return tool.handler(args, { signal: deadline, sessionId } as Context);
     if (name === 'get_basic_info' && !args.fileId && !deps.focus.get(sessionId).file && !deps.open.list().length) {
       const files = await withAbort(deps.files.list(), deadline);
@@ -180,7 +193,7 @@ export function createToolRegistry(deps: Deps) {
         } };
       const work = tool.handler(args, ctx);
       const result = await (tool.kind === 'write' || name === 'export' || name === 'export_handoff' ? work : withAbort(work, combined));
-      lastSeenByAgent.set(agentDocKey(fileName, actor.id, sessionId), { rev: entry.store.rev, doc: entry.store.snapshot() });
+      setLastSeen(entry, actor.id, sessionId, { rev: entry.store.rev, doc: entry.store.snapshot() });
       if (!notices.length) return result;
       // Notices join the result's JSON body (after the file line) so the agent reads them with the rest.
       const at = result.text.indexOf('\n');
@@ -258,7 +271,7 @@ export function createToolRegistry(deps: Deps) {
   });
   add('finish_working_on_nodes', 'check', 'read', 'Clear this agent’s working marks.', z.object({ ...file, nodeIds: ids.optional() }), async (a, ctx) => { deps.turns.finish(ctx.file, ctx.actor.id, a.nodeIds, ctx.sessionId); return resultFor(ctx.file, { finished: a.nodeIds ?? 'all' }); });
   // Guides compact as { x: [...], y: [...] } in board px; grids as stored. Both only when set.
-  const boardEntry = ({ id, name, parent, note, guides, grids }: Node, boxes: Record<string, { width?: number; height?: number } | null>) => ({ id, name, page: parent, width: boxes[id]?.width, height: boxes[id]?.height, ...(note ? { note } : {}),
+  const boardEntry = ({ id, name, parent, note, guides, grids, theme }: Node, boxes: Record<string, { width?: number; height?: number } | null>) => ({ id, name, page: parent, width: boxes[id]?.width, height: boxes[id]?.height, ...(theme ? { theme } : {}), ...(note ? { note } : {}),
     ...(guides ? { guides: Object.fromEntries((['x', 'y'] as const).flatMap(axis => { const at = guides.filter(guide => guide.axis === axis).map(guide => guide.at); return at.length ? [[axis, at]] : []; })) } : {}), ...(grids ? { grids } : {}) });
   async function basicInfo(a: { pageId?: string; cursor?: string }, ctx: Context) {
     const doc = ctx.entry.store.snapshot();
@@ -274,7 +287,7 @@ export function createToolRegistry(deps: Deps) {
     const tokenEntries = Object.entries(doc.tokens);
     // Untitled files and "Page N" pages are defaults nobody chose.
     const unnamed = /^Untitled( \d+)?$/.test(stripDocumentSuffix(basename(ctx.file))) || Object.values(doc.pages).some(page => /^Page \d+$/.test(page.name));
-    const prevSeen = ctx.actor ? lastSeenByAgent.get(agentDocKey(ctx.file, ctx.actor.id, ctx.sessionId)) : undefined;
+    const prevSeen = ctx.actor ? getLastSeen(ctx.entry, ctx.actor.id, ctx.sessionId) : undefined;
     let humanChanges: Record<string, unknown> | undefined;
     if (prevSeen && prevSeen.rev < ctx.entry.store.rev) {
       const diff = summarizeDocDiff(prevSeen.doc, doc);
@@ -291,7 +304,8 @@ export function createToolRegistry(deps: Deps) {
         };
       }
     }
-    const base = { rev: ctx.entry.store.rev, ...(doc.brief ? { brief: doc.brief } : {}), ...(humanChanges ? { humanChanges } : {}), ...(!tokenEntries.length && Object.values(doc.nodes).every(node => doc.pages[node.parent]) ? { hint: TASTE_HINT } : {}), ...(unnamed ? { naming: NAMING_HINT } : {}) };
+    const themeList = doc.themes ? Object.keys(doc.themes).sort() : [];
+    const base = { rev: ctx.entry.store.rev, ...(themeList.length ? { themes: themeList } : {}), ...(doc.brief ? { brief: doc.brief } : {}), ...(humanChanges ? { humanChanges } : {}), ...(!tokenEntries.length && Object.values(doc.nodes).every(node => doc.pages[node.parent]) ? { hint: TASTE_HINT } : {}), ...(unnamed ? { naming: NAMING_HINT } : {}) };
     if (section) {
       let items: unknown[];
       let total: number;
@@ -454,11 +468,45 @@ export function createToolRegistry(deps: Deps) {
     const image = await ctx.entry.store.run(() => ctx.worker.imageJpeg(source), ctx.signal, () => { void ctx.worker.interrupt?.(); });
     return { text: `${ctx.file}: ${source} (${image.width}×${image.height}px original)`, images: [{ data: image.data, mimeType: 'image/jpeg' }] };
   });
-  add('get_screenshot', 'read', 'check', 'Capture a node image (pass state to preview a component state without mutating the doc).', z.object({ ...file, nodeId: id, scale: z.number().positive().max(4).default(1), format: z.enum(['png', 'webp', 'jpg']).default('webp'), maxLongEdge: z.number().int().min(64).max(2400).default(1200), maxAspect: z.number().positive().max(20).optional(), region: rect.optional(), state: z.string().min(1).optional() }), async (a, ctx) => {
+  const sheetPick = z.union([z.literal('all'), z.array(z.string().min(1)).min(1).max(12)]);
+  add('get_screenshot', 'read', 'check', 'Capture a node image (pass state/theme to preview without mutating, or states/themes for a side-by-side contact sheet).', z.object({ ...file, nodeId: id, scale: z.number().positive().max(4).default(1), format: z.enum(['png', 'webp', 'jpg']).default('webp'), maxLongEdge: z.number().int().min(64).max(2400).default(1200), maxAspect: z.number().positive().max(20).optional(), region: rect.optional(), state: z.string().min(1).optional(), theme: z.string().min(1).optional(), states: sheetPick.optional(), themes: sheetPick.optional() }), async (a, ctx) => {
+    if (a.states && a.themes) throw Error('Pass either states or themes for a contact sheet, not both.');
+    if (a.state && a.states) throw Error('Pass either state or states, not both.');
+    if (a.theme && a.themes) throw Error('Pass either theme or themes, not both.');
+    if (a.states || a.themes) {
+      const { sheet, labels, kind } = await ctx.entry.store.run(async doc => {
+        const node = assertNode(doc, a.nodeId);
+        let entries: { label: string; state?: string; theme?: string }[];
+        let kind: 'states' | 'themes';
+        if (a.states) {
+          kind = 'states';
+          if (a.theme && a.theme !== 'default' && !Object.hasOwn(doc.themes ?? {}, a.theme)) throw Error(`Unknown theme: ${a.theme}`);
+          let boundary = node;
+          while (boundary && !isBoundary(doc.nodes, boundary)) boundary = doc.nodes[boundary.parent];
+          const main = boundary ? (boundary.component ? boundary : mainOf(doc.nodes, boundary)) : undefined;
+          const list = a.states === 'all'
+            ? ['default', ...(main ? statesOf(doc.nodes, main.id) : [])].slice(0, 12)
+            : [...new Set(a.states as string[])].slice(0, 12);
+          entries = list.map(state => ({ label: state, state, ...(a.theme ? { theme: a.theme } : {}) }));
+        } else {
+          kind = 'themes';
+          const available = Object.keys(doc.themes ?? {}).sort();
+          const list = a.themes === 'all'
+            ? ['default', ...available].slice(0, 12)
+            : [...new Set(a.themes as string[])].slice(0, 12);
+          for (const t of list) if (t !== 'default' && !Object.hasOwn(doc.themes ?? {}, t)) throw Error(`Unknown theme: ${t}`);
+          entries = list.map(theme => ({ label: theme, theme, ...(a.state ? { state: a.state } : {}) }));
+        }
+        const sheet = await ctx.worker.captureSheet(a.nodeId, a.format, a.scale, entries, { maxLongEdge: a.maxLongEdge });
+        return { sheet, labels: entries.map(entry => entry.label), kind };
+      }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
+      return { text: `${ctx.file}: ${a.nodeId} ${kind} [${labels.join(', ')}] ${sheet.width}×${sheet.height}px`, images: [{ data: Buffer.from(sheet.bytes).toString('base64'), mimeType: sheet.mime }] };
+    }
     const { box, bytes, mime, fallback } = await ctx.entry.store.run(async doc => {
       assertNode(doc, a.nodeId);
+      if (a.theme && a.theme !== 'default' && !Object.hasOwn(doc.themes ?? {}, a.theme)) throw Error(`Unknown theme: ${a.theme}`);
       const box = await ctx.worker.rect(a.nodeId);
-      const capture = await ctx.worker.capture(a.nodeId, a.format, a.scale, { maxLongEdge: a.maxLongEdge, ...(a.maxAspect !== undefined ? { maxAspect: a.maxAspect } : {}), region: a.region, ...(a.state ? { state: a.state } : {}) });
+      const capture = await ctx.worker.capture(a.nodeId, a.format, a.scale, { maxLongEdge: a.maxLongEdge, ...(a.maxAspect !== undefined ? { maxAspect: a.maxAspect } : {}), region: a.region, ...(a.state ? { state: a.state } : {}), ...(a.theme ? { theme: a.theme } : {}) });
       return { box, ...capture };
     }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
     if (!box) throw Error('Node has no rendered box');
@@ -578,7 +626,13 @@ export function createToolRegistry(deps: Deps) {
   }
   const nextBoardPosition = async (doc: Doc, page: string, worker: Context['worker'], size?: { width?: number; height?: number }) =>
     placeNextBoard(await boardLayoutRects(doc, page, worker), size);
-  add('create_artboard', 'write', 'write', 'Create an artboard on a page.', z.object({ ...file, pageId: id.optional(), name: z.string().min(1).default('Artboard'), styles: z.object({ width: z.string(), height: z.string() }).catchall(z.union([z.string(), z.number()])), x: z.number().finite().optional(), y: z.number().finite().optional() }), async (a, ctx) => {
+  const fitAxes = z.enum(['height', 'width', 'both']);
+  const fitStyles = (axes: 'height' | 'width' | 'both', size: { width: number; height: number }): [string, string][] => [
+    ...(axes === 'width' || axes === 'both' ? [['width', `${size.width}px`] as [string, string]] : []),
+    ...(axes === 'height' || axes === 'both' ? [['height', `${size.height}px`] as [string, string]] : []),
+  ];
+  add('create_artboard', 'write', 'write', 'Create an artboard on a page.', z.object({ ...file, pageId: id.optional(), name: z.string().min(1).default('Artboard'), styles: z.object({ width: z.string(), height: z.string() }).catchall(z.union([z.string(), z.number()])), x: z.number().finite().optional(), y: z.number().finite().optional(), theme: z.string().min(1).optional() }), async (a, ctx) => {
+    if (a.theme && !themeName(a.theme)) throw Error(`Invalid theme: ${a.theme}`);
     let measured: Record<string, unknown> = {};
     const commit = await ctx.commit(async doc => {
       const parent = pageOf(doc, ctx.file, a.pageId, ctx.sessionId);
@@ -589,20 +643,23 @@ export function createToolRegistry(deps: Deps) {
             height: authoredPx(Object.entries(styles), 'height') ?? FALLBACK_BOARD_HEIGHT,
           })
         : { x: a.x ?? 0, y: a.y ?? 0 };
-      return { name: 'insertNodes', args: { parent, nodes: [{ type: 'frame', name: a.name, styles: Object.entries({ position: 'absolute', left: `${x}px`, top: `${y}px`, ...('background' in styles || 'background-color' in styles ? {} : { 'background-color': BOARD_BACKGROUND }), ...styles }) }] } };
+      return { name: 'insertNodes', args: { parent, nodes: [{ type: 'frame', name: a.name, ...(a.theme ? { theme: a.theme } : {}), styles: Object.entries({ position: 'absolute', left: `${x}px`, top: `${y}px`, ...('background' in styles || 'background-color' in styles ? {} : { 'background-color': BOARD_BACKGROUND }), ...styles }) }] } };
     }, async (_next, result) => { measured = await ctx.worker.measure(result.created); }, { clonePlan: false });
-    return resultFor(ctx.file, { created: commit.created.map(id => ({ id, name: a.name, type: 'frame', w: (measured[id] as { width?: number } | undefined)?.width, h: (measured[id] as { height?: number } | undefined)?.height })), warnings: [], rev: commit.rev });
+    return resultFor(ctx.file, { created: commit.created.map(id => ({ id, name: a.name, type: 'frame', ...(a.theme ? { theme: a.theme } : {}), w: (measured[id] as { width?: number } | undefined)?.width, h: (measured[id] as { height?: number } | undefined)?.height })), warnings: [], rev: commit.rev });
   });
 
-  add('write_html', 'write', 'write', 'Write HTML nodes.', z.object({ ...file, ...expectedRev, targetNodeId: id, html: z.string().min(1).max(5_000_000), mode: z.enum(['insert-children', 'replace']).default('insert-children') }), async (a, ctx) => {
-    let ignoredStyles: Record<string, string[]> = {};
-    let warnings: string[] = [];
+  add('write_html', 'write', 'write', 'Write HTML nodes (pass fitToContent to snap the target frame/artboard to its rendered content size).', z.object({ ...file, ...expectedRev, targetNodeId: id, html: z.string().min(1).max(5_000_000), mode: z.enum(['insert-children', 'replace']).default('insert-children'), fitToContent: fitAxes.optional() }), async (a, ctx) => {
+    const snapshot = ctx.entry.store.snapshot();
+    if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
+    if (!snapshot.nodes[a.targetNodeId] && !snapshot.pages[a.targetNodeId]) throw Error(`Unknown target: ${a.targetNodeId}`);
+    // Run HTML normalization and external image fetches before acquiring the per-document write queue.
+    const { nodes, ignoredStyles, warnings: importWarnings } = await importHtml(snapshot, a.html, { parent: a.targetNodeId, mode: a.mode }, { normalize: ctx.worker.normalize, assets: deps.assets, fileDir: deps.files.path(ctx.file), signal: ctx.signal });
+    const warnings = [...importWarnings];
     let boxes: Record<string, unknown> = {};
     let createdNodes: Node[] = [];
-    const commit = await ctx.commit(async doc => {
+    let fitted: { id: string; width: number; height: number } | undefined;
+    let commit = await ctx.commit(async doc => {
       if (!doc.nodes[a.targetNodeId] && !doc.pages[a.targetNodeId]) throw Error(`Unknown target: ${a.targetNodeId}`);
-      const { nodes, ...rest } = await importHtml(doc, a.html, { parent: a.targetNodeId, mode: a.mode }, { normalize: ctx.worker.normalize, assets: deps.assets, fileDir: deps.files.path(ctx.file), signal: ctx.signal });
-      ignoredStyles = rest.ignoredStyles; warnings = rest.warnings;
       return a.mode === 'replace' ? { name: 'replaceNodes', args: { target: a.targetNodeId, nodes } } as Operation : { name: 'insertNodes', args: { parent: a.targetNodeId, nodes } } as Operation;
     }, async (next, result) => {
       createdNodes = result.created.map(id => next.nodes[id]);
@@ -610,39 +667,87 @@ export function createToolRegistry(deps: Deps) {
       const checked = await ctx.worker.check(a.targetNodeId, Object.keys(result.touched));
       warnings.push(...checked.issues.filter((issue: DesignIssue) => issue.rule !== 'spread').map((issue: DesignIssue) => issue.message));
     }, { clonePlan: false, expectedRev: a.expectedRev });
+    if (a.fitToContent) {
+      const current = ctx.entry.store.snapshot();
+      const fitId = current.nodes[a.targetNodeId]?.type === 'frame' ? a.targetNodeId : undefined;
+      if (fitId) {
+        const size = await ctx.entry.store.run(() => ctx.worker.measureContent(fitId, a.fitToContent), ctx.signal, () => { void ctx.worker.interrupt?.(); });
+        if (size) {
+          commit = await ctx.commit(parseOperation('setStyles', { ids: [fitId], set: fitStyles(a.fitToContent, size) }, ctx.actor));
+          fitted = { id: fitId, ...size };
+        }
+      }
+    }
     // A board is hundreds of unnamed layers; echo the top-level ones and those the agent named, count the rest.
     const made = new Set(createdNodes.map(node => node.id)), named = new Set([...a.html.matchAll(/(?:layer-name|data-name)=(["'])(.*?)\1/g)].map(match => match[2]));
     const created = createdNodes.filter(node => !made.has(node.parent) || (node.type !== 'text' && named.has(node.name))).map(node => ({ id: node.id, name: node.name, type: node.type, w: (boxes[node.id] as { width?: number } | undefined)?.width, h: (boxes[node.id] as { height?: number } | undefined)?.height }));
     const scope = a.mode === 'replace' ? createdNodes[0]?.parent ?? a.targetNodeId : a.targetNodeId;
     const few = warnings.length > 20 ? [...warnings.slice(0, 20), `${warnings.length - 20} more warnings; run check_design on the target to see them all.`] : warnings;
-    return bounded(ctx.file, created, all => ({ created: all, createdTotal: createdNodes.length, ignoredStyles, warnings, rev: commit.rev }), shown => ({ created: shown, createdTotal: createdNodes.length, ignoredStyles, warnings: few, rev: commit.rev, truncated: true, next: [{ tool: 'get_tree_summary', args: { fileId: ctx.file, ...(ctx.entry.store.snapshot().pages[scope] ? { pageId: scope } : { nodeId: scope }), depth: 10 } }] }));
+    return bounded(ctx.file, created, all => ({ created: all, createdTotal: createdNodes.length, ignoredStyles, warnings, ...(fitted ? { fitted } : {}), rev: commit.rev }), shown => ({ created: shown, createdTotal: createdNodes.length, ignoredStyles, warnings: few, ...(fitted ? { fitted } : {}), rev: commit.rev, truncated: true, next: [{ tool: 'get_tree_summary', args: { fileId: ctx.file, ...(ctx.entry.store.snapshot().pages[scope] ? { pageId: scope } : { nodeId: scope }), depth: 10 } }] }));
   }, targets('targetNodeId'));
-  add('snapshot_url', 'write', 'write', 'Import a live web page as one new artboard.', z.object({ ...file, url: z.string().max(2048), width: z.number().int().min(320).max(3840).optional(), pageId: id.optional() }), async (a, ctx) => {
+  add('snapshot_url', 'write', 'write', 'Import a live web page as one new artboard, or pass mode: "digest" to extract its rendered design tokens, type, palette, motion and hover diffs without editing the canvas.', z.object({ ...file, url: z.string().max(2048), width: z.number().int().min(320).max(3840).optional(), pageId: id.optional(), mode: z.enum(['board', 'digest']).optional() }), async (a, ctx) => {
+    if (a.mode === 'digest') {
+      const digest = await deps.workers.digest(a.url, a.width ?? 1440);
+      return resultFor(ctx.file, digest);
+    }
     const shot = await deps.workers.snapshot(a.url, a.width ?? 1440); // snapshotPage checks the scheme
     if (Buffer.byteLength(shot.html) > 5_000_000) throw Error('HTML exceeds 5 MB');
-    let warnings: string[] = shot.warnings;
+    const snapshot = ctx.entry.store.snapshot();
+    const initialPage = pageOf(snapshot, ctx.file, a.pageId, ctx.sessionId);
+    const { nodes, warnings: importWarnings } = await importHtml(snapshot, shot.html, { parent: initialPage, mode: 'insert-children' }, { normalize: ctx.worker.normalize, assets: deps.assets, fileDir: deps.files.path(ctx.file), signal: ctx.signal, lenient: true, localOrigin: localOrigin(new URL(a.url)) });
+    const warnings = [...shot.warnings, ...importWarnings];
     let created: Node | undefined;
     await ctx.commit(async doc => {
-      const page = pageOf(doc, ctx.file, a.pageId, ctx.sessionId);
-      const { nodes, ...rest } = await importHtml(doc, shot.html, { parent: page, mode: 'insert-children' }, { normalize: ctx.worker.normalize, assets: deps.assets, fileDir: deps.files.path(ctx.file), signal: ctx.signal, lenient: true, localOrigin: localOrigin(new URL(a.url)) });
-      warnings = [...warnings, ...rest.warnings];
+      const page = doc.pages[initialPage] ? initialPage : pageOf(doc, ctx.file, a.pageId, ctx.sessionId);
       const { x, y } = await nextBoardPosition(doc, page, ctx.worker, { width: shot.width, height: shot.height });
       return { name: 'insertNodes', args: { parent: page, nodes: [{ ...nodes[0], styles: [...nodes[0].styles, ['left', `${x}px`], ['top', `${y}px`]] }] } };
     }, async (next, result) => { created = next.nodes[result.created[0]]; }, { clonePlan: false });
     return resultFor(ctx.file, { created: created ? [{ id: created.id, name: created.name, type: created.type, w: shot.width, h: shot.height }] : [], warnings });
   });
 
-  add('update_styles', 'write', 'write', 'Set CSS on nodes; state applies to a component state on its main.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeIds: ids, styles: styleRecord, remove: z.array(z.string()).optional(), state: z.string().optional() })).min(1) }), async (a, ctx) => {
+  add('update_styles', 'write', 'write', 'Set CSS on nodes; state applies to a component state on its main; fitToContent snaps frame size; theme sets/clears a frame token theme.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeIds: ids, styles: styleRecord.optional(), remove: z.array(z.string()).optional(), state: z.string().optional(), fitToContent: fitAxes.optional(), theme: z.string().nullable().optional() })).min(1) }), async (a, ctx) => {
     const fileDir = deps.files.path(ctx.file);
-    const operations = await Promise.all(a.updates.map(async (item: { nodeIds: string[]; styles: Record<string, string | number>; remove?: string[]; state?: string }) => {
-      const set = await Promise.all(Object.entries(item.styles).map(async ([name, value]): Promise<[string, string]> => {
-        const prop = cssName(name), raw = String(value);
-        return [prop, ['background-image', 'background', 'mask-image', 'mask'].includes(prop) ? await ingestStyleUrls(raw, url => deps.assets.ingest(url, fileDir, ctx.signal)) : raw];
-      }));
-      return parseOperation('setStyles', { ids: item.nodeIds, set, remove: item.remove?.map(cssName), state: item.state }, ctx.actor);
-    }));
-    const commit = await ctx.commit({ name: 'batch', args: { operations } }, undefined, { expectedRev: a.expectedRev });
-    return resultFor(ctx.file, { updated: [...new Set(a.updates.flatMap((item: { nodeIds: string[] }) => item.nodeIds))], rev: commit.rev });
+    const items = a.updates as { nodeIds: string[]; styles?: Record<string, string | number>; remove?: string[]; state?: string; fitToContent?: 'height' | 'width' | 'both'; theme?: string | null }[];
+    const operations: Operation[] = [];
+    for (const item of items) {
+      if (!item.styles && !item.remove?.length && !item.fitToContent && item.theme === undefined) throw Error('Each update requires at least one of styles, remove, fitToContent, or theme.');
+      if (item.styles || item.remove?.length) {
+        const set = item.styles ? await Promise.all(Object.entries(item.styles).map(async ([name, value]): Promise<[string, string]> => {
+          const prop = cssName(name), raw = String(value);
+          return [prop, ['background-image', 'background', 'mask-image', 'mask'].includes(prop) ? await ingestStyleUrls(raw, url => deps.assets.ingest(url, fileDir, ctx.signal)) : raw];
+        })) : undefined;
+        operations.push(parseOperation('setStyles', { ids: item.nodeIds, ...(set ? { set } : {}), ...(item.remove ? { remove: item.remove.map(cssName) } : {}), ...(item.state ? { state: item.state } : {}) }, ctx.actor));
+      }
+      if (item.theme !== undefined) {
+        operations.push(parseOperation('setTheme', { ids: item.nodeIds, theme: item.theme === 'default' ? null : item.theme }, ctx.actor));
+      }
+    }
+    let rev = ctx.entry.store.rev;
+    if (operations.length) {
+      rev = (await ctx.commit({ name: 'batch', args: { operations } }, undefined, { expectedRev: a.expectedRev })).rev;
+    } else if (a.expectedRev !== undefined && rev !== a.expectedRev) {
+      throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${rev}. Re-read before retrying.`);
+    }
+    const fitItems = items.filter((item): item is typeof item & { fitToContent: 'height' | 'width' | 'both' } => Boolean(item.fitToContent));
+    const fitted: Record<string, { width: number; height: number }> = {};
+    if (fitItems.length) {
+      const fitOps: Operation[] = [];
+      for (const item of fitItems) {
+        for (const nodeId of item.nodeIds) {
+          const size = await ctx.entry.store.run(async doc => {
+            const node = assertNode(doc, nodeId);
+            if (node.type !== 'frame') throw Error(`fitToContent requires a frame node: ${nodeId}`);
+            return ctx.worker.measureContent(nodeId, item.fitToContent);
+          }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
+          if (size) {
+            fitted[nodeId] = size;
+            fitOps.push(parseOperation('setStyles', { ids: [nodeId], set: fitStyles(item.fitToContent, size) }, ctx.actor));
+          }
+        }
+      }
+      if (fitOps.length) rev = (await ctx.commit({ name: 'batch', args: { operations: fitOps } })).rev;
+    }
+    return resultFor(ctx.file, { updated: [...new Set(items.flatMap(item => item.nodeIds))], ...(Object.keys(fitted).length ? { fitted } : {}), rev });
   }, updateTargets);
   add('set_text_content', 'write', 'write', 'Set safe inline HTML on text nodes.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeId: id, html: z.string().max(1_000_000) })) }), async (a, ctx) => {
     if (!a.updates.length) {
@@ -665,20 +770,28 @@ export function createToolRegistry(deps: Deps) {
   }, updateTargets);
   add('set_image', 'write', 'write', 'Replace image src/alt in place.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeId: id, src: z.string().min(1).max(14_000_000), alt: z.string().max(10_000).optional() })).min(1) }), async (a, ctx) => {
     const fileDir = deps.files.path(ctx.file);
+    const snapshot = ctx.entry.store.snapshot();
+    if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
+    for (const item of a.updates as { nodeId: string }[]) {
+      const node = assertNode(snapshot, item.nodeId);
+      if (node.type !== 'image') throw Error('Not an image node');
+    }
+    const updates = await Promise.all(a.updates.map(async (item: { nodeId: string; src: string; alt?: string }) => {
+      let src = item.src;
+      if (src.startsWith('assets/')) {
+        const match = ASSET_PATH.exec(src);
+        if (!match) throw Error(`Invalid asset reference "${item.src}"; assets/ paths are reserved for content-hashed bundle assets (assets/<sha256>.<ext>). Pass a file path inside the chort workspace, a data:image/... URL, or a public https:// URL.`);
+        await deps.assets.resolve(fileDir, match[1], match[2]);
+      } else {
+        src = (await deps.assets.ingest(src, fileDir, ctx.signal)).url;
+      }
+      return { id: item.nodeId, src, ...(item.alt === undefined ? {} : { alt: item.alt }) };
+    }));
     const commit = await ctx.commit(async doc => {
-      const updates = await Promise.all(a.updates.map(async (item: { nodeId: string; src: string; alt?: string }) => {
-        const node = assertNode(doc, item.nodeId);
+      for (const item of updates) {
+        const node = assertNode(doc, item.id);
         if (node.type !== 'image') throw Error('Not an image node');
-        let src = item.src;
-        if (src.startsWith('assets/')) {
-          const match = ASSET_PATH.exec(src);
-          if (!match) throw Error(`Invalid asset reference "${item.src}"; assets/ paths are reserved for content-hashed bundle assets (assets/<sha256>.<ext>). Pass a file path inside the chort workspace, a data:image/... URL, or a public https:// URL.`);
-          await deps.assets.resolve(fileDir, match[1], match[2]);
-        } else {
-          src = (await deps.assets.ingest(src, fileDir, ctx.signal)).url;
-        }
-        return { id: item.nodeId, src, ...(item.alt === undefined ? {} : { alt: item.alt }) };
-      }));
+      }
       return parseOperation('setImage', { updates }, ctx.actor);
     }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
     return resultFor(ctx.file, { updated: a.updates.map((item: { nodeId: string }) => item.nodeId), rev: commit.rev });
@@ -874,32 +987,39 @@ export function createToolRegistry(deps: Deps) {
   const tokenName = z.string().regex(/^--[a-zA-Z0-9_-]+$/);
   const tokenType = z.enum(['breakpoint', 'color', 'container', 'fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'lineHeight', 'opacity', 'radius', 'shadow', 'spacing']);
   const tokenValue = z.union([z.string(), z.number()]);
-  add('get_tokens', 'tokens', 'read', 'Read design tokens.', z.object({ ...file, types: z.array(tokenType).optional(), namePattern: z.string().optional(), format: z.enum(['json', 'css', 'tailwind', 'shadcn']).default('json'), offset: z.number().int().nonnegative().default(0) }), async (a, ctx) => {
+  add('get_tokens', 'tokens', 'read', 'Read design tokens and theme overrides.', z.object({ ...file, types: z.array(tokenType).optional(), namePattern: z.string().optional(), format: z.enum(['json', 'css', 'tailwind', 'shadcn']).default('json'), offset: z.number().int().nonnegative().default(0) }), async (a, ctx) => {
     const doc = ctx.entry.store.snapshot();
     const pattern = a.namePattern && glob(a.namePattern);
     const allEntries = Object.entries(doc.tokens);
     const entries = allEntries.filter(([name]) => (!a.types || a.types.includes(doc.tokenMeta[name]?.type)) && (!pattern || pattern.test(name)));
     const rest = entries.slice(a.offset);
     const next = (shown: number) => a.offset + shown < entries.length ? { total: entries.length, truncated: true, next: [{ tool: 'get_tokens', args: { ...a, fileId: ctx.file, offset: a.offset + shown } }] } : undefined;
-    if (a.format === 'json') { const result = (shown: typeof rest) => { const more = next(shown.length); const tokens = shown.map(([name, value]) => ({ name, value, ...doc.tokenMeta[name] })); return more ? { tokens, ...more } : tokens; }; return bounded(ctx.file, rest, result, result); }
+    const themesOf = (name: string) => {
+      if (!doc.themes) return undefined;
+      const out: Record<string, string> = {};
+      for (const [t, map] of Object.entries(doc.themes)) if (Object.hasOwn(map, name)) out[t] = map[name];
+      return Object.keys(out).length ? out : undefined;
+    };
+    if (a.format === 'json') { const result = (shown: typeof rest) => { const more = next(shown.length); const tokens = shown.map(([name, value]) => { const themes = themesOf(name); return { name, value, ...doc.tokenMeta[name], ...(themes ? { themes } : {}) }; }); return more ? { tokens, ...more } : tokens; }; return bounded(ctx.file, rest, result, result); }
     // CSS text stays valid CSS; a cut ends in a comment holding the JSON for the call that returns the rest (`*\/` is still valid JSON).
     const sheet = (rules: (shown: typeof rest) => string) => { const render = (n: number) => { const more = next(n); return `${rules(rest.slice(0, n))}${more ? `\n\n/* ${text(more).replaceAll('*/', '*\\/')} */` : ''}`; }; return { text: render(fitCount(rest.length, render)) }; };
-    if (a.format === 'css') return sheet(shown => `:root {\n${shown.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`);
-    if (a.format === 'shadcn') return sheet(shown => formatShadcnTokensCss(shown, doc.tokenMeta, allEntries).css);
-    return sheet(shown => formatTailwindTokensCss(shown, doc.tokenMeta, allEntries).css);
+    if (a.format === 'css') return sheet(shown => [`:root {\n${shown.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes, undefined, { included: new Set(shown.map(([name]) => name)) })].join('\n\n'));
+    if (a.format === 'shadcn') return sheet(shown => formatShadcnTokensCss(shown, doc.tokenMeta, allEntries, doc.themes).css);
+    return sheet(shown => formatTailwindTokensCss(shown, doc.tokenMeta, allEntries, doc.themes).css);
   });
   // bind: the token change and the rewrite of matching raw values are one commit, so one undo step. doc must already hold the token change.
   const bindOps = (doc: Doc, names: string[], actor: Actor) => {
     const binding = bindTokens(doc, names);
     return { ops: binding.updates.length ? [parseOperation('setStyles', { updates: binding.updates }, actor)] : [], result: { bound: binding.bound, ...(binding.skipped.length ? { unbound: binding.skipped } : {}) } };
   };
-  add('set_tokens', 'tokens', 'write', 'Upsert, rename or delete design tokens; bind swaps matching values.', z.object({ ...file, tokens: z.array(z.object({ name: tokenName, type: tokenType.optional(), newName: tokenName.optional(), value: tokenValue.optional(), description: z.string().max(1024).optional(), delete: z.boolean().optional() })).min(1), bind: z.boolean().optional() }), async (a, ctx) => {
+  add('set_tokens', 'tokens', 'write', 'Upsert, rename or delete design tokens and theme overrides; bind swaps matching values; applyTheme switches frame themes.', z.object({ ...file, tokens: z.array(z.object({ name: tokenName, type: tokenType.optional(), newName: tokenName.optional(), value: tokenValue.optional(), description: z.string().max(1024).optional(), themes: z.record(z.string(), z.union([tokenValue, z.null()])).optional(), delete: z.boolean().optional() })).min(1).optional(), deleteThemes: z.array(z.string().min(1)).min(1).optional(), applyTheme: z.object({ nodeIds: ids, theme: z.string().nullable() }).optional(), bind: z.boolean().optional() }), async (a, ctx) => {
+    if (!a.tokens?.length && !a.deleteThemes?.length && !a.applyTheme) throw Error('Provide tokens, deleteThemes, or applyTheme.');
     let bound = {};
     const created: string[] = [], updated: string[] = [], deleted: string[] = [];
     const commit = await ctx.commit(async snapshot => {
       const doc = structuredClone(snapshot);
       const planned: Operation[] = [];
-      for (const item of a.tokens) {
+      for (const item of a.tokens ?? []) {
         if (item.delete) {
           if (!Object.hasOwn(doc.tokens, item.name)) throw Error(`Unknown token: ${item.name}`);
           const op = parseOperation('setTokens', { remove: [item.name] }, ctx.actor);
@@ -907,20 +1027,30 @@ export function createToolRegistry(deps: Deps) {
         } else if (Object.hasOwn(doc.tokens, item.name)) {
           const name = item.newName ?? item.name;
           const meta = item.type === undefined && item.description === undefined ? undefined : { [name]: { ...doc.tokenMeta[item.name], ...(item.type === undefined ? {} : { type: item.type }), ...(item.description === undefined ? {} : { description: item.description }) } };
-          const op = parseOperation('setTokens', { rename: item.newName ? { [item.name]: item.newName } : undefined, set: item.value === undefined ? undefined : { [name]: String(item.value) }, meta }, ctx.actor);
+          const themes = item.themes ? Object.fromEntries(Object.entries(item.themes).map(([t, v]) => [t, { [name]: v === null ? null : String(v) }])) : undefined;
+          const op = parseOperation('setTokens', { rename: item.newName ? { [item.name]: item.newName } : undefined, set: item.value === undefined ? undefined : { [name]: String(item.value) }, meta, themes }, ctx.actor);
           applyOperation(doc, op); planned.push(op); updated.push(name);
         } else {
           if (item.newName) throw Error(`Unknown token: ${item.name}`);
           if (item.value === undefined) throw Error(`Token ${item.name} requires a value to create`);
           const meta = item.type === undefined && item.description === undefined ? undefined : { [item.name]: { ...(item.type === undefined ? {} : { type: item.type }), ...(item.description === undefined ? {} : { description: item.description }) } };
-          const op = parseOperation('setTokens', { set: { [item.name]: String(item.value) }, meta }, ctx.actor);
+          const themes = item.themes ? Object.fromEntries(Object.entries(item.themes).map(([t, v]) => [t, { [item.name]: v === null ? null : String(v) }])) : undefined;
+          const op = parseOperation('setTokens', { set: { [item.name]: String(item.value) }, meta, themes }, ctx.actor);
           applyOperation(doc, op); planned.push(op); created.push(item.name);
         }
       }
-      if (a.bind) { const binding = bindOps(doc, a.tokens.filter((item: { delete?: boolean }) => !item.delete).map((item: { name: string; newName?: string }) => item.newName ?? item.name), ctx.actor); planned.push(...binding.ops); bound = binding.result; }
+      if (a.deleteThemes?.length) {
+        const op = parseOperation('setTokens', { themes: Object.fromEntries((a.deleteThemes as string[]).map(t => [t, null])) }, ctx.actor);
+        applyOperation(doc, op); planned.push(op);
+      }
+      if (a.applyTheme) {
+        const op = parseOperation('setTheme', { ids: a.applyTheme.nodeIds, theme: a.applyTheme.theme === 'default' ? null : a.applyTheme.theme }, ctx.actor);
+        applyOperation(doc, op); planned.push(op);
+      }
+      if (a.bind && a.tokens?.length) { const binding = bindOps(doc, a.tokens.filter((item: { delete?: boolean }) => !item.delete).map((item: { name: string; newName?: string }) => item.newName ?? item.name), ctx.actor); planned.push(...binding.ops); bound = binding.result; }
       return { name: 'batch', args: { operations: planned } };
     }, undefined, { clonePlan: false });
-    return resultFor(ctx.file, { created, updated, deleted, rev: commit.rev, ...bound });
+    return resultFor(ctx.file, { created, updated, deleted, ...(a.deleteThemes ? { deletedThemes: a.deleteThemes } : {}), ...(a.applyTheme ? { appliedTheme: a.applyTheme } : {}), rev: commit.rev, ...bound });
   });
   add('open_file', 'files', 'read', 'Open an existing file by fileId, or create one by name if absent; return its basic info.', z.object({ fileId: z.string().describe('Workspace file ID from list_resources, including its suffix.').optional(), name: z.string().describe('Document name without a suffix.').optional(), pageId: id.optional() }), async (a, ctx) => {
     const requested = a.fileId ? await deps.files.resolveFileId(a.fileId) : undefined;
@@ -931,9 +1061,7 @@ export function createToolRegistry(deps: Deps) {
       : undefined;
     if (a.fileId && !existing) throw Error(`Unknown file: ${a.fileId}`);
     const info = existing ?? await deps.files.create(a.name ?? 'Untitled', ctx.signal);
-    let entry;
-    try { entry = await withAbort(deps.open.get(info.file, 'agent'), ctx.signal); }
-    catch (error) { if (existing || !ctx.signal.aborted) throw error; throw error; }
+    const entry = await withAbort(deps.open.get(info.file, 'agent'), ctx.signal);
     const focused = deps.focus.get(ctx.sessionId);
     const pageId = a.pageId ?? (focused.file === info.file && focused.page && entry.store.snapshot().pages[focused.page] ? focused.page : firstPage(entry.store.snapshot())?.id ?? '');
     if (!entry.store.snapshot().pages[pageId]) throw Error(`Unknown page: ${pageId}`);
@@ -1046,21 +1174,28 @@ export function createToolRegistry(deps: Deps) {
     return resultFor(ctx.file, { path: folder, files: Object.keys(built.files).sort(), rev: built.rev, notes: built.notes, assets: built.assets, warnings: built.warnings });
   }, args => typeof args.nodeId === 'string' ? [args.nodeId] : Array.isArray(args.nodeIds) ? args.nodeIds as string[] : []);
 
-  add('import_tokens', 'tokens', 'write', 'Parse CSS :root or Tailwind @theme tokens into the file (optionally binding matching raw values).', z.object({ ...file, css: z.string().min(1).max(500_000), bind: z.boolean().optional() }), async (a, ctx) => {
+  add('import_tokens', 'tokens', 'write', 'Parse CSS :root, .dark, [data-theme], or Tailwind @theme tokens into the file (optionally binding matching raw values).', z.object({ ...file, css: z.string().min(1).max(500_000), bind: z.boolean().optional() }), async (a, ctx) => {
     const parsed = parseCssTokens(a.css);
     if (!parsed.tokens.length) return resultFor(ctx.file, { imported: 0, rev: ctx.entry.store.rev, warnings: parsed.warnings });
     let bound = {};
+    const themeNames = Object.keys(parsed.themes);
     const commit = await ctx.commit(async doc => {
       const set = Object.fromEntries(parsed.tokens.map(token => [token.name, token.value]));
       const meta = Object.fromEntries(parsed.tokens.filter(token => token.type).map(token => [token.name, { type: token.type }]));
-      const op = parseOperation('setTokens', { set, ...(Object.keys(meta).length ? { meta } : {}) }, ctx.actor);
+      const op = parseOperation('setTokens', { set, ...(Object.keys(meta).length ? { meta } : {}), ...(themeNames.length ? { themes: parsed.themes } : {}) }, ctx.actor);
       if (!a.bind) return op;
       const working = structuredClone(doc);
       applyOperation(working, op);
       const binding = bindOps(working, Object.keys(set), ctx.actor); bound = binding.result;
       return binding.ops.length ? { name: 'batch', args: { operations: [op, ...binding.ops] } } : op;
     }, undefined, { clonePlan: false });
-    return resultFor(ctx.file, { imported: parsed.tokens.length, names: parsed.tokens.map(token => token.name), rev: commit.rev, ...bound, ...(parsed.warnings.length ? { warnings: parsed.warnings } : {}) });
+    return resultFor(ctx.file, { imported: parsed.tokens.length, names: parsed.tokens.map(token => token.name), ...(themeNames.length ? { themes: themeNames } : {}), rev: commit.rev, ...bound, ...(parsed.warnings.length ? { warnings: parsed.warnings } : {}) });
+  });
+
+  add('search_icons', 'read', 'read', 'Search 200k+ open-source Iconify SVG icons or fetch exact prefix:name icons (cached locally) ready to paste into write_html.', z.object({ query: z.string().min(1).max(200).optional(), icons: z.array(z.string().min(1).max(120)).min(1).max(20).optional(), prefix: z.string().min(1).max(40).optional(), limit: z.number().int().min(1).max(30).default(8), size: z.number().int().min(8).max(512).optional(), includeSvg: z.boolean().optional() }), async (a, ctx) => {
+    if (!deps.icons) throw Error('Icon search is unavailable.');
+    const found = await withAbort(deps.icons.lookup({ query: a.query, icons: a.icons, prefix: a.prefix, limit: a.limit, size: a.size, includeSvg: a.includeSvg }, ctx.signal), ctx.signal);
+    return resultFor('workspace', found);
   });
 
   add('compare_url', 'check', 'check', 'Compare a designed board against a live URL screenshot using pixelmatch and return diff metrics plus diff image.', z.object({ ...file, nodeId: id, url: z.string().max(2048), width: z.number().int().min(320).max(3840).optional(), height: z.number().int().min(100).max(16_000).optional() }), async (a, ctx) => {

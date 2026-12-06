@@ -13,6 +13,7 @@ export class Renderer {
   private editor = false;
   private shaders = new ShaderPainter();
   private preview: { root: string; name?: string } | null = null;
+  private themePreview: { root: string; name?: string } | null = null;
   private kids = new Map<string, Set<string>>(); // parent id -> child ids, kept in step with this.doc
   private svgMarkup = new WeakMap<HTMLElement, string>();
   private textMarkup = new WeakMap<HTMLElement, string>();
@@ -77,11 +78,14 @@ export class Renderer {
         if (patch.path[2] === 'state' || patch.path[2] === 'component' || patch.path.length === 2 && (changed && (changed.state !== undefined || changed.component) || previous?.state !== undefined || previous?.component)) deep.add(id); // a pick or a boundary changed
       }
       if (head === 'pages' && typeof id === 'string') for (const child of this.kids.get(id) ?? []) affected.add(child);
-      if (head === 'tokens') tokens = true;
+      if (head === 'tokens' || head === 'themes') tokens = true;
       this.patchData(patch);
       if (head === 'nodes' && typeof id === 'string' && this.doc.nodes[id]) affected.add(this.doc.nodes[id].parent);
     }
-    if (tokens) this.updateTokens();
+    if (tokens) {
+      this.updateTokens();
+      for (const node of Object.values(this.doc.nodes)) if (node.theme) affected.add(node.id);
+    }
     for (const id of affected) if (this.hosts.has(id) && !this.isVisibleArtboard(this.doc.nodes[id])) this.remove(id);
     for (const id of affected) {
       const node = this.doc.nodes[id];
@@ -104,6 +108,16 @@ export class Renderer {
     const before = this.preview?.root;
     this.preview = rootId ? { root: rootId, name } : null;
     this.restyle(...new Set([before, rootId].filter((id): id is string => !!id)));
+  }
+
+  // Shows a node subtree in a token theme without changing the document (theme screenshots). null ends it.
+  previewTheme(rootId: string | null, name?: string): void {
+    const before = this.themePreview?.root;
+    this.themePreview = rootId ? { root: rootId, name } : null;
+    for (const id of new Set([before, rootId].filter((id): id is string => !!id))) {
+      const node = this.doc.nodes[id];
+      if (node && this.elements.has(id)) this.updateElement(node);
+    }
   }
 
   private restyle(...ids: string[]): void {
@@ -201,6 +215,13 @@ export class Renderer {
       if (h > 0) this.measuredHeights.set(node.id, h);
     }
     el.style.cssText = '';
+    const activeTheme = this.themePreview?.root === node.id ? this.themePreview.name : node.theme;
+    if (activeTheme && this.doc.themes?.[activeTheme]) {
+      for (const [name, value] of Object.entries(this.doc.themes[activeTheme])) if (/^--[a-z][\w-]*$/i.test(name) && safeCssValue(value)) el.style.setProperty(name, value);
+    } else if (this.themePreview?.root === node.id && this.themePreview.name === undefined) {
+      // Explicit preview of "default" overrides an inherited/authored theme on this node.
+      for (const [name, value] of Object.entries(this.doc.tokens ?? {})) if (/^--[a-z][\w-]*$/i.test(name) && safeCssValue(value)) el.style.setProperty(name, value);
+    }
     const styles = node.states ? stateStyles(node.styles, node.states, shownState(this.doc.nodes, node.id, this.preview)) : node.styles;
     for (const [property, value] of styles) {
       if (!safeCssValue(value, node.type === 'svg')) continue;

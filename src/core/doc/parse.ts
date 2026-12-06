@@ -4,6 +4,7 @@ import type { Operation } from '../../shared/ops.ts';
 import { ASSET_PATH, NOTE_MAX } from '../../shared/config.ts';
 import { SCALE, SHADER_HEX, SHADER_KINDS, SPEED } from '../../shared/shader.ts';
 import { stateName } from '../../shared/states.ts';
+import { themeName } from '../../shared/tokens.ts';
 
 const id = z.string().min(1).max(100);
 const ids = z.array(id).min(1).max(10_000);
@@ -18,9 +19,10 @@ const px = z.number().int().min(0).max(10_000);
 const guides = z.array(z.object({ axis: z.enum(['x', 'y']), at: z.number().int().min(-1e6).max(1e6) }).strict()).max(1000);
 const grids = z.array(z.union([z.object({ kind: z.enum(['columns', 'rows']), count: z.number().int().min(1).max(1000), gutter: px, margin: px }).strict(), z.object({ kind: z.literal('grid'), size: z.number().int().min(1).max(10_000) }).strict()])).max(20);
 const state = z.string().refine(stateName, 'State names are lowercase letters, digits and dashes, start with a letter, at most 32 characters, and not "default"');
+const theme = z.string().refine(themeName, 'Theme names are lowercase letters, digits and dashes, start with a letter, at most 32 characters, and not "default"');
 const states = z.record(state, styles);
-type InputNode = { type: 'frame' | 'text' | 'svg' | 'image' | 'video'; name: string; styles: [string, string][]; off?: [string, string, number?][]; id?: string; tag?: string; text?: string; svg?: string; src?: string; alt?: string; inputType?: string; placeholder?: string; video?: z.infer<typeof video>; shader?: z.infer<typeof shader>; guides?: z.infer<typeof guides>; grids?: z.infer<typeof grids>; source?: string; over?: string[]; states?: Record<string, [string, string][]>; state?: string; children?: InputNode[] };
-const node: z.ZodType<InputNode> = z.lazy(() => z.object({ type: z.enum(['frame', 'text', 'svg', 'image', 'video']), name: z.string(), styles, off: disabled.optional(), id: id.optional(), tag: z.string().optional(), text: z.string().optional(), svg: z.string().optional(), src: z.string().optional(), alt: z.string().optional(), inputType: z.string().optional(), placeholder: z.string().optional(), video: video.optional(), shader: shader.optional(), guides: guides.min(1).optional(), grids: grids.min(1).optional(), source: id.optional(), over: z.array(z.string().min(1).max(200)).optional(), states: states.optional(), state: state.optional(), children: z.array(node).optional() }).strict());
+type InputNode = { type: 'frame' | 'text' | 'svg' | 'image' | 'video'; name: string; styles: [string, string][]; off?: [string, string, number?][]; id?: string; tag?: string; text?: string; svg?: string; src?: string; alt?: string; inputType?: string; placeholder?: string; video?: z.infer<typeof video>; shader?: z.infer<typeof shader>; guides?: z.infer<typeof guides>; grids?: z.infer<typeof grids>; source?: string; over?: string[]; states?: Record<string, [string, string][]>; state?: string; theme?: string; children?: InputNode[] };
+const node: z.ZodType<InputNode> = z.lazy(() => z.object({ type: z.enum(['frame', 'text', 'svg', 'image', 'video']), name: z.string(), styles, off: disabled.optional(), id: id.optional(), tag: z.string().optional(), text: z.string().optional(), svg: z.string().optional(), src: z.string().optional(), alt: z.string().optional(), inputType: z.string().optional(), placeholder: z.string().optional(), video: video.optional(), shader: shader.optional(), guides: guides.min(1).optional(), grids: grids.min(1).optional(), source: id.optional(), over: z.array(z.string().min(1).max(200)).optional(), states: states.optional(), state: state.optional(), theme: theme.optional(), children: z.array(node).optional() }).strict());
 const schemas = {
   insertNodes: z.object({ parent: id, nodes: z.array(node).min(1), before: id.optional() }).strict(),
   replaceNodes: z.object({ target: id, nodes: z.array(node) }).strict(),
@@ -43,7 +45,8 @@ const schemas = {
   editStates: z.object({ id, add: z.array(state).max(100).optional(), remove: z.array(state).max(100).optional() }).strict(),
   pickState: z.object({ ids, state: state.nullable() }).strict(),
   resetOverrides: z.object({ id, keys: z.array(z.string().min(1).max(200)).min(1).optional(), deep: z.boolean().optional() }).strict(),
-  setTokens: z.object({ set: z.record(z.string(), z.string()).optional(), remove: z.array(z.string()).optional(), rename: z.record(z.string(), z.string()).optional(), meta: z.record(z.string(), z.object({ type: z.string().optional(), description: z.string().optional() })).optional() }).strict(),
+  setTokens: z.object({ set: z.record(z.string(), z.string()).optional(), remove: z.array(z.string()).optional(), rename: z.record(z.string(), z.string()).optional(), meta: z.record(z.string(), z.object({ type: z.string().optional(), description: z.string().optional() })).optional(), themes: z.record(theme, z.record(z.string(), z.string().nullable()).nullable()).optional() }).strict(),
+  setTheme: z.object({ ids, theme: theme.nullable() }).strict(),
   addPage: z.object({ name: z.string().min(1), background: z.string().optional(), icon: z.string().optional() }).strict(),
   updatePage: z.object({ id, name: z.string().min(1).optional(), background: z.string().optional(), icon: z.string().nullable().optional() }).strict(),
   removePage: z.object({ id }).strict(),

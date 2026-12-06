@@ -30,6 +30,10 @@
 .section-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .theme { display: flex; flex-direction: column; gap: var(--spacing-1); flex: 1; min-height: 0; padding-top: var(--spacing-1); }
 .theme-list { flex: 1; min-height: 0; overflow: auto; }
+.select.theme-select { flex: none; height: var(--container-control); } /* same line as the search above */
+.theme-select-label { flex: none; color: var(--color-fg-3); }
+.theme-select .select-value { color: var(--color-fg); text-align: right; }
+.token-row.is-override .token-value { color: var(--color-fg); } /* set in the active theme; inherited values stay quiet */
 .token-group { display: flex; align-items: center; gap: var(--spacing-1); width: 100%; height: var(--container-row); padding: 0 var(--spacing-2) 0 var(--spacing-1); border-radius: var(--radius-md); color: var(--color-fg); text-align: left; }
 .token-chevron { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-icon); color: var(--color-fg-3); }
 .token-count, .token-value { flex: none; color: var(--color-fg-3); }

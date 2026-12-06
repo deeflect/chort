@@ -117,10 +117,10 @@ export function CountIcon({ icon: Icon, count }: { icon: LucideIcon; count?: num
 }
 
 // The field family: one shell (.field) for text, search, number and multi-line. Sizes: control (32) and row (28, .field-row).
-export const Field = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & { icon?: LucideIcon; trailing?: ReactNode }>(
-  function Field({ icon: Icon, trailing, className = '', ...props }, ref) {
+export const Field = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & { icon?: LucideIcon; lead?: ReactNode; trailing?: ReactNode }>(
+  function Field({ icon: Icon, lead, trailing, className = '', ...props }, ref) {
     return <label className={`field ${className}`}>
-      {Icon && <Icon size={16} strokeWidth={1.5} aria-hidden />}
+      {lead ?? (Icon && <Icon size={16} strokeWidth={1.5} aria-hidden />)}
       <input ref={ref} {...props} />
       {trailing}
     </label>;

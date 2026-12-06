@@ -2,7 +2,7 @@ import { lstat, mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { workspaceMetadataDir } from './metadata.ts';
 
-export type WorkspaceState = { opened: Record<string, string>; agents: Record<string, { firstSeen: string; lastSeen: string }>; legacyFiles?: Record<string, string> };
+export type WorkspaceState = { opened: Record<string, string>; agents: Record<string, { firstSeen: string; lastSeen: string }>; codeTrust?: Record<string, { identity: string; link?: { alias: string; root: string; identity: string } }>; legacyFiles?: Record<string, string> };
 
 export function createWorkspaceState(root: string, dir = workspaceMetadataDir(root)) {
   const path = join(dir, 'state.json');

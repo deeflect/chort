@@ -37,10 +37,15 @@ it('uses the current document selection and checks, with modal and text focus gu
 });
 
 it('preserves typing, IME and web editor keys while giving desktop-only commands to Electron', () => {
-  const key = (code, modifiers) => rendererOwnsShortcut({ code, ...modifiers }, true);
+  const key = (code, modifiers, text = false) => rendererOwnsShortcut({ code, ...modifiers }, true, text);
   expect(key('KeyR', { shift: true })).toBe(true);
   expect(key('BracketLeft', {})).toBe(true);
   expect(key('KeyZ', { meta: true })).toBe(true);
+  expect(key('KeyA', { meta: true })).toBe(true);
+  expect(key('KeyA', { meta: true }, true)).toBe(false);
+  expect(key('KeyZ', { meta: true }, true)).toBe(false);
+  expect(key('KeyZ', { meta: true, shift: true }, true)).toBe(false);
+  expect(key('KeyW', { meta: true }, true)).toBe(true);
   expect(key('KeyW', { meta: true })).toBe(true);
   expect(key('Equal', { meta: true, shift: true })).toBe(true);
   expect(key('KeyO', { meta: true, isComposing: true })).toBe(true);

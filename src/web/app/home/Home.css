@@ -14,7 +14,7 @@
 .sidebar-rows { display: flex; flex-direction: column; }
 
 .agents { flex: 1; min-height: 0; overflow: auto; padding-bottom: var(--spacing-3); }
-.agents-title { display: flex; align-items: center; height: var(--container-section); margin: 0; padding: 0 10px 0 var(--spacing-4); font: inherit; color: var(--color-fg); } /* off-scale: 10px trailing inset for the action */
+.agents-title { margin: 0; font: inherit; color: var(--color-fg); }
 .agents-list { display: flex; flex-direction: column; padding: 0 var(--spacing-2); }
 .agent-row { position: relative; display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-row); padding: 0 var(--spacing-2); border-radius: var(--radius-md); color: var(--color-fg-3);
   --hover: var(--color-chip); --pressed: var(--color-raised); --hover-color: var(--color-fg-3); } /* a chip hover on the bg sidebar; text keeps its colour */
@@ -142,9 +142,9 @@
 
 /* Folders, board W4-01 */
 .folders { display: flex; flex-direction: column; flex: none; min-height: 0; max-height: 40%; padding-bottom: var(--spacing-2); box-shadow: var(--shadow-divider); } /* a long folder list scrolls before it crowds out agents */
-.folders-head { display: flex; align-items: center; justify-content: space-between; flex: none; height: var(--container-section); padding: 0 var(--spacing-2) 0 var(--spacing-4); }
+.folders-head, .agents-head { display: flex; align-items: center; justify-content: space-between; flex: none; height: var(--container-section); padding: 0 var(--spacing-2) 0 var(--spacing-4); }
 .folders-title { margin: 0; font: inherit; color: var(--color-fg); }
-.icon-button.folders-add { width: var(--container-small); height: var(--container-small); border-radius: var(--radius-sm); }
+.icon-button.folders-add, .icon-button.agents-add { width: var(--container-small); height: var(--container-small); border-radius: var(--radius-sm); }
 .folders-list { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 0 var(--spacing-2); }
 .folder-row { position: relative; display: flex; flex-direction: column; }
 .folder-row .row { padding-right: var(--spacing-8); } /* room for the count */
@@ -195,3 +195,5 @@
 .button-quiet.paper-import-cancel { height: var(--container-control); padding: 0 var(--spacing-3); border-radius: var(--radius-xl); background: none; box-shadow: none; color: var(--color-fg-2); --hover: var(--color-raised); }
 .button-quiet.paper-import-cancel:not(:disabled):is(:hover, :active) { box-shadow: none; color: var(--color-fg); }
 .button-primary.paper-import-submit { padding: 0 14px; } /* text-only primary, even 14px insets */
+
+.card-kind { position: absolute; top: var(--spacing-2); left: var(--spacing-2); display: grid; place-items: center; width: var(--spacing-6); height: var(--spacing-6); color: var(--color-fg-2); background: var(--color-chip); border-radius: var(--radius-sm); box-shadow: var(--shadow-line); pointer-events: none; }

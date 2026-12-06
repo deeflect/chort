@@ -148,7 +148,54 @@ describe('one-click connect', () => {
     expect(clients.map(client => command(client, url))).toEqual([
       'claude mcp add --scope user --transport http chort http://127.0.0.1:4100/mcp/claude-code',
       'codex mcp add chort --url http://127.0.0.1:4100/mcp/codex',
+      'agy mcp add --type http chort http://127.0.0.1:4100/mcp/antigravity',
+      'grok mcp add --scope user --transport http chort http://127.0.0.1:4100/mcp/grok',
+      'opencode mcp add --global --url http://127.0.0.1:4100/mcp/opencode chort',
+      'gemini mcp add --scope user --transport http chort http://127.0.0.1:4100/mcp/gemini-cli',
     ]);
+  });
+
+  it('installs skills and checks existing configs for Antigravity, Grok Build, OpenCode, and Gemini CLI', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chort-cli-agents-'));
+    const skillSource = join(root, 'SKILL.md');
+    const xdg = join(root, '.config');
+    const exec = vi.fn(async () => ({ stdout: 'Added', stderr: '' }));
+    const opts = { env: { ...env, XDG_CONFIG_HOME: xdg }, home: root, exists: () => true, exec, skillSource };
+    try {
+      await writeFile(skillSource, '---\nname: chort\n---\n');
+      expect(await runConnect({ bin: 'agy', args: ['mcp', 'add', '--type', 'http', 'chort', 'http://127.0.0.1:4117/mcp/antigravity'] }, opts)).toEqual({ outcome: 'connected' });
+      expect(await readFile(join(root, '.gemini/config/skills/chort/SKILL.md'), 'utf8')).toContain('name: chort');
+
+      expect(await runConnect({ bin: 'grok', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:4117/mcp/grok'] }, opts)).toEqual({ outcome: 'connected' });
+      expect(await readFile(join(root, '.grok/skills/chort/SKILL.md'), 'utf8')).toContain('name: chort');
+
+      expect(await runConnect({ bin: 'opencode', args: ['mcp', 'add', '--global', '--url', 'http://127.0.0.1:4117/mcp/opencode', 'chort'] }, opts)).toEqual({ outcome: 'connected' });
+      expect(await readFile(join(xdg, 'opencode/skills/chort/SKILL.md'), 'utf8')).toContain('name: chort');
+
+      expect(await runConnect({ bin: 'gemini', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:4117/mcp/gemini-cli'] }, opts)).toEqual({ outcome: 'connected' });
+      expect(await readFile(join(root, '.gemini/skills/chort/SKILL.md'), 'utf8')).toContain('name: chort');
+
+      // Existing base-URL registrations are detected as `already` without invoking the CLI again.
+      exec.mockClear();
+      await mkdir(join(root, '.gemini/config'), { recursive: true });
+      await writeFile(join(root, '.gemini/config/mcp_config.json'), JSON.stringify({ mcpServers: { chort: { url: 'http://127.0.0.1:4117/mcp' } } }));
+      expect(await runConnect({ bin: 'agy', args: ['mcp', 'add', '--type', 'http', 'chort', 'http://127.0.0.1:4117/mcp/antigravity'] }, opts)).toEqual({ outcome: 'already' });
+
+      await writeFile(join(root, '.grok/config.toml'), '[mcp_servers.chort]\nurl = "http://127.0.0.1:4117/mcp"\n');
+      expect(await runConnect({ bin: 'grok', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:4117/mcp/grok'] }, opts)).toEqual({ outcome: 'already' });
+
+      await mkdir(join(xdg, 'opencode'), { recursive: true });
+      await writeFile(join(xdg, 'opencode/opencode.json'), JSON.stringify({ mcp: { servers: { chort: { type: 'remote', url: 'http://127.0.0.1:4117/mcp', oauth: false } } } }));
+      expect(await runConnect({ bin: 'opencode', args: ['mcp', 'add', '--global', '--url', 'http://127.0.0.1:4117/mcp/opencode', 'chort'] }, opts)).toEqual({ outcome: 'already' });
+
+      await writeFile(join(root, '.gemini/settings.json'), JSON.stringify({ mcpServers: { chort: { httpUrl: 'http://127.0.0.1:4117/mcp' } } }));
+      expect(await runConnect({ bin: 'gemini', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:4117/mcp/gemini-cli'] }, opts)).toEqual({ outcome: 'already' });
+      expect(exec).not.toHaveBeenCalled();
+
+      // Differing URLs refuse cleanly without overwriting.
+      await writeFile(join(root, '.grok/config.toml'), '[mcp_servers.chort]\nurl = "http://127.0.0.1:9999/mcp"\n');
+      expect(await runConnect({ bin: 'grok', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:4117/mcp/grok'] }, opts)).toMatchObject({ outcome: 'failed', message: expect.stringContaining('grok mcp remove chort') });
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it('builds install links and configs from fixed templates and the server URL', () => {
@@ -160,8 +207,6 @@ describe('one-click connect', () => {
     expect(JSON.parse(Buffer.from(cursor.searchParams.get('config')!, 'base64').toString())).toEqual({ url });
     expect(byId.vscode.link!(url)).toBe(`vscode:mcp/install?${encodeURIComponent('{"name":"chort","type":"http","url":"http://127.0.0.1:4100/mcp"}')}`);
     expect(JSON.parse(byId.vscode.config(url))).toEqual({ servers: { chort: { type: 'http', url } } });
-    expect(JSON.parse(byId.opencode.config(url)).mcp.servers.chort).toEqual({ type: 'remote', url, oauth: false });
-    expect(JSON.parse(byId['gemini-cli'].config(url))).toEqual({ mcpServers: { chort: { httpUrl: url } } });
     expect(installed({ app: 'Cursor.app' }, { home, exists: path => path === join(home, 'Applications/Cursor.app') })).toBe(true);
     expect(installed({ bin: 'gemini' }, { env: { PATH: join(home, 'a') }, home, exists: () => false })).toBe(false);
   });
@@ -194,16 +239,15 @@ describe('one-click connect', () => {
       const agents = createAgents({ events: createEvents(), state, installed: () => false });
       expect([
         'cursor-vscode', 'Visual Studio Code', 'opencode', 'gemini-cli-mcp-client', 'claude-code',
-        'Antigravity', 'antigravity-vscode', 'Windsurf', 'windsurf-vscode',
+        'Antigravity', 'antigravity-vscode', 'agy', 'Grok Build', 'grok-cli', 'Windsurf', 'windsurf-vscode',
         'Claude Desktop', 'claude-ai', 'Zed', 'zed-editor', 'customized-tool',
       ].map(name => agents.identify(name).id)).toEqual([
         'cursor', 'vscode', 'opencode', 'gemini-cli', 'claude-code',
-        'antigravity', 'antigravity', 'windsurf', 'windsurf',
+        'antigravity', 'antigravity', 'antigravity', 'grok', 'grok', 'windsurf', 'windsurf',
         'claude-desktop', 'claude-desktop', 'zed', 'zed', 'agent',
       ]);
-      expect(agents.connect('http://x/mcp').map(row => row.found)).toEqual([false, false]);
+      expect(agents.connect('http://x/mcp').map(row => row.found)).toEqual([false, false, false, false, false, false]);
       const byId = Object.fromEntries(agents.apps('http://127.0.0.1:4117/mcp').map(app => [app.id, app]));
-      expect(JSON.parse(byId.antigravity.config)).toEqual({ mcpServers: { chort: { serverUrl: 'http://127.0.0.1:4117/mcp' } } });
       expect(JSON.parse(byId.windsurf.config)).toEqual({ mcpServers: { chort: { serverUrl: 'http://127.0.0.1:4117/mcp' } } });
       expect(JSON.parse(byId['claude-desktop'].config)).toEqual({ mcpServers: { chort: { type: 'http', url: 'http://127.0.0.1:4117/mcp' } } });
       expect(JSON.parse(byId.zed.config)).toEqual({ context_servers: { chort: { url: 'http://127.0.0.1:4117/mcp' } } });
