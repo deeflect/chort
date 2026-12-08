@@ -1,0 +1,30 @@
+name: Bug report
+description: Report a bug, crash, or rough edge in chort or its MCP tools
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe what went wrong and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Smallest sequence of UI actions or MCP tool calls that triggers the issue.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: chort version
+      placeholder: e.g. 0.1.18 (or commit hash)
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS & MCP client
+      placeholder: e.g. macOS 15.6 (arm64), Claude Code / Codex / Antigravity
