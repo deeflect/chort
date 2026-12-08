@@ -1,5 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
-import { useAgent } from './agent.ts';
+import type { CSSProperties } from 'react';
 
 // The app's WorkingOutline (src/web/app/ui/controls.tsx), copied so the page does not pull in the app's ui.css. Same layers, same values.
 const COMET = Array.from({ length: 16 }, (_, index) => [40 * (1 - index / 16), 1.5 + index * 0.14, 0.14]);
@@ -16,14 +15,3 @@ export function WorkingOutline({ done, radius = 0, style }: { done?: boolean; ra
   </span>;
 }
 
-// The comet on one block for as long as the agent's turn works there; it fades out 300 ms after.
-export function Comet({ block, radius, style }: { block: string; radius?: number; style?: CSSProperties }) {
-  const working = useAgent().block === block;
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (working) { setShown(true); return; }
-    const fade = setTimeout(() => setShown(false), 300);
-    return () => clearTimeout(fade);
-  }, [working]);
-  return shown ? <WorkingOutline done={!working} radius={radius} style={style} /> : null;
-}

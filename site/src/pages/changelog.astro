@@ -10,7 +10,18 @@ const CHECK = '<path d="M20 6 9 17l-5-5"/>';
 const SPARK = '<path d="M12 3v18M3 12h18"/>';
 const RELEASES = [
   {
-    id: 'v0-1-17', version: '0.1.17', status: 'Latest beta', date: '2026-12-05',
+    id: 'v0-1-18', version: '0.1.18', status: 'Latest beta', date: '2026-12-08',
+    title: 'Code (Beta) Design System workbench, flow map, resizable panels, and reliability hardening',
+    summary: 'Signed and notarized Apple silicon macOS beta adding a 3-tier Code (Beta) Design System workbench, architectural flow map, resizable panels, agent bug reporting, and security/reliability fixes.',
+    items: [
+      'Code (Beta) Design System workbench: Foundations → Elements → Components with responsive Desktop/Mobile/Split previews, static usage & coverage tracking, and custom state playback.',
+      'Code (Beta) canvas: architectural flow map with draggable snapping boards, still Design mode, full-height expansion, board shortcuts, and resilient per-board thumbnails.',
+      'Resizable left, right, Pages, and Flows panels with persisted widths/heights, horizontal tab-bar scrolling with fade cues, custom macOS About pane, and the report_issue MCP tool.',
+      'Fixed Fontsource Level 4 weight loading, Undo/Redo preserving token theme overrides, token renames updating component states, and hardened Code runner / Electron navigation guards.',
+    ],
+  },
+  {
+    id: 'v0-1-17', version: '0.1.17', status: 'Beta', date: '2026-12-05',
     title: 'Code (Beta) canvas, token themes, Iconify icons, contact sheets, and expanded agent setups',
     summary: 'Signed and notarized Apple silicon macOS beta adding live React/Vite Code (Beta) mode, multi-theme tokens, agent ergonomics, and one-click setup for Antigravity, Grok Build, OpenCode, and Gemini CLI.',
     items: [
@@ -110,7 +121,7 @@ const jsonld = {
       headline: 'chort changelog: macOS beta release notes',
       description,
       datePublished: '2026-11-20',
-      dateModified: '2026-12-05',
+      dateModified: '2026-12-08',
       mainEntityOfPage: 'https://chort.design/changelog',
       inLanguage: 'en',
       author: { '@type': 'Person', '@id': 'https://www.wikidata.org/entity/Q138828544', name: 'Dmitry (Dee) Kargaev', url: 'https://www.deeflect.com' },
@@ -126,7 +137,7 @@ const jsonld = {
   ],
 };
 ---
-<Doc path="/changelog" title="Changelog · chort" description={description} jsonld={jsonld}>
+<Doc path="/changelog" title="Changelog · chort" description={description} ogImage="/og/changelog.png" imageAlt="chort 0.1.18 Changelog" jsonld={jsonld}>
   <header class="head changelog-head">
     <Crumbs href="/" label="chort" current="Changelog" />
     <div class="head-row"><h1>Changelog</h1></div>

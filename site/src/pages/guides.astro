@@ -8,7 +8,7 @@ const all = await articles();
 const group = (folder: string) => all.filter(entry => entry.id.startsWith(`${folder}/`)).sort((a, b) => a.data.list.order - b.data.list.order)
   .map(entry => ({ href: entry.href, title: entry.data.list.title, description: entry.data.list.description }));
 ---
-<Doc path="/guides" title="Articles · chort" ogTitle="Guides · chort" ogType="website" description={description} call={false}>
+<Doc path="/guides" title="Articles · chort" ogTitle="Guides · chort" ogType="website" ogImage="/og/guides.png" imageAlt="Design guides for AI agents · chort" description={description} call={false}>
   <header class="head">
     <h1>Designing UI with coding agents</h1>
     <p class="lead">{description}</p>

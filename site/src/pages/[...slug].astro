@@ -12,7 +12,7 @@ const { entry, more } = Astro.props;
 const { Content } = await render(entry);
 const d = entry.data;
 ---
-<Article path={entry.href} title={d.title} description={d.description} imageAlt={d.imageAlt} jsonld={d.jsonld}
+<Article path={entry.href} title={d.title} description={d.description} ogImage={`/og/${entry.id}.png`} imageAlt={d.imageAlt} jsonld={d.jsonld}
   crumb={d.crumb} h1={d.h1} updated={d.updated} moreTitle={d.moreTitle} more={more}>
   <Content />
 </Article>

@@ -62,7 +62,27 @@ export function FoundationsBand({
   const palette = useMemo(() => pickPalette(tokens), [tokens]);
   const fontDisplay = tokens.find((t) => t.name === '--font-display')?.value;
   const fontSans = tokens.find((t) => t.name === '--font-sans')?.value;
-  const radii = useMemo(() => tokens.filter((t) => t.group === 'Radius').slice(0, 4), [tokens]);
+  const radii = useMemo(() => tokens.filter((t) => t.group === 'Radius').slice(0, 3), [tokens]);
+  const toPx = (raw: string) => {
+    const m = /^([\d.]+)\s*(rem|em|px)?$/i.exec(raw.trim());
+    if (!m) return NaN;
+    const n = parseFloat(m[1]);
+    return m[2]?.toLowerCase() === 'rem' || m[2]?.toLowerCase() === 'em' ? n * 16 : n;
+  };
+  const spacingBase = useMemo(() => {
+    const sp = tokens.find((t) => t.group === 'Spacing');
+    const n = sp ? toPx(sp.value) : NaN;
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 4;
+  }, [tokens]);
+  const typeSteps = useMemo(() => {
+    const sizes = tokens
+      .filter((t) => /^--text-/.test(t.name) && !t.name.slice(2).includes('--') && /\d/.test(t.value))
+      .map((t) => Math.round(toPx(t.value)))
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .sort((a, b) => b - a)
+      .slice(0, 4);
+    return sizes.length >= 2 ? sizes : [48, 24, 15, 12];
+  }, [tokens]);
   const easeToken = tokens.find((t) => t.name.includes('ease-out') || t.name.startsWith('--ease-'));
   const durToken = tokens.find((t) => t.name.includes('dur') || t.name.includes('duration'));
   const bezier = useMemo(() => parseBezier(easeToken?.value), [easeToken?.value]);
@@ -111,6 +131,7 @@ export function FoundationsBand({
       <PlainButton className="code-sys-heading interactive" aria-expanded={open} onClick={onToggle}>
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         <span>Foundations</span>
+        <small className="mono">4</small>
       </PlainButton>
       {open && (
         <div className="code-foundations">
@@ -152,15 +173,21 @@ export function FoundationsBand({
               </span>
             </div>
             <div className="code-type-bars" aria-hidden>
-              <span className="code-type-bar is-lg" />
-              <span className="code-type-bar is-md" />
-              <span className="code-type-bar is-sm" />
+              {typeSteps.map((step, i) => (
+                <div key={step + '-' + i} className="code-type-scale-row">
+                  <span className="mono">{step}</span>
+                  <span
+                    className={`code-type-bar${i === 0 ? ' is-lg' : i === 1 ? ' is-md' : ' is-sm'}`}
+                    style={{ width: `${Math.max(18, Math.round((step / typeSteps[0]) * 100))}%` }}
+                  />
+                </div>
+              ))}
             </div>
           </article>
 
           <article id="sys-radius" className="code-foundation-tile">
             <div className="code-tile-head">
-              <span>Radius</span>
+              <span>Spacing &amp; Radius</span>
             </div>
             <div className="code-radius-grid">
               {radiusList.map((r) => (
@@ -169,6 +196,14 @@ export function FoundationsBand({
                   <span className="mono">{r.value.replace(/px$/, '')}</span>
                 </div>
               ))}
+            </div>
+            <div className="code-spacing-ruler" aria-hidden>
+              <div className="code-spacing-ticks">
+                {Array.from({ length: 17 }, (_, i) => (
+                  <span key={i} className={`code-spacing-tick${i % 4 === 0 ? ' is-major' : ''}`} />
+                ))}
+              </div>
+              <span className="mono">{spacingBase}</span>
             </div>
           </article>
 
@@ -189,6 +224,10 @@ export function FoundationsBand({
               <path d={bezierPath(bezier)} className="code-curve-ease" />
               <circle cx={dotPos.x} cy={dotPos.y} r="3" className="code-curve-dot" />
             </svg>
+            <div className="code-motion-meta mono">
+              <span>{easeToken ? shortTokenName(easeToken.name) : 'ease-out'}</span>
+              <span>{durToken?.value ?? '150ms'}</span>
+            </div>
           </article>
         </div>
       )}

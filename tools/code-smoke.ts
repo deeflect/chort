@@ -87,6 +87,24 @@ try {
     await page.evaluate(file => localStorage.setItem('chort.ui',JSON.stringify({tabs:[file],active:file,onboarded:true})),file);
     await page.goto(base);
     await page.waitForSelector('.code-artboard iframe');
+    const editorBoard = await page.waitForFrame(f => f.url().startsWith(origin+'/__board/welcome'));
+    await editorBoard.waitForSelector('html[data-chort-ready=true] h1',{timeout:20000});
+    await page.keyboard.press('c');
+    await page.waitForSelector('.code-canvas.is-comment');
+    await editorBoard.waitForSelector('html[data-chort-cursor="crosshair"]');
+    await editorBoard.click('h1');
+    await page.waitForSelector('.code-compose.is-comment .field.field-area textarea');
+    const focusedTag = await page.evaluate(() => document.activeElement?.tagName);
+    assert.equal(focusedTag, 'TEXTAREA', 'composer textarea must be focused after clicking board');
+    await page.keyboard.type('Tighten spacing');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('button.code-pin');
+    assert.equal(await page.$('.code-compose.is-comment'),null);
+    assert.equal(((await post('comments',{file})) as {messages:{text:string}[]}[]).at(-1)?.messages[0]?.text,'Tighten spacing');
+    await page.click('button.code-pin');
+    await page.waitForSelector('.code-thread-pop');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(()=>!document.querySelector('.code-thread-pop'));
     await post('trust',{file,trusted:false});
     await page.waitForSelector('.code-trust');
     assert.equal(await page.$('.code-artboard iframe'),null);
@@ -100,7 +118,10 @@ try {
   assert.equal(png.readUInt32BE(16),960);
   assert.equal((await readFile(mobile.path)).readUInt32BE(16),390);
   assert.equal(png.equals(await readFile(hover.path)),false);
-  assert.equal((await fetch(base+'/api/thumb?file='+encodeURIComponent(file))).headers.get('content-type'),'image/webp');
+  const thumbResp = await fetch(base+'/api/thumb?file='+encodeURIComponent(file));
+  assert.equal(thumbResp.headers.get('content-type'),'image/webp');
+  const thumbBuf = Buffer.from(await thumbResp.arrayBuffer());
+  assert.equal(thumbBuf.toString('ascii',12,16) === 'VP8 ' ? (thumbBuf.readUInt16LE(26) & 0x3fff) : thumbBuf.readUInt16LE(24) + 1, 960);
   assert.deepEqual(hover.steps,[{hover:'button'}]);
   assert.equal((await cli('check','welcome',...args)).ok,true);
   const result = await fetch(base+'/mcp?profile=code',{method:'POST',headers:{accept:'application/json, text/event-stream','content-type':'application/json','MCP-Protocol-Version':'2025-11-25'},

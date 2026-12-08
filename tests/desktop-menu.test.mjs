@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { menuTemplate, readMenuState, rendererOwnsShortcut } from '../electron/menu.mjs';
+import { allowExternalOpen, menuTemplate, readMenuState, rendererOwnsShortcut } from '../electron/menu.mjs';
 
 const selected = { mode: 'canvas', file: 'alpha.chort', available: ['fitSelection', 'duplicate', 'undo', 'rulers'], checked: ['rulers'] };
 const workspace = { mode: 'workspace', active: 'alpha.chort', tabs: 2, text: false, modal: false, recent: [] };
@@ -17,7 +17,12 @@ it('opens workspace actions and cached recent files with the window closed', () 
   expect(find(menu, 'closeTab').enabled).toBe(false);
   expect(find(menu, 'fitSelection').enabled).toBe(false);
   find(menu, 'Open Recent').submenu[0].click();
-  expect(send).toHaveBeenCalledExactlyOnceWith('recent', 'alpha.chort');
+  expect(send).toHaveBeenCalledWith('recent', 'alpha.chort');
+  const about = find(menu, 'about');
+  expect(about.label).toBe('About chort');
+  expect(about.enabled).toBe(true);
+  about.click();
+  expect(send).toHaveBeenLastCalledWith('about');
 });
 
 it('uses the current document selection and checks, with modal and text focus guards', () => {
@@ -58,4 +63,18 @@ it('bounds and allowlists incoming state', () => {
   expect(readMenuState({ ...workspace, recent: [...recent, { file: 'bad', name: [] }] })).toEqual({ ...workspace, recent });
   expect(readMenuState({ ...selected, available: ['duplicate', 'quit'], checked: ['rulers', 'duplicate'] })).toEqual({ ...selected, available: ['duplicate'] });
   expect(readMenuState({ ...workspace, tabs: -1 })).toBeNull();
+});
+
+it('allows external window.open only from non-code-frame app pages with a non-empty referrer', () => {
+  const desktopUrl = 'file:///Applications/chort.app/Contents/Resources/dist/desktop.html';
+  const appOrigin = 'http://127.0.0.1:4117';
+  const isAppPage = target => { try { return target.split('#')[0] === desktopUrl || new URL(target).origin === appOrigin; } catch { return false; } };
+
+  expect(allowExternalOpen('https://chort.design', 'http://127.0.0.1:4117/', isAppPage)).toBe(true);
+  expect(allowExternalOpen('https://chort.design', 'http://127.0.0.1:54123/__board/home', isAppPage)).toBe(false);
+  expect(allowExternalOpen('https://chort.design', '', isAppPage)).toBe(false);
+  expect(allowExternalOpen('https://chort.design', undefined, isAppPage, 'http://127.0.0.1:4117/')).toBe(false);
+  expect(allowExternalOpen('https://github.com/deeflect/chort/issues/new', '', isAppPage, `${desktopUrl}#stopped`)).toBe(true);
+  expect(allowExternalOpen('https://chort.design', 'http://127.0.0.1:4117/code-frame?file=App.chort-code', isAppPage)).toBe(false);
+  expect(allowExternalOpen('http://127.0.0.1:4117/api/assets/one.png', 'http://127.0.0.1:4117/', isAppPage)).toBe(false);
 });

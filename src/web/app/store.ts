@@ -21,9 +21,9 @@ export function useClient(): WorkspaceClient {
   return client;
 }
 
-export type UiState = { tabs: string[]; active: string | null; view: View; layout: 'grid' | 'list'; onboarded: boolean };
+export type UiState = { tabs: string[]; active: string | null; view: View; layout: 'grid' | 'list'; onboarded: boolean; starDismissed: boolean };
 const KEY = 'chort.ui';
-const DEFAULT: UiState = { tabs: [], active: null, view: 'recents', layout: 'grid', onboarded: false };
+const DEFAULT: UiState = { tabs: [], active: null, view: 'recents', layout: 'grid', onboarded: false, starDismissed: false };
 
 function load(): UiState {
   try {
@@ -35,6 +35,7 @@ function load(): UiState {
       view: ['recents', 'all', 'archive'].includes(raw.view) ? raw.view : 'recents',
       layout: raw.layout === 'list' ? 'list' : 'grid',
       onboarded: raw.onboarded !== false, // stored before onboarding existed: not a first run
+      starDismissed: raw.starDismissed === true,
     };
   } catch { return DEFAULT; }
 }

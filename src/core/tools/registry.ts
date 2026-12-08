@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import type { SystemInfo } from '../../shared/api.ts';
 import type { Actor, Commit, Doc, Node } from '../../shared/types.ts';
+import { formatIssueMarkdown, githubIssueUrl } from '../../shared/report.ts';
 import { authoredPx, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard, type LayoutRect } from '../../shared/layout.ts';
 import { BOARD_BACKGROUND, type NewNode, type Operation } from '../../shared/ops.ts';
 import type { DesignIssue } from '../../shared/worker.ts';
@@ -32,6 +35,7 @@ import { parseCssTokens } from '../sync.ts';
 import { TEMPLATE_IDS } from '../templates.ts';
 import { ASSET_PATH, READ_BUDGET } from '../../shared/config.ts';
 import { appRoot } from '../root.ts';
+import { recentLogs, sendReport } from '../report.ts';
 import { bindTokens } from '../../shared/system.ts';
 import { argumentError, capText, fitCount, strictDeep } from './contract.ts';
 
@@ -42,6 +46,7 @@ type Deps = {
   assets: ReturnType<typeof createAssets>; fonts: ReturnType<typeof createFonts>;
   icons?: ReturnType<typeof createIcons>;
   exporter: ReturnType<typeof createExporter>; appRoot?: string;
+  system?: SystemInfo; reportSend?: typeof sendReport; reportLogs?: () => string;
 };
 type Image = { data: string; mimeType: string };
 export type ToolResult = { text: string; images?: Image[] };
@@ -162,6 +167,7 @@ export function createToolRegistry(deps: Deps) {
     if (name === 'get_font_family_info') return resultFor('workspace', await withAbort(fontInfoBatch(args.familyNames), deadline));
     if (name === 'search_icons') return tool.handler(args, { signal: deadline, sessionId } as Context);
     if (name === 'get_guide') return tool.handler(args, { signal: deadline, sessionId } as Context);
+    if (name === 'report_issue') return tool.handler(args, { actor, signal: deadline, sessionId } as Context);
     if (name === 'get_basic_info' && !args.fileId && !deps.focus.get(sessionId).file && !deps.open.list().length) {
       const files = await withAbort(deps.files.list(), deadline);
       return bounded('workspace', files, shown => ({ files: shown, pages: [], artboards: [] }), shown => ({ files: shown, pages: [], artboards: [], total: files.length, truncated: true, next: [{ tool: 'list_resources', args: { limit: 50, offset: 0, includeArchived: true } }] }));
@@ -1265,6 +1271,69 @@ export function createToolRegistry(deps: Deps) {
       } catch (error) { if (error !== NOOP) throw error; }
     }
     return resultFor(ctx.file, { kind: parsed.kind, tokensImported: tokenEntries.length, pagesImported: pages.length, createdCount, rev: ctx.entry.store.rev, warnings });
+  });
+
+  const reportDrafts = new Map<string, { title: string; body: string; logs?: string; includeLogs: boolean }>();
+  add('report_issue', 'support', 'write', 'Draft or file a chort bug or feature report. Call with confirmed: false first, show the draft to the user, then pass draftId with confirmed: true after approval. Never include secrets or private design content.', z.object({
+    title: z.string().min(4).max(120),
+    description: z.string().min(10).max(4000),
+    kind: z.enum(['bug', 'feature']).default('bug'),
+    steps: z.string().max(2000).optional(),
+    toolName: z.string().max(100).optional(),
+    errorMessage: z.string().max(1000).optional(),
+    includeLogs: z.boolean().default(false),
+    destination: z.enum(['github', 'private']).default('github'),
+    confirmed: z.boolean().default(false),
+    draftId: z.string().max(64).optional(),
+  }), async (a, ctx) => {
+    const home = homedir();
+    const clean = (value?: string) => value?.split(home).join('~');
+    const title = clean(a.title)!.trim();
+    const logs = a.includeLogs ? (deps.reportLogs ?? recentLogs)().slice(-4000) : undefined;
+    const body = formatIssueMarkdown({
+      description: clean(a.description)!,
+      steps: clean(a.steps),
+      toolName: clean(a.toolName),
+      errorMessage: clean(a.errorMessage),
+      system: deps.system,
+      client: ctx.actor?.name,
+      logs,
+    });
+    const labels = [a.kind === 'bug' ? 'bug' : 'enhancement', 'agent-reported'];
+    const githubUrl = githubIssueUrl({ title, body, labels });
+    if (!a.confirmed) {
+      const draftId = crypto.randomUUID().slice(0, 12);
+      if (reportDrafts.size >= 64) reportDrafts.delete(reportDrafts.keys().next().value!);
+      reportDrafts.set(draftId, { title, body, logs, includeLogs: a.includeLogs });
+      return resultFor('workspace', {
+        status: 'confirmation_required',
+        destination: a.destination,
+        draftId,
+        title,
+        labels,
+        body,
+        githubUrl,
+        next: [{ tool: 'report_issue', args: { ...a, confirmed: true, draftId } }],
+        instruction: 'Show this draft to the user and ask for permission before filing. Never file without explicit approval.',
+      });
+    }
+    if (a.destination === 'private') {
+      const saved = a.draftId ? reportDrafts.get(a.draftId) : undefined;
+      if (!saved) throw Error('Call report_issue with confirmed: false first, show the draft to the user, and pass the returned draftId after approval');
+      reportDrafts.delete(a.draftId!);
+      const system = deps.system ?? { version: '0.0.0', commit: 'unknown', os: process.platform, arch: process.arch };
+      const { ref } = await (deps.reportSend ?? sendReport)({ text: `${saved.title}\n\n${saved.body}`.slice(0, 5000), logs: saved.includeLogs }, system, saved.logs ?? '');
+      return resultFor('workspace', { status: 'submitted', destination: 'private', ref, note: 'Private report sent to chort maintainers.' });
+    }
+    return resultFor('workspace', {
+      status: 'ready_to_submit',
+      destination: 'github',
+      title,
+      labels,
+      body,
+      githubUrl,
+      instruction: 'Share githubUrl with the user so they can review and submit the public GitHub issue under their own account.',
+    });
   });
 
   return { tools, call };

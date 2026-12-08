@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { FileInfo } from '../src/shared/types.ts';
-import { closeTabsPlan, relativeTime, splitTabs, visibleFiles } from '../src/web/app/logic.ts';
+import { closeTabsPlan, relativeTime, tabScrollMetrics, visibleFiles } from '../src/web/app/logic.ts';
 
 const now = new Date(2026, 10, 14, 15, 0);
 const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
@@ -34,17 +34,15 @@ describe('visibleFiles', () => {
   });
 });
 
-describe('splitTabs', () => {
-  const tabs = ['a', 'b', 'c', 'd', 'e'];
-  it('shows everything when it fits', () => {
-    expect(splitTabs(tabs, 'a', 816)).toEqual({ shown: tabs, hidden: [] });
-    expect(splitTabs(tabs, 'a', 815)).toEqual({ shown: ['a', 'b', 'c', 'd'], hidden: ['e'] });
+describe('tabScrollMetrics', () => {
+  it('reports no overflow when all tabs fit', () => {
+    expect(tabScrollMetrics(0, 600, 500)).toEqual({ overflow: false, canLeft: false, canRight: false, thumbWidth: 0, thumbLeft: 0 });
   });
-  it('moves the rest behind the chevron and keeps the active tab visible', () => {
-    expect(splitTabs(tabs, 'b', 530)).toEqual({ shown: ['a', 'b', 'c'], hidden: ['d', 'e'] });
-    expect(splitTabs(tabs, 'e', 530)).toEqual({ shown: ['a', 'b', 'e'], hidden: ['c', 'd'] });
+  it('reports edge availability and thumb geometry as the strip scrolls', () => {
+    expect(tabScrollMetrics(0, 500, 1000)).toEqual({ overflow: true, canLeft: false, canRight: true, thumbWidth: 50, thumbLeft: 0 });
+    expect(tabScrollMetrics(250, 500, 1000)).toEqual({ overflow: true, canLeft: true, canRight: true, thumbWidth: 50, thumbLeft: 25 });
+    expect(tabScrollMetrics(500, 500, 1000)).toEqual({ overflow: true, canLeft: true, canRight: false, thumbWidth: 50, thumbLeft: 50 });
   });
-  it('always shows at least one tab', () => expect(splitTabs(tabs, 'd', 50).shown).toEqual(['d']));
 });
 
 describe('closeTabsPlan', () => {
@@ -189,5 +187,24 @@ describe('General updates, Onboarding inline errors, agent status & Home folders
     const menu = menuItems(items[0], () => {});
     const exportItem = menu.find(item => item !== 'separator' && item.label === 'Export JSON');
     expect(exportItem && exportItem !== 'separator' && !('content' in exportItem) && !exportItem.disabled).toBe(true);
+  });
+
+  it('gates the one-time star prompt on onboarding + usage and exposes maker/GitHub links in About', async () => {
+    stubDom();
+    const { shouldShowStarPrompt } = await import('../src/web/app/home/Sidebar.tsx');
+    const { About } = await import('../src/web/app/ui/settings/About.tsx');
+    expect(shouldShowStarPrompt({ onboarded: false, starDismissed: false, portNoticeVisible: false, agentCount: 1, fileCount: 3 })).toBe(false);
+    expect(shouldShowStarPrompt({ onboarded: true, starDismissed: true, portNoticeVisible: false, agentCount: 1, fileCount: 3 })).toBe(false);
+    expect(shouldShowStarPrompt({ onboarded: true, starDismissed: false, portNoticeVisible: true, agentCount: 1, fileCount: 3 })).toBe(false);
+    expect(shouldShowStarPrompt({ onboarded: true, starDismissed: false, portNoticeVisible: false, agentCount: 0, fileCount: 1 })).toBe(false);
+    expect(shouldShowStarPrompt({ onboarded: true, starDismissed: false, portNoticeVisible: false, agentCount: 1, fileCount: 0 })).toBe(true);
+    expect(shouldShowStarPrompt({ onboarded: true, starDismissed: false, portNoticeVisible: false, agentCount: 0, fileCount: 2 })).toBe(true);
+
+    const html = renderToStaticMarkup(createElement(About, { version: '0.1.18' }));
+    expect(html).toContain('https://github.com/deeflect/chort');
+    expect(html).toContain('https://github.com/deeflect/chort/issues');
+    expect(html).toContain('https://deeflect.com');
+    expect(html).toContain('Made by Dee');
+    expect(html).toContain('Team working sessions');
   });
 });

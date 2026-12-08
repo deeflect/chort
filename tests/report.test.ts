@@ -4,7 +4,8 @@ import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { captureLogs, recentLogs, sendReport, systemInfo } from '../src/core/report.ts';
 import { createApi } from '../src/core/api.ts';
-import { validateReport } from '../src/shared/report.ts';
+import { createToolRegistry } from '../src/core/tools/registry.ts';
+import { githubIssueUrl, validateReport } from '../src/shared/report.ts';
 import worker, { type Env } from '../site/worker.ts';
 
 const system = { version: '0.1.0', commit: 'abc1234', os: 'macOS 15.6', arch: 'arm64' };
@@ -158,5 +159,65 @@ describe('chort.design report Worker', () => {
     ];
     expect(statuses).toEqual([200, 200, 429]);
     expect(signals.every(signal => signal instanceof AbortSignal)).toBe(true);
+  });
+});
+
+describe('MCP report_issue and GitHub issue URL', () => {
+  it('builds a bounded GitHub new-issue URL', () => {
+    const short = githubIssueUrl({ title: 'Canvas bug', body: 'Details here', labels: ['bug', 'agent-reported'] });
+    expect(short).toContain('https://github.com/deeflect/chort/issues/new?');
+    expect(short).toContain('title=Canvas+bug');
+    expect(short).toContain('labels=bug%2Cagent-reported');
+    const huge = githubIssueUrl({ title: 'Big', body: 'x'.repeat(20_000), labels: ['bug'] });
+    expect(huge.length).toBeLessThanOrEqual(6000);
+    expect(new URL(huge).searchParams.get('body')).toContain('(truncated to fit URL)');
+  });
+
+  it('requires user confirmation before submitting and redacts home paths', async () => {
+    const reportSend = vi.fn(async () => ({ ref: 'cafe42' }));
+    const agents = { identify: (name?: string) => ({ kind: 'agent' as const, id: 'claude', name: name ?? 'Agent' }), seen: async () => {} };
+    const registry = createToolRegistry({ agents, system, reportSend, reportLogs: () => `err in ~/Documents/chort` } as any);
+
+    const draftRes = await registry.call('report_issue', {
+      title: 'Export fails on SVG',
+      description: `Failed reading ${homedir()}/Documents/chort/demo.chort`,
+      toolName: 'export',
+      includeLogs: true,
+      destination: 'private',
+    }, 'Claude Code');
+    const draft = JSON.parse(draftRes.text.slice(draftRes.text.indexOf('\n') + 1));
+    expect(draft.status).toBe('confirmation_required');
+    expect(draft.draftId).toMatch(/^[0-9a-f-]+$/);
+    expect(draft.body).toContain('~/Documents/chort/demo.chort');
+    expect(draft.body).toContain('err in ~/Documents/chort');
+    expect(draft.body).not.toContain(homedir());
+    expect(draft.body).toContain('MCP client: Claude Code');
+    expect(draft.githubUrl).toContain('https://github.com/deeflect/chort/issues/new?');
+    expect(reportSend).not.toHaveBeenCalled();
+
+    await expect(registry.call('report_issue', {
+      title: 'Bypass draft',
+      description: 'Attempting to send privately without drafting first.',
+      destination: 'private',
+      confirmed: true,
+    }, 'Claude Code')).rejects.toThrow('confirmed: false first');
+    expect(reportSend).not.toHaveBeenCalled();
+
+    const sentRes = await registry.call('report_issue', { ...draft.next[0].args }, 'Claude Code');
+    const sent = JSON.parse(sentRes.text.slice(sentRes.text.indexOf('\n') + 1));
+    expect(sent).toMatchObject({ status: 'submitted', destination: 'private', ref: 'cafe42' });
+    expect(reportSend).toHaveBeenCalledTimes(1);
+
+    const ghRes = await registry.call('report_issue', {
+      title: 'Add grid snap toggle',
+      description: 'Would love a quick toggle in the toolbar for grid snapping.',
+      kind: 'feature',
+      destination: 'github',
+      confirmed: true,
+    }, 'Codex');
+    const gh = JSON.parse(ghRes.text.slice(ghRes.text.indexOf('\n') + 1));
+    expect(gh.status).toBe('ready_to_submit');
+    expect(gh.labels).toEqual(['enhancement', 'agent-reported']);
+    expect(gh.githubUrl).toContain('labels=enhancement%2Cagent-reported');
   });
 });

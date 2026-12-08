@@ -28,16 +28,28 @@ export function visibleFiles(files: FileInfo[], view: View, query: string): File
   return view === 'recents' ? list.sort((a, b) => touched(b) - touched(a)) : list.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// Tab overflow: each tab has a locked 160px width plus a 4px gap; the chevron takes 28px plus its gap.
-export const TAB_WIDTH = 160, TAB_GAP = 4, CHEVRON = 28;
+export type TabScrollState = {
+  overflow: boolean;
+  canLeft: boolean;
+  canRight: boolean;
+  thumbWidth: number;
+  thumbLeft: number;
+};
 
-export function splitTabs(tabs: string[], active: string | null, room: number): { shown: string[]; hidden: string[] } {
-  const fit = (width: number) => Math.max(0, Math.floor((width + TAB_GAP) / (TAB_WIDTH + TAB_GAP)));
-  if (tabs.length <= fit(room)) return { shown: tabs, hidden: [] };
-  const count = Math.max(1, fit(room - CHEVRON - TAB_GAP));
-  const shown = tabs.slice(0, count);
-  if (active && tabs.includes(active) && !shown.includes(active)) shown[count - 1] = active;
-  return { shown, hidden: tabs.filter(tab => !shown.includes(tab)) };
+export function tabScrollMetrics(scrollLeft: number, clientWidth: number, scrollWidth: number): TabScrollState {
+  const overflow = clientWidth > 0 && scrollWidth > clientWidth + 1;
+  if (!overflow) return { overflow: false, canLeft: false, canRight: false, thumbWidth: 0, thumbLeft: 0 };
+  const maxScroll = Math.max(1, scrollWidth - clientWidth);
+  const clamped = Math.min(maxScroll, Math.max(0, scrollLeft));
+  const thumbWidth = Math.max(12, Math.min(100, (clientWidth / scrollWidth) * 100));
+  const thumbLeft = (clamped / maxScroll) * (100 - thumbWidth);
+  return {
+    overflow: true,
+    canLeft: clamped > 1,
+    canRight: clamped < maxScroll - 1,
+    thumbWidth,
+    thumbLeft,
+  };
 }
 
 export type CloseTabsKind = 'one' | 'others' | 'right' | 'all';

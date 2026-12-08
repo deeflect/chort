@@ -6,7 +6,9 @@ import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { createApplication } from '../src/core/main.ts';
 import { attributeSource, digest, editStyle, editText, editToken } from '../src/core/code/source.ts';
-import { lintSource, projectRevision } from '../src/core/code/check.ts';
+import { lintManifest, lintSource, projectRevision } from '../src/core/code/check.ts';
+import { analyzeSystemUsage } from '../src/core/code/graph.ts';
+import { frameTarget } from '../src/core/code/frame.ts';
 import { identity, readManifest } from '../src/core/code/manifest.ts';
 import { guard } from '../src/core/http.ts';
 
@@ -215,6 +217,148 @@ it('revisions include source changes and deterministic design checks report each
   for (const rel of ['tokens.css', 'motion.ts', 'fixtures.ts', 'boards/welcome.board.tsx']) {
     expect(lintSource(rel, await readFile(join(process.cwd(), 'templates/code', rel), 'utf8')), rel).toEqual([]);
   }
+  expect(lintManifest({
+    version: 1,
+    boards: [],
+    system: {
+      elements: [
+        { id: 'button', name: 'Button', group: 'Controls', module: 'system/elements.tsx', export: 'ButtonElement', source: 'ui/Button.tsx' },
+        { id: 'row', name: 'Row', module: 'system/elements.tsx', export: 'RowElement', source: 'ui/RowList.tsx' },
+        { id: 'row-list', name: 'Row list', module: 'system/elements.tsx', export: 'RowListElement', source: 'ui/RowList.tsx' },
+        { id: 'app-shelf', name: 'App shelf', module: 'system/elements.tsx', export: 'AppShelfElement', source: 'sections/AppShelf.tsx' },
+      ],
+      components: [
+        { id: 'site-footer', name: 'Site footer', group: 'Navigation', module: 'system/components.tsx', export: 'SiteFooterComponent', source: 'components/SiteFooter.tsx', widths: [1280, 390] },
+        { id: 'home-shell', name: 'Home shell', module: 'boards/home.board.tsx', export: 'Home', source: 'boards/home.board.tsx' },
+      ],
+    },
+  }).map(i => i.rule)).toEqual(['system-element-wrapper', 'system-element-section', 'system-element-wrapper', 'system-component-board']);
+});
+
+it('tracks system usage, composition, unregistered repeats, unused items, and component mounts/capture/check', async () => {
+  const file = await create(), dir = join(root, file);
+  await mkdir(join(dir, 'ui'), { recursive: true });
+  await mkdir(join(dir, 'components'), { recursive: true });
+  await mkdir(join(dir, 'sections'), { recursive: true });
+  await mkdir(join(dir, 'system'), { recursive: true });
+  await writeFile(join(dir, 'ui/Button.tsx'), 'export function Button() { return <button>Go</button>; }\n');
+  await writeFile(join(dir, 'ui/LegacyPill.tsx'), 'export function LegacyPill() { return <span>Old</span>; }\n');
+  await writeFile(join(dir, 'components/TopNav.tsx'), "import { Button } from '../ui/Button';\nexport function TopNav() { return <nav><Button /></nav>; }\n");
+  await writeFile(join(dir, 'sections/MetricStrip.tsx'), 'export function MetricStrip() { return <section>Metrics</section>; }\n');
+  await writeFile(join(dir, 'boards/home.board.tsx'), "import { TopNav } from '../components/TopNav';\nimport { MetricStrip } from '../sections/MetricStrip';\nexport function Home() { return <div><TopNav /><MetricStrip /></div>; }\n");
+  await writeFile(join(dir, 'boards/detail.board.tsx'), "import { TopNav } from '../components/TopNav';\nimport { MetricStrip } from '../sections/MetricStrip';\nexport function Detail() { return <div><TopNav /><MetricStrip /></div>; }\n");
+  await writeFile(join(dir, 'system/elements.tsx'), "import { Button } from '../ui/Button';\nimport { LegacyPill } from '../ui/LegacyPill';\nexport const ButtonEl = () => <Button />;\nexport const LegacyEl = () => <LegacyPill />;\n");
+  await writeFile(join(dir, 'system/components.tsx'), "import { TopNav } from '../components/TopNav';\nexport const TopNavCmp = () => <TopNav />;\n");
+
+  const manifest = {
+    version: 1 as const,
+    boards: [
+      { id: 'home', name: 'Home', module: 'boards/home.board.tsx', export: 'Home', viewports: [{ width: 1280, height: 800 }] },
+      { id: 'detail', name: 'Detail', module: 'boards/detail.board.tsx', export: 'Detail', viewports: [{ width: 1280, height: 800 }] },
+    ],
+    system: {
+      elements: [
+        { id: 'button', name: 'Button', group: 'Controls', module: 'system/elements.tsx', export: 'ButtonEl', source: 'ui/Button.tsx' },
+        { id: 'legacy-pill', name: 'Legacy pill', group: 'Controls', module: 'system/elements.tsx', export: 'LegacyEl', source: 'ui/LegacyPill.tsx' },
+      ],
+      components: [
+        {
+          id: 'top-nav', name: 'Top nav', group: 'Navigation',
+          module: 'system/components.tsx', export: 'TopNavCmp', source: 'components/TopNav.tsx',
+          widths: [1280, 390], height: 120, states: { active: [{ click: 'button' }] },
+        },
+      ],
+    },
+  };
+  await writeFile(join(dir, 'chort.json'), JSON.stringify(manifest, null, 2));
+
+  // Duplicate ID across elements and components is rejected.
+  const badPath = join(dir, 'bad.json');
+  await writeFile(badPath, JSON.stringify({
+    ...manifest,
+    system: {
+      elements: manifest.system.elements,
+      components: [{ ...manifest.system.components[0], id: 'button' }],
+    },
+  }));
+  await expect(readManifest(badPath)).rejects.toThrow('Duplicate system ID');
+
+  // Direct usage graph analysis (also works with Next.js-style @/* aliases + **/*.ts include).
+  await writeFile(join(dir, 'tsconfig.json'), '// Next.js style config\n{\n  "compilerOptions": { "paths": { "@/*": ["./*"] } },\n  "include": ["**/*.ts", "**/*.tsx"]\n}\n');
+  await writeFile(join(dir, 'components/TopNav.tsx'), "import { Button } from '@/ui/Button';\nexport function TopNav() { return <nav><Button /></nav>; }\n");
+  await writeFile(join(dir, 'boards/home.board.tsx'), "import { TopNav } from '@/components/TopNav';\nimport { MetricStrip } from '../sections/MetricStrip';\nexport function Home() { return <div><TopNav /><MetricStrip /></div>; }\n");
+  const usage = await analyzeSystemUsage(dir, manifest);
+  expect(usage.items['button']).toMatchObject({ kind: 'element', source: 'ui/Button.tsx', usedBy: ['home', 'detail'], composes: [] });
+  expect(usage.items['top-nav']).toMatchObject({ kind: 'component', source: 'components/TopNav.tsx', usedBy: ['home', 'detail'], composes: ['button'] });
+  expect(usage.items['legacy-pill']).toMatchObject({ kind: 'element', usedBy: [] });
+  expect(usage.unusedItems).toEqual(['legacy-pill']);
+  expect(usage.unregisteredRepeats).toEqual([
+    { source: 'sections/MetricStrip.tsx', usedBy: ['home', 'detail'], suggestedKind: 'component' },
+  ]);
+
+  // boards/layout returns systemUsage; frameTarget accepts /__component/:id.
+  const layout = await call('boards', { file }) as { systemUsage: typeof usage };
+  expect(layout.systemUsage.items['top-nav'].usedBy).toEqual(['home', 'detail']);
+  expect(frameTarget(new URL('http://127.0.0.1:4117/code-frame?url=http%3A%2F%2F127.0.0.1%3A9999%2F__component%2Ftop-nav'), ['http://127.0.0.1:9999'])?.pathname).toBe('/__component/top-nav');
+
+  // Comments can anchor on system component IDs.
+  await call('trust', { file });
+  const thread = await call('comment', { file, boardId: 'top-nav', source: 'components/TopNav.tsx:2:40', text: 'Tighten padding' }) as { id: string; boardId: string };
+  expect(thread.boardId).toBe('top-nav');
+  expect(await call('comments', { file, boardId: 'top-nav' })).toHaveLength(1);
+
+  // Start, capture, and multi-width responsive check work on system elements & components.
+  const { createCode } = await import('../src/core/code/service.ts');
+  const reviewed: { pathname: string; width: number; steps: unknown[] }[] = [];
+  const fakeRuntime = {
+    start: async () => ({ origin: 'http://127.0.0.1:49999', bundle: 'test-bundle' }),
+    status: () => ({ running: true, origin: 'http://127.0.0.1:49999', error: null, revision: 1 }),
+    stop: async () => {},
+    forget: async () => {},
+    close: async () => {},
+  };
+  const service = createCode({
+    files: app.files,
+    state: app.state,
+    template: join(process.cwd(), 'templates/code'),
+    parents: ['http://127.0.0.1:4117'],
+    runtime: fakeRuntime as never,
+    reviewBoard: async (url, view, steps, format) => {
+      reviewed.push({ pathname: url.pathname, width: view.width, steps });
+      return {
+        errors: [],
+        findings: [],
+        bytes: format ? Buffer.from('fake-png') : undefined,
+        thumbnail: undefined,
+        boardThumbnail: undefined,
+      };
+    },
+  });
+  try {
+    const started = await service.call('start', { file }) as { boards: { id: string }[]; elements: { id: string }[]; components: { id: string; url: string }[] };
+    expect(started.elements.map(e => e.id)).toEqual(['button', 'legacy-pill']);
+    expect(started.components.map(c => c.id)).toEqual(['top-nav']);
+    expect(started.components[0].url).toContain('/__component/top-nav');
+
+    const shot = await service.call('capture', { file, boardId: 'top-nav', state: 'active', width: 390 }) as { boardId: string; viewport: { width: number }; steps: unknown[] };
+    expect(shot).toMatchObject({ boardId: 'top-nav', viewport: { width: 390 }, steps: [{ click: 'button' }] });
+
+    reviewed.length = 0;
+    const report = await service.call('check', { file, boardId: 'top-nav' }) as {
+      ok: boolean;
+      components: { componentId: string; errors: string[] }[];
+      coverage: { unregisteredRepeats: { source: string }[]; unusedItems: string[] };
+    };
+    expect(report.components).toEqual([{ componentId: 'top-nav', errors: [], findings: [] }]);
+    expect(reviewed.map(r => [r.pathname, r.width])).toEqual([
+      ['/__component/top-nav', 1280],
+      ['/__component/top-nav', 390],
+    ]);
+    expect(report.coverage.unregisteredRepeats.map(r => r.source)).toEqual(['sections/MetricStrip.tsx']);
+    expect(report.coverage.unusedItems).toEqual(['legacy-pill']);
+  } finally {
+    await service.close();
+  }
 });
 
 it('advertises six static Code tools within 2 KB on the actual MCP wire and keeps previews outside daemon origins', async () => {
@@ -300,4 +444,34 @@ it('installs Code profile files under chort-code and preserves a Classic registr
   expect(result.outcome).toBe('connected');
   expect(await readFile(join(classic,'SKILL.md'),'utf8')).toBe('Classic canvas');
   expect(await readFile(join(root,'.codex/skills/chort-code/motion.md'),'utf8')).toBe('Animation guide');
+});
+
+it('rejects /@fs/ requests that traverse a symlink outside the trusted root', async () => {
+  const file = await create(), dir = join(root,file), outside = join(root,'outside-secret.txt');
+  await writeFile(outside,'secret');
+  await symlink(outside,join(dir,'escape.txt'));
+  const viteDir = join(dir,'node_modules/vite');
+  await mkdir(join(viteDir,'dist/client'),{ recursive:true });
+  await writeFile(join(viteDir,'package.json'),JSON.stringify({ name:'vite', version:'8.0.0', type:'module', main:'./index.js' }));
+  await writeFile(join(viteDir,'index.js'),[
+    "import { createServer as http } from 'node:http';",
+    "export const version = '8.0.0';",
+    "export const createLogger = () => ({ error() {} });",
+    "export async function createServer({ plugins }) {",
+    "  const fns = [];",
+    "  const httpServer = http((req, res) => {",
+    "    let i = 0;",
+    "    const next = () => { const fn = fns[i++]; if (fn) fn(req, res, next); else { res.statusCode = 200; res.end('ok'); } };",
+    "    next();",
+    "  });",
+    "  const server = { httpServer, middlewares: { use(fn) { fns.push(fn); } }, watcher: { on() {} }, ws: { on() {} }, transformIndexHtml: async (_u, h) => h, listen: () => new Promise(r => httpServer.listen(0, '127.0.0.1', r)), close: () => new Promise(r => httpServer.close(() => r())) };",
+    "  for (const p of plugins) p.configureServer?.(server);",
+    "  return server;",
+    "}",
+  ].join('\n'));
+  await call('trust',{ file });
+  const { origin } = await call('start',{ file }) as { origin: string };
+  expect((await fetch(`${origin}/@fs${join(dir,'escape.txt')}`)).status).toBe(403);
+  expect((await fetch(`${origin}/@fs/${join(dir,'escape.txt')}`)).status).toBe(403);
+  expect((await fetch(`${origin}/@fs${join(dir,'chort.json')}`)).status).toBe(200);
 });

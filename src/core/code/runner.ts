@@ -56,6 +56,17 @@ async function run(options: RunnerOptions) {
     const actual = await realpath(file).catch(() => undefined);
     if (actual && !approved(actual)) throw Error('Module outside trusted root');
   }
+  const invalidateCss = (target: ViteDevServer, reload: boolean) => {
+    const map = target.moduleGraph?.fileToModulesMap;
+    if (!map) return;
+    for (const [file, mods] of map) {
+      if (!file.endsWith('.css') || file.includes('/node_modules/')) continue;
+      for (const mod of mods) {
+        if (reload && target.reloadModule) void target.reloadModule(mod).catch(() => {});
+        else target.moduleGraph.invalidateModule(mod);
+      }
+    }
+  };
   const preview: Plugin = {
     name: 'chort-preview', enforce: 'pre', apply: 'serve',
     async transform(code, id) {
@@ -70,13 +81,13 @@ async function run(options: RunnerOptions) {
         // Static middleware can serve a symlink before a transform or load hook runs.
         try {
           await verifyRoot();
-          const path = decodeURIComponent(url.pathname);
-          const target = path.startsWith('/@fs/') ? resolve(path.slice(5)) : resolve(root,'.'+path);
+          const path = decodeURIComponent(url.pathname), fsPath = path.slice(4);
+          const target = path.startsWith('/@fs/') ? resolve(/^\/+[A-Za-z]:[\\/]/.test(fsPath) ? fsPath.replace(/^\/+/, '') : fsPath) : resolve(root,'.'+path);
           const actual = await realpath(target).catch(() => undefined);
           const asset = await realpath(join(root,'public',path)).catch(() => undefined);
           if ([actual,asset].some(p => p && !approved(p))) throw Error();
         } catch { res.statusCode = 403; res.end('Outside trusted root'); return; }
-        const match = /^\/__(board|mount|element|element-mount)\/([\w-]+)(?:\.js)?$/.exec(url.pathname);
+        const match = /^\/__(board|mount|element|element-mount|component|component-mount)\/([\w-]+)(?:\.js)?$/.exec(url.pathname);
         if (!match) { next(); return; }
         try {
           const key = url.searchParams.get('bundle') ?? bundles.keys().next().value;
@@ -85,22 +96,27 @@ async function run(options: RunnerOptions) {
           const dir = bundle.dir;
           const manifest = await readManifest(join(dir, 'chort.json'));
           const isElement = match[1] === 'element' || match[1] === 'element-mount';
+          const isComponent = match[1] === 'component' || match[1] === 'component-mount';
           const target = isElement
             ? manifest.system?.elements?.find(e => e.id === match[2])
-            : manifest.boards.find(b => b.id === match[2]);
-          if (!target) throw Error(isElement ? 'Unknown element' : 'Unknown board');
+            : isComponent
+              ? manifest.system?.components?.find(c => c.id === match[2])
+              : manifest.boards.find(b => b.id === match[2]);
+          if (!target) throw Error(isElement ? 'Unknown element' : isComponent ? 'Unknown component' : 'Unknown board');
           await localFile(root, target.module);
           const parent = url.searchParams.get('parent') ?? parents[0];
           if (!parents.includes(parent)) throw Error('Invalid editor origin');
           const mount = url.searchParams.get('mountId') ?? crypto.randomUUID();
           if (!/^[\w-]{1,100}$/.test(mount)) throw Error('Invalid mount');
           res.setHeader('Cache-Control', 'no-store');
-          if (match[1] === 'board' || match[1] === 'element') {
+          if (match[1] === 'board' || match[1] === 'element' || match[1] === 'component') {
             const params = new URLSearchParams({ bundle: key!, parent, mountId: mount });
-            const mountPath = isElement ? '/__element-mount/' : '/__mount/';
+            const mountPath = isElement ? '/__element-mount/' : isComponent ? '/__component-mount/' : '/__mount/';
             const stageCss = isElement
-              ? '<style>html,body{margin:0;min-height:100%}#root{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}</style>'
-              : '';
+              ? '<style>html,body{margin:0;min-height:100%;background:var(--color-background,var(--background,var(--color-paper,transparent)));color:var(--color-foreground,var(--foreground,inherit))}#root{min-height:100vh;width:100%;display:grid;grid-template-columns:minmax(0,1fr);place-items:safe center;padding:20px;box-sizing:border-box}#root>*{min-width:0;max-width:100%}#root:has(>[class*="min-h-dvh"]),#root:has(>[class*="min-h-screen"]){padding:0;display:block}</style>'
+              : isComponent
+                ? '<style>html,body{margin:0;min-height:100%;width:100%;background:var(--color-background,var(--background,var(--color-paper,transparent)));color:var(--color-foreground,var(--foreground,inherit))}#root{min-height:100%;width:100%;box-sizing:border-box}</style>'
+                : '';
             const html = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="icon" href="data:,">' + stageCss + '</head><body><div id="root"></div><script type="module" src="' + mountPath + target.id + '.js?' + params.toString().replaceAll('&','&amp;') + '"></script></body></html>';
             res.setHeader('Content-Security-Policy', "frame-ancestors "+parents.join(' '));
             res.setHeader('Content-Type','text/html'); res.end(await server.transformIndexHtml(url.pathname, html));
@@ -110,8 +126,8 @@ async function run(options: RunnerOptions) {
             const spec = JSON.stringify;
             const module = spec('/'+target.module.split('/').map(encodeURIComponent).join('/'));
             const css = await stat(join(root,'tokens.css')).then(s => s.isFile(), () => false);
-            const entry = 'virtual:chort-'+key+'-'+(isElement ? 'el-' : '')+target.id;
-            entries.set(entry, [
+            const entry = 'virtual:chort-'+key+'-'+(isElement ? 'el-' : isComponent ? 'cmp-' : '')+target.id;
+            const nextCode = [
               "import React from 'react'; import {createRoot} from 'react-dom/client'; import {flushSync} from 'react-dom';",
               css ? 'import "/tokens.css";' : '',
               'import * as initial from '+module+';',
@@ -120,7 +136,13 @@ async function run(options: RunnerOptions) {
               'flushSync(()=>root.render(React.createElement(Board,{key:++key}))); current=m; document.documentElement.dataset.chortReady="true"; import.meta.hot?.send("chort:mounted");}',
               'render(initial); addEventListener("chort-replay",()=>render(current));',
               'if(import.meta.hot) import.meta.hot.accept('+module+',m=>{if(m) render(m)});',
-            ].join('\n'));
+            ].join('\n');
+            if (entries.get(entry) !== nextCode) {
+              entries.set(entry, nextCode);
+              const existing = server.moduleGraph?.getModuleById?.('\0' + entry);
+              if (existing) server.moduleGraph.invalidateModule(existing);
+            }
+            invalidateCss(server, false);
             res.end('('+boardBridge.toString()+')('+spec(parent)+','+spec(mount)+');\nimport('+spec('/@id/'+entry)+');');
           }
         } catch (error) { res.statusCode = 400; res.end((error as Error).message); }
@@ -147,6 +169,7 @@ async function run(options: RunnerOptions) {
   server.watcher.on('all', (event, path) => {
     if (['add','change','unlink'].includes(event) && /\.(?:css|[cm]?[jt]sx?|html|svg|json)$/.test(path) &&
         !relative(root,path).split(sep).some(part => part.startsWith('.') || ['node_modules','dist','build','coverage'].includes(part))) {
+      if (/\.(?:[cm]?[jt]sx?|html|svg)$/.test(path)) invalidateCss(server, true);
       process.send?.({ revision:++revision });
     }
   });

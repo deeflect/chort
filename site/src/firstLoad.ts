@@ -2,7 +2,7 @@
 // The whole page is a board on the app's dotted canvas, fitted to the viewport; the agent fills it top to bottom one section per call,
 // then one camera move takes the board to scale 1 at the viewport's top-left and the page is simply there. BuildChrome.tsx draws the label, edge, comet and call outlines.
 import { useSyncExternalStore } from 'react';
-import { agent, startMischief } from './agent.ts';
+import { agent } from './agent.ts';
 
 export type Item = { key: string; section: number; pass: number; build?: string };
 type Rect = { x: number; y: number; w: number; h: number };
@@ -34,7 +34,7 @@ export function firstLoad() {
   const root = document.documentElement;
   const stage = document.querySelector<HTMLElement>('.stage');
   const els = [...document.querySelectorAll<HTMLElement>('[data-land]')];
-  if (!stage) { els.forEach(el => el.classList.add('is-landed')); startMischief(); return; }
+  if (!stage) { els.forEach(el => el.classList.add('is-landed')); return; }
 
   const sections: Element[] = [];
   const sectionOf = (el: HTMLElement) => {
@@ -103,7 +103,6 @@ export function firstLoad() {
     removeEventListener('wheel', skip, true); removeEventListener('touchstart', skip, true); removeEventListener('keydown', skip, true); removeEventListener('pointerdown', skip, true);
     update({ on: false, outlines: [] });
     agent.release('arrival');
-    startMischief();
   };
   later(() => { update({ phase: 'done', outlines: state.outlines.map(o => ({ ...o, gone: true })) }); agent.release('arrival'); }, t + CONTENT + DONE);
   later(() => {

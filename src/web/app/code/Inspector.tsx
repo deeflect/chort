@@ -1,19 +1,23 @@
 import { useState } from 'react';
 import {
   ALargeSmall, ArrowDown, ArrowRight, Baseline, Check, ChevronDown, Component, Copy, Droplet,
-  FileCode2, FolderOpen, LayoutGrid, MessageCircle, Scan, SearchCheck, SlidersHorizontal,
+  FileCode2, FolderOpen, LayoutGrid, MessageCircle, PanelTop, Scan, SearchCheck, SlidersHorizontal,
   SquareRoundCorner, SquareSquare, Type, UnfoldHorizontal, X,
 } from 'lucide-react';
 import type { Board, Thread } from '../../../shared/code.ts';
 import { Section } from '../editor/right/styles/Section.tsx';
 import { IconButton, PlainButton, Segmented, SelectTrigger, Tabs, useCopy } from '../ui/controls.tsx';
 import { Menu } from '../ui/Menu.tsx';
+import { PANEL_BOUNDS, ResizeHandle, setPanelLayout, usePanelLayout } from '../ui/PanelResize.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { CheckTab, CommentsTab } from './InspectorExtras.tsx';
 import { sourceLabel, type Pick } from './model.ts';
 import { cleanPx, LiteralTextEditor, MotionBar, StyleField, type PlaybackControls } from './StyleFields.tsx';
+import { SystemIdentitySection, SystemOriginCard, type ActiveSystemItem } from './SystemUsagePopover.tsx';
 import { ColorRow, shortTokenName } from './TokenField.tsx';
 import type { ProjectState } from './useProject.ts';
+
+export type { ActiveSystemItem } from './SystemUsagePopover.tsx';
 
 const DISPLAYS = [['block', 'Block'], ['flex', 'Flex'], ['inline-flex', 'Inline flex'], ['grid', 'Grid'], ['inline-block', 'Inline'], ['hidden', 'Hidden']] as const;
 const WEIGHTS: [string, string][] = [['300', 'Light'], ['400', 'Regular'], ['500', 'Medium'], ['600', 'Semibold'], ['700', 'Bold']];
@@ -28,17 +32,28 @@ const SYSTEM_STATES = [
 ] as const;
 
 export type RightProps = {
-  state: ProjectState; pick: Pick | null; board?: Board; systemMode?: boolean;
+  state: ProjectState; pick: Pick | null; board?: Board; boards?: Board[]; systemMode?: boolean;
+  systemItem?: ActiveSystemItem | null; pickedSystem?: ActiveSystemItem | null;
+  onJumpBoard?: (boardId: string) => void;
+  onOpenSystemItem?: (id: string, kind: 'element' | 'component') => void;
   forced: string; force: (s: string) => void; comment: () => void;
   locate: (thread: Thread) => void; collapse: () => void; playback: PlaybackControls;
 };
 
-export function RightPanel({ state, pick, board, systemMode, forced, force, locate, collapse, playback }: RightProps) {
+export function RightPanel({
+  state, pick, board, boards = [], systemMode, systemItem, pickedSystem,
+  onJumpBoard, onOpenSystemItem, forced, force, locate, collapse, playback,
+}: RightProps) {
   const [tab, setTab] = useState<'inspect' | 'comments' | 'check'>('inspect');
   const [splitPad, setSplitPad] = useState(false);
   const [radiusMenu, setRadiusMenu] = useState<DOMRect | null>(null);
   const [copied, copy] = useCopy();
+  const { rightWidth } = usePanelLayout();
   const count = state.threads.filter((t) => t.status === 'open').length;
+  const usage = state.project?.systemUsage;
+  const checkCount = (usage?.unregisteredRepeats.length ?? 0) + (usage?.unusedItems.length ?? 0);
+  const elements = state.project?.manifest.system?.elements ?? [];
+  const components = state.project?.manifest.system?.components ?? [];
 
   const findToken = (prop: string) => (pick ? state.theme.tokens.find((t) => t.name === pick.tokens[prop]) : undefined);
   const setStyle = (prop: string, value: string) => { if (pick) void state.style(pick.source, prop, value); };
@@ -59,7 +74,7 @@ export function RightPanel({ state, pick, board, systemMode, forced, force, loca
   const sourceTitle = pick ? sourceLabel(pick.source).split('.')[0] : '';
 
   return (
-    <aside className="code-right" aria-label="Inspector">
+    <aside className="code-right" style={{ width: rightWidth }} aria-label="Inspector">
       <header className="code-switch">
         <Tabs
           fill
@@ -69,36 +84,57 @@ export function RightPanel({ state, pick, board, systemMode, forced, force, loca
           options={[
             { value: 'inspect', label: 'Inspect', icon: Scan },
             { value: 'comments', label: 'Comments', icon: MessageCircle, count },
-            { value: 'check', label: 'Check', icon: SearchCheck },
+            { value: 'check', label: 'Check', icon: SearchCheck, count: checkCount },
           ]}
         />
         <IconButton className="code-narrow-close" icon={X} label="Close inspector" onClick={collapse} />
       </header>
       <div className="code-scroll">
-        {tab === 'inspect' && (pick ? (
+        {tab === 'inspect' && (
           <>
-            <section className="code-id-head">
-              <div className="code-id-title">
-                <Component size={14} strokeWidth={1.5} className="ins-icon" aria-hidden />
-                <h2>{sourceTitle}</h2>
-              </div>
-              <PlainButton className="code-id-src mono interactive" title={pick.source} onClick={() => copy(pick.source)}>
-                <span>{sourceLabel(pick.source)}</span>
-                {copied ? <Check size={12} /> : <Copy size={12} />}
-              </PlainButton>
-              <div className="code-state-strip" role="group" aria-label="Element state">
-                {states.map((s) => (
-                  <PlainButton
-                    key={s.value}
-                    className={`code-state-btn interactive${s.value === forced ? ' is-active' : ''}`}
-                    aria-pressed={s.value === forced}
-                    onClick={() => force(s.value)}
-                  >
-                    {s.label}
-                  </PlainButton>
-                ))}
-              </div>
-            </section>
+            {systemMode && systemItem && (
+              <SystemIdentitySection
+                systemItem={systemItem}
+                boards={boards}
+                elements={elements}
+                components={components}
+                onJumpBoard={onJumpBoard}
+                onOpenSystemItem={onOpenSystemItem}
+              />
+            )}
+            {pick ? (
+              <>
+                <section className="code-id-head">
+                  {(!systemMode || !systemItem) && (
+                    <>
+                      <div className="code-id-title">
+                        {pickedSystem?.kind === 'component'
+                          ? <PanelTop size={14} strokeWidth={1.5} className="ins-icon" aria-hidden />
+                          : <Component size={14} strokeWidth={1.5} className="ins-icon" aria-hidden />}
+                        <h2>{pickedSystem?.item.name ?? sourceTitle}</h2>
+                      </div>
+                      <PlainButton className="code-id-src mono interactive" title={pick.source} onClick={() => copy(pick.source)}>
+                        <span>{sourceLabel(pick.source)}</span>
+                        {copied ? <Check size={12} /> : <Copy size={12} />}
+                      </PlainButton>
+                    </>
+                  )}
+                  {!systemMode && pickedSystem && (
+                    <SystemOriginCard pickedSystem={pickedSystem} onOpenSystemItem={onOpenSystemItem} />
+                  )}
+                  <div className="code-state-strip" role="group" aria-label="Element state">
+                    {states.map((s) => (
+                      <PlainButton
+                        key={s.value}
+                        className={`code-state-btn interactive${s.value === forced ? ' is-active' : ''}`}
+                        aria-pressed={s.value === forced}
+                        onClick={() => force(s.value)}
+                      >
+                        {s.label}
+                      </PlainButton>
+                    ))}
+                  </div>
+                </section>
 
             {(pick.editable || pick.content?.expression) && (
               <Section title="Text">
@@ -267,19 +303,33 @@ export function RightPanel({ state, pick, board, systemMode, forced, force, loca
                 </div>
               )}
             </Section>
+            </>
+            ) : !systemMode || !systemItem ? (
+              <>
+                <Section title="Project">
+                  <div className="code-meta"><FolderOpen size={14} /><span>{state.project?.file}</span></div>
+                  {board && <div className="code-meta mono"><FileCode2 size={14} /><span>{board.module}</span></div>}
+                </Section>
+                <Section title="Motion"><MotionBar playback={playback} /></Section>
+              </>
+            ) : (
+              <Section title="Motion"><MotionBar playback={playback} /></Section>
+            )}
           </>
-        ) : (
-          <>
-            <Section title="Project">
-              <div className="code-meta"><FolderOpen size={14} /><span>{state.project?.file}</span></div>
-              {board && <div className="code-meta mono"><FileCode2 size={14} /><span>{board.module}</span></div>}
-            </Section>
-            <Section title="Motion"><MotionBar playback={playback} /></Section>
-          </>
-        ))}
+        )}
         {tab === 'comments' && <CommentsTab state={state} locate={locate} />}
-        {tab === 'check' && <CheckTab state={state} />}
+        {tab === 'check' && <CheckTab state={state} onSelectSystemItem={onOpenSystemItem} />}
       </div>
+      <ResizeHandle
+        axis="x"
+        side="start"
+        label="Resize inspector panel"
+        value={rightWidth}
+        min={PANEL_BOUNDS.right.min}
+        max={PANEL_BOUNDS.right.max}
+        onChange={(next, commit) => setPanelLayout({ rightWidth: next }, commit)}
+        onReset={() => setPanelLayout({ rightWidth: PANEL_BOUNDS.right.default })}
+      />
     </aside>
   );
 }

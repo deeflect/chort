@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Archive, Bug, Check, CircleAlert, Clock, Copy, File, Folder, HardDrive, Plus, Search, Settings, X } from 'lucide-react';
+import { Archive, Bug, Check, CircleAlert, Clock, Copy, File, Folder, HardDrive, Plus, Search, Settings, Star, X } from 'lucide-react';
+import { CHORT_REPO_URL } from '../../../shared/report.ts';
 import type { View } from '../logic.ts';
 import { setUi, useClient, useUi } from '../store.ts';
 import { Button, Field, IconButton, Keycap, Row } from '../ui/controls.tsx';
@@ -22,8 +23,12 @@ export function Sidebar({ query, setQuery, rail, folders, searchRequest, onSearc
   query: string; setQuery: (query: string) => void; rail: boolean; folders: FolderState; searchRequest: number; onSearchFocused: () => void;
 }) {
   const client = useClient();
-  const { view } = useUi();
+  const { view, onboarded, starDismissed } = useUi();
   const info = useInfo();
+  const [portDismissedState, setPortDismissedState] = useState(portDismissed);
+  const portNoticeVisible = !!info && !portDismissedState && !!info.defaultPort && info.port !== info.defaultPort;
+  const activeFiles = client.files.filter(item => !item.archived).length;
+  const showStar = shouldShowStarPrompt({ onboarded, starDismissed, portNoticeVisible, agentCount: client.agents.length, fileCount: activeFiles });
   const [railSearch, setRailSearch] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const focusSearch = () => { if (search.current) search.current.focus(); else if (rail) setRailSearch(true); };
@@ -76,7 +81,8 @@ export function Sidebar({ query, setQuery, rail, folders, searchRequest, onSearc
     </div>
     <Folders state={folders} />
     <Agents info={info} />
-    {info && <PortNotice info={info} />}
+    {info && portNoticeVisible && <PortNotice info={info} onDismiss={() => { portDismissed = true; setPortDismissedState(true); }} />}
+    {showStar && <StarNotice />}
     <div className="sidebar-footer">
       <Row icon={Settings} label="Settings" onClick={() => openSettings()} />
       <Tooltip label="Report a bug"><IconButton icon={Bug} label="Report a bug" onClick={() => void openReport()} /></Tooltip>
@@ -123,17 +129,34 @@ function Folders({ state }: { state: FolderState }) {
   </section>;
 }
 
+// One-time gentle star prompt: shown only after onboarding and real usage (connected agent or 2+ files), never stacked with PortNotice.
+export function shouldShowStarPrompt(state: { onboarded: boolean; starDismissed: boolean; portNoticeVisible: boolean; agentCount: number; fileCount: number }): boolean {
+  return state.onboarded && !state.starDismissed && !state.portNoticeVisible && (state.agentCount > 0 || state.fileCount >= 2);
+}
+
+function StarNotice() {
+  return <div className="port-slot"><div className="port-notice" role="status">
+    <div className="port-top">
+      <Star size={16} strokeWidth={1.5} aria-hidden />
+      <span className="port-title">Enjoying chort?</span>
+      <IconButton icon={X} size={14} label="Dismiss" className="port-dismiss" onClick={() => setUi({ starDismissed: true })} />
+    </div>
+    <p className="port-body">Free and open source. A star on GitHub helps others find it.</p>
+    <a className="button button-quiet button-chip interactive port-copy star-cta" href={CHORT_REPO_URL} target="_blank" rel="noopener" onClick={() => setUi({ starDismissed: true })}>
+      <Star size={14} strokeWidth={1.5} aria-hidden /><span>Star on GitHub</span>
+    </a>
+  </div></div>;
+}
+
 // Board W4-01: the server fell back to another port; agents set up with the old URL need the new one. Dismissed for the session.
 let portDismissed = false;
-function PortNotice({ info }: { info: NonNullable<ReturnType<typeof useInfo>> }) {
-  const [dismissed, setDismissed] = useState(portDismissed);
+function PortNotice({ info, onDismiss }: { info: NonNullable<ReturnType<typeof useInfo>>; onDismiss: () => void }) {
   const [copied, copy] = useCopy(info.mcpUrl);
-  if (dismissed || !info.defaultPort || info.port === info.defaultPort) return null;
   return <div className="port-slot"><div className="port-notice" role="status">
     <div className="port-top">
       <CircleAlert size={16} strokeWidth={1.5} aria-hidden />
       <span className="port-title">Running on <span className="mono">{info.port}</span></span>
-      <IconButton icon={X} size={14} label="Dismiss" className="port-dismiss" onClick={() => { portDismissed = true; setDismissed(true); }} />
+      <IconButton icon={X} size={14} label="Dismiss" className="port-dismiss" onClick={onDismiss} />
     </div>
     <p className="port-body"><span className="mono">{info.defaultPort}</span> was busy. Reconnect agents with the new URL.</p>
     <Button className="button-chip port-copy" icon={copied ? Check : Copy} onClick={() => copy()}>{copied ? 'Copied' : 'Copy MCP URL'}</Button>

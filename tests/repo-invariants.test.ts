@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { examples } from '../src/core/tools/contract.ts';
 import { codeTools } from '../src/core/code/profile.ts';
+import viteConfig from '../vite.config.ts';
 
 const walk = (dir: string): string[] =>
   existsSync(dir)
@@ -88,5 +89,21 @@ describe('repo invariants', () => {
       if (spec.startsWith('node:') || /(?:^|\/)(?:core|electron)(?:\/|$)/.test(spec)) violations.push(`site/worker.ts -> ${spec}`);
     }
     expect(violations).toEqual([]);
+  });
+
+  it('excludes release/** and bench/** in vite.config.ts test config', () => {
+    const exclude = (viteConfig as { test?: { exclude?: string[] } }).test?.exclude ?? [];
+    expect(exclude).toEqual(expect.arrayContaining(['release/**', 'bench/**']));
+  });
+
+  it('keeps every file listed under Intentional Shortcuts in ARCHITECTURE.md valid with a shortcut: marker', () => {
+    const arch = readFileSync('ARCHITECTURE.md', 'utf8');
+    const section = arch.split('## Intentional Shortcuts')[1]?.split('\n## ')[0] ?? '';
+    const files = [...section.matchAll(/- `shortcut:` `([^`]+)`/g)].map(m => m[1]);
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      expect(existsSync(file), `${file} missing`).toBe(true);
+      expect(readFileSync(file, 'utf8'), `${file} lacks shortcut:`).toContain('shortcut:');
+    }
   });
 });

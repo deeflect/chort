@@ -56,6 +56,7 @@ export function DesktopMenus({ search }: { search: () => void }) {
         if (tabs[next] && tabs[next] !== active) { commitActiveEdit(); setUi({ active: tabs[next] }); }
         break;
       }
+      case 'about': openSettings('about'); break;
       case 'settings': openSettings(); break;
       case 'shortcuts': openSettings('shortcuts'); break;
       case 'connectAgent': openSettings('agents'); break;

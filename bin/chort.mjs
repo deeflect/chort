@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const help = `chort files
 chort wait [FILE] [--timeout SEC] [--since ISO] [--any-edit]
@@ -10,14 +10,15 @@ chort tokens FILE [--format json|css|tailwind|shadcn] [--out PATH]
 chort screenshot FILE NODE_ID [--format png|webp|jpg] [--scale N] [--state NAME] [--theme NAME] [--out PATH]
 chort export FILE NODE_ID [--format png|jpg|webp|pdf|svg] [--scale N] [--state NAME] [--theme NAME] [--out PATH]
 chort code init NAME
-chort code trust|boards|comments [FILE]
+chort code trust|boards|comments|status|stop|restart [FILE]
 chort code link REPO [--file FILE]
-chort code capture|check [BOARD] [--state NAME] [--width PX] [--height PX] [--steps JSON]
+chort code capture|check [BOARD|SYSTEM_ID] [--state NAME] [--width PX] [--height PX] [--full-page] [--steps JSON]
 chort code resolve THREAD [--file FILE]
-Use --file for a workspace-relative project, or run inside a .chort-code folder.
+Use --file for a workspace-relative or absolute project path, or run inside a .chort-code folder.
 --json prints compact JSON. CHORT_PORT selects the local daemon (default 4117).
 Exit code 6 means chort wait timed out.`;
 
+let jsonOutput = false;
 try {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -26,9 +27,10 @@ try {
       state: { type: 'string' }, theme: { type: 'string' }, steps: { type: 'string' },
       format: { type: 'string' }, scale: { type: 'string' }, out: { type: 'string' },
       status: { type: 'string' }, timeout: { type: 'string' }, since: { type: 'string' },
-      'any-edit': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      'any-edit': { type: 'boolean' }, 'full-page': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
+  jsonOutput = Boolean(values.json);
   const [group, arg1, arg2, ...rest] = positionals;
   if (values.help || !group) { console.log(help); }
   else {
@@ -44,6 +46,27 @@ try {
       }
       return raw ? new Uint8Array(await response.arrayBuffer()) : response.json();
     }
+    let cachedWorkspace;
+    async function workspacePath() {
+      if (!cachedWorkspace) {
+        const { workspace } = await post('info.get', {});
+        cachedWorkspace = await realpath(workspace.path);
+      }
+      return cachedWorkspace;
+    }
+    async function normalizeFile(input) {
+      if (!input) return input;
+      const trimmed = input.replace(/\/+$/, '');
+      if (isAbsolute(trimmed) || trimmed.startsWith('./') || trimmed.startsWith('../')) {
+        const ws = await workspacePath();
+        const full = resolve(trimmed);
+        const abs = await realpath(full).catch(async () => join(await realpath(dirname(full)).catch(() => dirname(full)), basename(full)));
+        const rel = relative(ws, abs);
+        if (!rel || isAbsolute(rel) || rel.split(sep).includes('..')) throw Error(`File "${input}" is outside workspace "${ws}"`);
+        return rel.split(sep).join('/');
+      }
+      return trimmed;
+    }
     if (group === 'files') {
       if (arg1) throw Error(help);
       print(await post('files.list', {}));
@@ -51,16 +74,16 @@ try {
       if (arg2) throw Error(help);
       const timeoutSec = values.timeout === undefined ? 1800 : Number(values.timeout);
       if (!Number.isFinite(timeoutSec) || timeoutSec <= 0) throw Error('Invalid --timeout');
-      const file = values.file ?? arg1;
+      const file = await normalizeFile(values.file ?? arg1);
       const res = await post('wait', { ...(file ? { file } : {}), timeoutMs: Math.round(timeoutSec * 1000), ...(values.since ? { since: values.since } : {}), ...(values['any-edit'] ? { anyEdit: true } : {}) });
       print(res);
       if (res.timedOut) process.exitCode = 6;
     } else if (group === 'comments') {
-      const file = values.file ?? arg1;
+      const file = await normalizeFile(values.file ?? arg1);
       if (!file || arg2) throw Error('Usage: chort comments FILE [--status open|resolved|all]');
       print(await post('comments.list', { file, ...(values.status ? { status: values.status } : {}) }));
     } else if (group === 'tokens') {
-      const file = values.file ?? arg1;
+      const file = await normalizeFile(values.file ?? arg1);
       if (!file || arg2) throw Error('Usage: chort tokens FILE [--format json|css|tailwind|shadcn] [--out PATH]');
       const format = values.format ?? 'json';
       const res = await post('tokens.get', { file, format });
@@ -72,7 +95,7 @@ try {
         print({ path: target, format });
       } else process.stdout.write(output);
     } else if (group === 'screenshot' || group === 'export') {
-      const file = values.file ?? arg1;
+      const file = await normalizeFile(values.file ?? arg1);
       const nodeId = values.file ? arg1 : arg2;
       if (!file || !nodeId || rest.length) throw Error(`Usage: chort ${group} FILE NODE_ID [--format ...] [--scale N] [--state NAME] [--theme NAME] [--out PATH]`);
       const format = values.format ?? 'png';
@@ -85,14 +108,14 @@ try {
       print({ path: target, file, nodeId, format, scale, bytes: bytes.byteLength });
     } else if (group === 'code') {
       const command = arg1, arg = arg2;
-      if (!['init', 'trust', 'boards', 'link', 'capture', 'check', 'comments', 'resolve'].includes(command) || rest.length) throw Error(help);
+      if (!['init', 'trust', 'boards', 'link', 'capture', 'check', 'comments', 'resolve', 'status', 'stop', 'restart'].includes(command) || rest.length) throw Error(help);
       if (command === 'link' && !arg) throw Error('Expected repo path');
-      let file = values.file ?? (['trust', 'boards', 'comments'].includes(command) ? arg : undefined);
+      let file = await normalizeFile(values.file ?? (['trust', 'boards', 'comments', 'status', 'stop', 'restart'].includes(command) ? arg : undefined));
       if (!file && command !== 'init' && (command !== 'boards' || process.cwd().includes('.chort-code'))) {
-        const { workspace } = await post('info.get', {});
+        const ws = await workspacePath();
         let dir = await realpath(process.cwd());
         while (!basename(dir).endsWith('.chort-code') && dirname(dir) !== dir) dir = dirname(dir);
-        const path = relative(await realpath(workspace.path), dir);
+        const path = relative(ws, dir);
         if (!basename(dir).endsWith('.chort-code') || isAbsolute(path) || path.split(sep).includes('..')) throw Error('Pass --file FILE');
         file = path.split(sep).join('/');
       }
@@ -105,6 +128,7 @@ try {
           boardId: arg, state: values.state,
           width: values.width && Number(values.width), height: values.height && Number(values.height),
           steps: values.steps && JSON.parse(values.steps), format: values.format,
+          ...(command === 'capture' && values['full-page'] ? { fullPage: true } : {}),
         }),
       };
       const result = await post('code/' + (command === 'init' ? 'create' : command), body);
@@ -114,4 +138,7 @@ try {
       throw Error(help);
     }
   }
-} catch (error) { console.error(error.message); process.exitCode = 1; }
+} catch (error) {
+  console.error(jsonOutput ? JSON.stringify({ ok: false, error: error.message }) : error.message);
+  process.exitCode = 1;
+}

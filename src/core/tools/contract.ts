@@ -68,6 +68,7 @@ export const examples: Record<string, Json> = {
   compare_url: { nodeId: 'n2', url: 'https://example.com' },
   import_paper: { content: '<div layer-name="Card" style={{ width: "320px", padding: "16px" }}><p>Hello</p></div>' },
   search_icons: { query: 'arrow', prefix: 'lucide', limit: 2 },
+  report_issue: { title: 'Export stalls on large artboard', description: 'PNG export timed out at 2x scale on a 4000px tall board.', kind: 'bug' },
 };
 // Examples whose arguments depend on runtime state (random turn ids); the test checks these against their schema only.
 export const schemaOnlyExamples = new Set(['restore_checkpoint', 'compare_url']);

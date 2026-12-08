@@ -4,7 +4,9 @@
 :root {
   color-scheme: dark;
   --canvas: #0A0A0A; --raised: #1C1C1C; --surface: #171717; --fg: #EDEDED; --fg-2: #A1A1A1; --fg-3: #929292; --mark: #D6453D; --on-mark: #FFFFFF;
-  --line: #EDEDED14; --line-strong: #EDEDED24;
+  --line: #EDEDED14; --line-strong: #EDEDED24; --chip: #232323; --muted: #8E8E93; --out: cubic-bezier(0.22, 1, 0.36, 1);
+  --shadow-glass: inset 0 1px 0 0 #FFFFFF26, 0 0 0 1px #FFFFFF14, 0 2px 6px -1px #00000080, 0 18px 40px -12px #000000CC;
+  --shadow-glass-deep: inset 0 1px 0 0 #FFFFFF2E, 0 0 0 1px #FFFFFF1A, 0 4px 10px -2px #00000099, 0 24px 48px -12px #000000E6;
   --sans: "Inter Variable", "Inter", system-ui, sans-serif; --mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
   --column: 692px; --gutter: 16px; --ease: ease-out; --fast: 120ms;
 }
@@ -22,24 +24,36 @@ a { color: inherit; text-decoration: none; }
 .text-link { color: var(--fg); text-decoration: underline 1px var(--line-strong); text-underline-offset: 3px; border-radius: 4px; }
 .text-link:hover { text-decoration-color: var(--fg-2); }
 
-/* Nav: the landing's nav (site.css), flat at the top and the floating pill once the page scrolls under it */
-.nav { position: sticky; top: 12px; z-index: 10; display: flex; align-items: center; width: min(var(--column) + 24px, 100% - 2 * var(--gutter)); height: 56px; margin-top: 12px; padding-inline: 12px; border-radius: 999px;
-  background: transparent; box-shadow: inset 0 0 0 1px transparent, inset 0 1px 0 transparent, 0 4px 12px transparent;
-  transition: background-color 300ms ease-out, box-shadow 300ms ease-out, backdrop-filter 300ms ease-out, -webkit-backdrop-filter 300ms ease-out; }
-.nav.is-scrolled { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-strong), inset 0 1px 0 #FFFFFF0F, 0 4px 12px #00000066; }
-@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) { .nav.is-scrolled { background: color-mix(in srgb, var(--raised) 84%, transparent); -webkit-backdrop-filter: blur(20px) saturate(140%); backdrop-filter: blur(20px) saturate(140%); } }
-@media (prefers-reduced-motion: reduce) { .nav { transition: none; } }
-.nav-row { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; }
-.nav-brand { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; font-size: 17px; line-height: 24px; font-weight: 500; letter-spacing: -0.01em; border-radius: 999px; }
-.beta { display: inline-flex; align-items: center; height: 20px; margin-left: -4px; padding-inline: 8px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--fg-2); font-size: 12px; line-height: 16px; font-weight: 400; letter-spacing: 0; } /* quiet pill beside the name */
-.nav-glyph { display: flex; flex: none; width: 36px; height: 36px; }
-.btn { display: flex; flex: none; align-items: center; gap: 8px; height: 40px; padding-inline: 16px; border-radius: 999px; font-size: 14px; line-height: 20px; }
-.btn svg { flex: none; }
-.btn-quiet { color: var(--fg-2); }
-.btn-quiet:hover { background: var(--surface); color: var(--fg); }
-.btn-solid { background: var(--fg); color: #101010; font-weight: 500; }
-.btn-solid:hover { background: color-mix(in srgb, var(--fg) 86%, var(--canvas)); }
-.btn-solid:active { background: color-mix(in srgb, var(--fg) 76%, var(--canvas)); }
+/* Nav: the landing's frosted glass pill (Chrome.tsx, site.css); it deepens once the page scrolls under it */
+.nav { position: sticky; top: 12px; z-index: 10; display: flex; align-items: center; width: min(716px, 100% - 32px); height: 52px; margin-top: 12px; padding: 0 6px 0 14px; border-radius: 999px;
+  background-color: #1A1A1AF2; background-image: linear-gradient(180deg, #FFFFFF0A, transparent 50%); box-shadow: var(--shadow-glass);
+  transition: background-color 300ms ease-out, box-shadow 300ms ease-out; }
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .nav { background-color: #1A1A1AB8; -webkit-backdrop-filter: blur(20px) saturate(140%); backdrop-filter: blur(20px) saturate(140%); }
+  .nav.is-scrolled { background-color: #161616D9; }
+}
+.nav.is-scrolled { box-shadow: var(--shadow-glass-deep); }
+@media (min-width: 640px) { .nav { top: 16px; margin-top: 16px; } }
+.nav-row { flex: 1; display: flex; align-items: center; gap: 2px; min-width: 0; }
+.nav-brand { display: flex; align-items: center; gap: 8px; height: 40px; margin-right: auto; padding-right: 8px; border-radius: 999px; font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: -0.01em; }
+.beta { display: inline-flex; align-items: center; height: 20px; padding-inline: 8px; border-radius: 999px; background: var(--chip); color: var(--fg-2); font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0; } /* quiet pill beside the name */
+.nav-glyph { display: flex; flex: none; width: 24px; height: 24px; }
+.nav-link { display: flex; flex: none; align-items: center; gap: 8px; height: 40px; padding-inline: 12px; border-radius: 999px; color: var(--fg-2); font-size: 14px; line-height: 20px; font-weight: 500; transition: background-color 150ms var(--out), color 150ms var(--out), transform 150ms var(--out); }
+.nav-link svg { flex: none; color: var(--fg); }
+.nav-download { display: flex; flex: none; align-items: center; height: 40px; margin-left: 6px; padding-inline: 16px; border-radius: 999px; background: var(--fg); color: #0A0A0A; font-size: 14px; line-height: 20px; font-weight: 500; transition: background-color 150ms var(--out), transform 150ms var(--out); }
+.nav-link:active { background: var(--raised); color: var(--fg); }
+.nav-download:active { background: #D4D4D4; }
+.nav-link:active, .nav-download:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .nav-link:hover { background: #FFFFFF0F; color: var(--fg); }
+  .nav-download:hover { background: #FFFFFF; }
+  .nav-download:hover:active { background: #D4D4D4; }
+}
+@media (prefers-reduced-motion: reduce) { .nav { transition: none; } .nav-link:active, .nav-download:active { transform: none; } }
+.mark { display: inline-flex; flex: none; }
+.mark svg { display: block; width: 100%; height: 100%; }
+.mark-mark { color: var(--mark); }
+.mark-fg-2 { color: var(--fg-2); }
 
 /* Article head */
 .head { display: flex; flex-direction: column; gap: 24px; padding: 96px 0 48px; }
@@ -103,32 +117,21 @@ h1 { margin: 0; font-size: 40px; line-height: 48px; font-weight: 500; letter-spa
 .call :focus-visible { outline-color: var(--on-mark); }
 
 /* Footer: the landing's (Chrome.tsx) */
-.footer { width: min(var(--column), 100% - 2 * var(--gutter)); display: flex; flex-direction: column; gap: 20px; padding: 120px 0 48px; font-size: 14px; line-height: 20px; }
-.footer-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 24px; border-top: 1px solid var(--line); }
-.footer-brand { display: flex; align-items: center; gap: 10px; width: 280px; font-size: 17px; line-height: 24px; font-weight: 500; }
-.mark { display: inline-flex; flex: none; }
-.mark svg { display: block; width: 100%; height: 100%; }
-.mark-fg-2 { color: var(--fg-2); }
-.footer-by { white-space: nowrap; color: var(--fg-2); }
-.footer-dee { position: relative; }
-.footer-out { position: absolute; left: calc(100% + 2px); top: 50%; margin-top: -6px; opacity: 0; translate: -2px 2px; color: var(--fg-2); pointer-events: none; transition: opacity var(--fast) var(--ease), translate var(--fast) var(--ease); }
-.footer-dee:is(:hover, :focus-visible) .footer-out { opacity: 1; translate: 0 0; }
-.footer-meta { display: flex; align-items: center; justify-content: flex-end; gap: 24px; width: 280px; white-space: nowrap; }
-.footer-link { display: flex; align-items: center; gap: 6px; border-radius: 4px; }
-.footer-link:hover { color: var(--fg-2); }
-.footer-limits { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: var(--fg-3); }
-.footer-reads { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; }
-.footer-reads .text-link { color: var(--fg-2); }
-.footer-legal { white-space: nowrap; }
-.footer-legal .mono { margin-left: 16px; }
+.footer { display: flex; flex-direction: column; gap: 20px; width: min(var(--column), 100% - 2 * var(--gutter)); padding: 120px 0 40px; font-size: 14px; line-height: 20px; color: var(--fg-2); }
+.footer-row { display: flex; flex-direction: column; gap: 16px; padding-top: 24px; border-top: 1px solid var(--line); }
+.footer-who { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+@media (min-width: 640px) { .footer-row { flex-direction: row; align-items: center; justify-content: space-between; } .footer-who { display: contents; } }
+.footer-brand { display: flex; align-items: center; gap: 8px; border-radius: 6px; font-size: 15px; line-height: 24px; font-weight: 500; color: var(--fg); }
+.footer-dee { display: inline-flex; align-items: center; gap: 2px; height: 40px; border-radius: 4px; color: var(--fg); }
+.footer-dee svg { color: var(--muted); translate: -1px 1px; transition: color 150ms var(--out), translate 150ms var(--out); }
+.footer-nav { display: flex; align-items: center; gap: 4px; margin-inline: -8px; }
+.footer-link { display: flex; align-items: center; gap: 6px; height: 40px; padding-inline: 8px; border-radius: 6px; transition: color 150ms var(--out); }
+.footer-limits { display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 13px; color: var(--muted); }
+.footer-limits .footer-link { padding-inline: 0; }
+.footer-legal .mono { margin-left: 8px; }
+@media (hover: hover) and (pointer: fine) { .footer-link:hover { color: var(--fg); } .footer-dee:hover svg { color: var(--fg); translate: 0 0; } }
 
-@media (max-width: 760px) {
-  .nav { width: calc(100% - 16px); padding-inline: 8px; } /* flat, its contents keep the column edges; scrolled, the pill sits 8px off the screen edges */
-  .nav-row { gap: 4px; }
-  .nav-brand { gap: 10px; }
-  .btn-quiet { width: 40px; padding: 0; justify-content: center; }
-  .btn-quiet.ext::after { display: none; } /* icon-only on a phone: no arrow beside the bare icon */
-  .btn-quiet span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 759px) {
   .head { gap: 20px; padding: 56px 0 32px; }
   h1 { font-size: 30px; line-height: 36px; }
   .prose h2, .more h2 { font-size: 22px; line-height: 28px; }
@@ -138,9 +141,9 @@ h1 { margin: 0; font-size: 40px; line-height: 48px; font-weight: 500; letter-spa
   .call p { font-size: 22px; line-height: 28px; }
   .call .cta-note { flex-basis: auto; text-align: left; }
   .footer { padding-top: 64px; padding-bottom: 40px; }
-  .footer-row, .footer-limits { flex-direction: column; align-items: flex-start; }
-  .footer-brand, .footer-meta { width: auto; }
-  .footer-legal { white-space: normal; }
+  .nav-text { display: none; }
+  .nav-github { width: 40px; padding: 0; justify-content: center; }
+  .nav-github span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 
 /* off-site link: a 12px arrow fades in on hover, out of the flow so nothing moves */

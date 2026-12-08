@@ -352,6 +352,10 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
             const next = replaceBinding(style[1]);
             if (next !== style[1]) { style[1] = next; mark(result, node.id, style[0]); }
           }
+          for (const style of Object.values(node.states ?? {}).flat()) {
+            const next = replaceBinding(style[1]);
+            if (next !== style[1]) { style[1] = next; mark(result, node.id, 'states'); }
+          }
           for (const field of ['text', 'svg'] as const) if (node[field]) {
             const next = replaceMarkupStyles(node[field]!);
             if (next !== node[field]) { node[field] = next; mark(result, node.id); }

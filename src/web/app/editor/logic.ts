@@ -205,6 +205,7 @@ export function scaleRect(rect: Rect, from: Rect, to: Rect): Rect {
 }
 
 export type Line = { x1: number; y1: number; x2: number; y2: number };
+export type SpacingGuide = Line & { value: number };
 export const edges = (rect: Rect, axis: 'x' | 'y') => axis === 'x' ? [rect.x, rect.x + rect.width / 2, rect.x + rect.width] : [rect.y, rect.y + rect.height / 2, rect.y + rect.height];
 export const SNAP_DISTANCE = 6; // screen px
 
@@ -220,20 +221,80 @@ export function snapGuide(at: number, positions: readonly number[], zoom: number
   const nearest = at - before <= after - at ? before : after;
   return Math.abs(nearest - at) <= SNAP_DISTANCE / zoom ? nearest : Math.round(at);
 }
+// Equal-spacing magnetic snap along one axis for moves: centers between two siblings or matches an adjacent pair's gap.
+function snapSpacing(moving: Rect, others: Rect[], axis: 'x' | 'y', threshold: number): { delta: number; guides: SpacingGuide[] } {
+  const start = (r: Rect) => axis === 'x' ? r.x : r.y;
+  const size = (r: Rect) => axis === 'x' ? r.width : r.height;
+  const end = (r: Rect) => start(r) + size(r);
+  const crossStart = (r: Rect) => axis === 'x' ? r.y : r.x;
+  const crossEnd = (r: Rect) => crossStart(r) + (axis === 'x' ? r.height : r.width);
+  const seg = (a: number, b: number, c: number): SpacingGuide => axis === 'x'
+    ? { x1: a, y1: c, x2: b, y2: c, value: Math.abs(b - a) }
+    : { x1: c, y1: a, x2: c, y2: b, value: Math.abs(b - a) };
+  const aligned = others.filter(o => crossStart(o) < crossEnd(moving) && crossEnd(o) > crossStart(moving)).sort((a, b) => start(a) - start(b));
+  if (aligned.length < 2) return { delta: 0, guides: [] };
+  let bestDelta: number | null = null;
+  let bestGuides: SpacingGuide[] = [];
+  const consider = (targetStart: number, build: (moved: Rect) => SpacingGuide[]) => {
+    const delta = targetStart - start(moving);
+    if (Math.abs(delta) > threshold) return;
+    if (bestDelta === null || Math.abs(delta) < Math.abs(bestDelta)) {
+      bestDelta = delta;
+      const moved = axis === 'x' ? { ...moving, x: targetStart } : { ...moving, y: targetStart };
+      bestGuides = build(moved);
+    }
+  };
+  for (let i = 0; i < aligned.length - 1; i++) {
+    const a = aligned[i], b = aligned[i + 1];
+    const span = start(b) - end(a);
+    // Centered between a and b.
+    if (span > size(moving) + 2) {
+      const gap = (span - size(moving)) / 2;
+      consider(end(a) + gap, (m) => {
+        const c = (Math.max(crossStart(a), crossStart(b), crossStart(m)) + Math.min(crossEnd(a), crossEnd(b), crossEnd(m))) / 2;
+        return [seg(end(a), start(m), c), seg(end(m), start(b), c)];
+      });
+    }
+    // Equal gap extending right/below b or left/above a.
+    if (span >= 2) {
+      consider(end(b) + span, (m) => {
+        const c1 = (Math.max(crossStart(a), crossStart(b)) + Math.min(crossEnd(a), crossEnd(b))) / 2;
+        const c2 = (Math.max(crossStart(b), crossStart(m)) + Math.min(crossEnd(b), crossEnd(m))) / 2;
+        return [seg(end(a), start(b), c1), seg(end(b), start(m), c2)];
+      });
+      consider(start(a) - span - size(moving), (m) => {
+        const c1 = (Math.max(crossStart(m), crossStart(a)) + Math.min(crossEnd(m), crossEnd(a))) / 2;
+        const c2 = (Math.max(crossStart(a), crossStart(b)) + Math.min(crossEnd(a), crossEnd(b))) / 2;
+        return [seg(end(m), start(a), c1), seg(end(a), start(b), c2)];
+      });
+    }
+  }
+  return { delta: bestDelta ?? 0, guides: bestGuides };
+}
 // Snapping: the chosen lines of `moving` (0 start, 1 centre, 2 end per axis) move onto the same lines of `others`
 // when within `threshold`; guides run through every line that matches after the snap, spanning both boxes.
 // `lines` are single positions per axis (ruler guides, layout grid edges): x lines snap only horizontally, y lines vertically.
 export type Lines = { x: number[]; y: number[] };
-export function snapMove(moving: Rect, others: Rect[], threshold: number, use: { x: number[]; y: number[] } = { x: [0, 1, 2], y: [0, 1, 2] }, lines: Lines = { x: [], y: [] }): { dx: number; dy: number; guides: Line[] } {
+export function snapMove(moving: Rect, others: Rect[], threshold: number, use: { x: number[]; y: number[] } = { x: [0, 1, 2], y: [0, 1, 2] }, lines: Lines = { x: [], y: [] }): { dx: number; dy: number; guides: Line[]; spacings?: SpacingGuide[] } {
   const offset = (axis: 'x' | 'y') => {
     let best: number | null = null;
     for (const target of [...others.flatMap(other => edges(other, axis)), ...lines[axis]]) for (const i of use[axis]) {
       const d = target - edges(moving, axis)[i];
       if (Math.abs(d) <= threshold && (best === null || Math.abs(d) < Math.abs(best))) best = d;
     }
-    return best ?? 0;
+    return best;
   };
-  const dx = offset('x'), dy = offset('y');
+  let dxHit = offset('x'), dyHit = offset('y');
+  const spacings: SpacingGuide[] = [];
+  if (dxHit === null && threshold > 0 && use.x.includes(0) && use.x.includes(2)) {
+    const sp = snapSpacing(moving, others, 'x', threshold);
+    if (sp.guides.length) { dxHit = sp.delta; spacings.push(...sp.guides); }
+  }
+  if (dyHit === null && threshold > 0 && use.y.includes(0) && use.y.includes(2)) {
+    const sp = snapSpacing(moving, others, 'y', threshold);
+    if (sp.guides.length) { dyHit = sp.delta; spacings.push(...sp.guides); }
+  }
+  const dx = dxHit ?? 0, dy = dyHit ?? 0;
   const moved = { ...moving, x: moving.x + dx, y: moving.y + dy };
   const guides: Line[] = [];
   for (const other of others) {
@@ -242,7 +303,7 @@ export function snapMove(moving: Rect, others: Rect[], threshold: number, use: {
   }
   for (const t of lines.x) if (use.x.some(i => Math.abs(edges(moved, 'x')[i] - t) < 1)) guides.push({ x1: t, y1: moved.y, x2: t, y2: moved.y + moved.height });
   for (const t of lines.y) if (use.y.some(i => Math.abs(edges(moved, 'y')[i] - t) < 1)) guides.push({ x1: moved.x, y1: t, x2: moved.x + moved.width, y2: t });
-  return { dx, dy, guides };
+  return spacings.length ? { dx, dy, guides, spacings } : { dx, dy, guides };
 }
 
 // Rulers: the label step in CSS px, the smallest 1, 2 or 5 × 10ⁿ at least `gap` screen px apart, so labels never collide.

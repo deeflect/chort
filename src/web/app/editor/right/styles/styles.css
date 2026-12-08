@@ -27,11 +27,11 @@
 .ins-count { flex: none; color: var(--color-fg-3); }
 .ins-body { display: flex; flex-direction: column; gap: var(--spacing-2); padding: 0 var(--spacing-4); }
 .ins-body.ins-align-row { flex-direction: row; padding-bottom: var(--spacing-3); }
-.ins-grid { display: grid; grid-template-columns: var(--container-field) var(--container-field); gap: var(--spacing-2); }
+.ins-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-2); }
 .ins-grid > .is-wide { grid-column: 1 / -1; }
 
 /* Field */
-.ins-field { width: 120px; } /* the inspector column; the shell is .field.field-row */
+.ins-field { width: 100%; min-width: 0; } /* fills its inspector column; the shell is .field.field-row */
 .ins-field.is-wide { width: 100%; }
 .ins-field.has-dot { padding-right: 10px; } /* off-scale: 10px trailing inset for the dot */
 .ins-field.has-dot:has(> .reset-ring) { padding-right: var(--spacing-1); } /* the ring's own 20px box centres it where the dot sits */
@@ -49,13 +49,13 @@ body.is-scrubbing, body.is-scrubbing * { cursor: ew-resize !important; }
 .menu-check { display: flex; width: var(--container-icon); flex: none; }
 
 /* Checkbox */
-:is(.right-body, .ins-pop) .checkbox { width: 120px; } /* the inspector column */
-:is(.right-body, .ins-pop) .segmented-row { width: var(--container-field); }
+:is(.right-body, .ins-pop) .checkbox { width: 100%; min-width: 0; } /* fills the inspector column */
+:is(.right-body, .ins-pop) .segmented-row { width: 100%; min-width: 0; }
 
 /* Status line: a text range or several layers */
 .ins-status { display: flex; align-items: center; flex: none; height: var(--container-control); margin: 0; padding: 0 var(--spacing-4); box-shadow: var(--shadow-divider); color: var(--color-fg-3); font-size: var(--text-ui); }
 
-.ins-flex { display: grid; grid-template-columns: var(--container-field) var(--container-field); grid-template-rows: repeat(3, var(--container-row)); gap: var(--spacing-2); }
+.ins-flex { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(3, var(--container-row)); gap: var(--spacing-2); }
 .ins-flex-left { display: flex; flex-direction: column; gap: var(--spacing-2); }
 .ins-align { display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); grid-row: 1 / 4; grid-column: 2; height: 100px; padding: var(--spacing-4) var(--spacing-5); /* alignment pad height */
   border-radius: var(--radius-md); background: var(--color-surface); box-shadow: var(--shadow-line); }
@@ -124,8 +124,8 @@ input.ins-css-prop { height: var(--container-row); padding: 0; border: 0; outlin
 
 /* Export */
 /* Export rows on the inspector grid: scale in the first column, format in the second, remove in the list rows' trailing slot. */
-.ins-export { display: grid; grid-template-columns: var(--container-field) 1fr auto; align-items: center; gap: var(--spacing-2); }
-.ins-export.is-video { grid-template-columns: repeat(2, calc((var(--container-field) - var(--spacing-2)) / 2)) 1fr auto; }
+.ins-export { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: var(--spacing-2); }
+.ins-export.is-video { grid-template-columns: repeat(2, minmax(0, 0.5fr)) minmax(0, 1fr) auto; }
 .ins-export.is-handoff { grid-template-columns: var(--container-row) 1fr auto; }
 .ins-export > .ins-field { width: auto; min-width: 0; }
 .ins-export-button { width: 100%; justify-content: center; }
@@ -217,7 +217,7 @@ button.ins-lead:hover { color: var(--color-fg); }
 .ins-containers-name { flex: 1; min-width: 0; font-size: var(--text-mono); }
 .ins-containers-value { flex: none; color: var(--color-fg-3); font-size: var(--text-mono); }
 .ins-pop.ins-flex-more { width: 280px; } /* wide popover width */
-.ins-extra { display: grid; grid-template-columns: 77px 78px minmax(0, 1fr); align-items: center; column-gap: var(--spacing-2); min-width: 0; } /* thirds: label, then the control */
+.ins-extra { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; column-gap: var(--spacing-2); min-width: 0; } /* thirds: label, then the control */
 .ins-text-more .ins-extra { grid-template-columns: 108px minmax(0, 1fr) minmax(0, 1fr); } /* the popover's label column */
 .ins-extra-label { min-width: 0; overflow: hidden; color: var(--color-fg-2); text-overflow: ellipsis; white-space: nowrap; }
 .ins-extra > .ins-field { min-width: 0; width: auto; }
@@ -253,7 +253,7 @@ button.ins-lead:hover { color: var(--color-fg); }
 .ins-row.is-drop-after::after { bottom: -5px; }
 .colour-channel { flex: 1; width: auto; gap: 6px; } /* off-scale: 6px gap */
 .ins-colour-count { display: flex; align-items: center; justify-content: center; color: var(--color-fg-3); font-size: var(--text-mono); }
-.ins-slider-row { display: grid; grid-template-columns: var(--container-field) var(--container-field); align-items: center; gap: var(--spacing-2); }
+.ins-slider-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--spacing-2); }
 .ins-filter { display: flex; flex-direction: column; }
 .ins-filter-name { padding-left: var(--spacing-2); color: var(--color-fg); }
 .ins-row > .ins-field.ins-filter-value { flex: none; width: 72px; } /* number column beside the name */
@@ -276,7 +276,7 @@ button.ins-lead:hover { color: var(--color-fg); }
 
 /* Polish: values in the UI font with even figures (mono stays for code: CSS rows); 3- and 4-up field rows; Flex pad on the left. */
 :is(.ins-slot, .ins-pop, .picker, .colour, .ins-size-menu) .mono:not(.ins-css-row .mono) { font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
-.ins-thirds, .ins-quad { display: grid; grid-template-columns: 77px 78px 77px; gap: var(--spacing-2); } /* 248 in thirds, whole px so every edge lands on a pixel */
+.ins-thirds, .ins-quad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--spacing-2); } /* thirds scale with panel width */
 .ins-thirds > .segmented-row { width: auto; }
 .ins-body > .ins-field { width: auto; }
 .ins-pair { display: flex; gap: var(--spacing-2); }
@@ -287,7 +287,7 @@ button.ins-lead:hover { color: var(--color-fg); }
 :is(.ins-thirds, .ins-quad) > .ins-field { width: auto; min-width: 0; }
 .ins-quad > .ins-field { gap: var(--spacing-1); padding-right: var(--spacing-1); } /* a quarter is 56: the tight gap and trailing inset fit a lead and a token chip; the lead keeps the 8 inset */
 .ins-quad .ins-token-chip > span { padding: 0; background: none; box-shadow: none; text-decoration: underline dotted var(--color-fg-3); text-underline-offset: 3px; } /* bare name, the dotted underline marks the binding */
-.ins-row.is-thirds { display: grid; grid-template-columns: 77px 78px minmax(0, 1fr) var(--container-row); column-gap: var(--spacing-2); } /* field, field, eye, remove on the thirds */
+.ins-row.is-thirds { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--container-row) var(--container-row); column-gap: var(--spacing-2); } /* field, field, eye, remove */
 .ins-row.is-thirds > .ins-field { width: auto; min-width: 0; }
 .ins-row.is-thirds > .ins-field:first-child:not(:has(+ .ins-field)) { grid-column: 1 / 3; }
 .ins-row.is-thirds > :nth-child(3) { justify-self: end; }

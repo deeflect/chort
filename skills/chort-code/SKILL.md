@@ -1,51 +1,48 @@
 ---
 name: chort-code
-description: Design in a chort Code (Beta) bundle: real React 19 + TypeScript + Tailwind v4 + Motion boards, verified by screenshot and lint, shipped with zero porting.
+description: Design in a chort Code (Beta) bundle: React 19 + TypeScript + Tailwind v4 + Motion boards and a 3-tier Design System, verified by screenshot and lint.
 ---
 
 # Work in chort Code (Beta)
 
-The design is the code. You edit `.tsx`/`.css` with your own file tools; chort renders boards, captures them and lints them. Use the CLI (`chort code <cmd> --json`) or the `profile=code` MCP, whichever is connected:
+The design is the code. Edit `.tsx`/`.css` on disk; chort renders boards and system items, tracks reuse, captures them and lints them. Use CLI (`chort code <cmd> --json`) or `profile=code` MCP:
 
 | Job | CLI | MCP |
 |---|---|---|
-| Boards, viewports, states | `boards` | `list_boards` |
-| What the person selected | - | `get_selection` |
-| Screenshot | `capture` | `get_screenshot` |
-| Lint + type check | `check` | `check_board` |
+| Boards, system & usage | `boards` | `list_boards` |
+| Current selection | - | `get_selection` |
+| Screenshot (board or system id) | `capture` | `get_screenshot` |
+| Typecheck, lint, responsive & coverage | `check` | `check_board` |
 | Anchored comments | `comments` | `list_comments` |
 | Resolve | `resolve` | `resolve_comment` |
 
-`init` makes a bundle; `link <repo>` binds boards to a real app's `src/`. One writer per bundle at a time.
+`init` makes a bundle; `link <repo>` binds boards to an app's `src/`. One writer per bundle at a time.
 
-## Layout
+## 3-Tier Design System & Layout
 
-- `tokens.css`: `@theme` only. The sole home of raw colours, radii, fonts, shadows. Shadcn role names, values from this product's direction.
-- `motion.ts`: named durations, easings, springs. Nothing inline.
-- `fixtures.ts`: realistic domain data. No lorem, emails `@example.com`.
-- `ui/`: primitives, at most 150-180 LOC each. Variants are literal unions (`tone: "primary" | "quiet"`), never boolean soup.
-- `sections/`: prop-driven compositions of `ui/`.
-- `boards/*.board.tsx`: component × viewport × state. Only boards and fixtures stay behind at handoff.
+Every project has different repeating parts (marketing chrome, SaaS shells/tables/filters, commerce drawers). Use 3 tiers + optional domain `group` names:
 
-Allowed: React 19, Tailwind v4, `motion/react`, `lucide-react`, unstyled Radix only where a11y behaviour needs it. Banned unasked: routers, auth, fetch/API clients, global stores, form libraries, shadcn dumps, any import from `chort`. No raw hex/rgb outside `tokens.css`.
+- **Foundations (`tokens.css`, `motion.ts`):** `@theme` only in `tokens.css` (sole home of raw colours, radii, fonts, shadows, spacing); named timings/springs in `motion.ts`.
+- **Elements (`ui/` → `system.elements`):** Atomic primitives (<= 180 LOC), literal-union variants (`tone: "primary" | "quiet"`), all 4 states. Register with `source: "ui/..."` and optional `group`; mount without `min-h-dvh` shells.
+- **Components (`components/` → `system.components`):** Repeating multi-element assemblies & chrome shared by 2+ boards (`TopNav`, `AppShell`, `Sidebar`, `SiteFooter`, `FilterBar`, `DataTable`, `Modal`). Register with `source`, optional `group`, `widths` (e.g. `[1280, 390]`), and interactive `states`.
+- **Sections (`sections/`):** Single-page compositions. Keep out of `System` until reused on a second board.
+- **Boards (`boards/*.board.tsx`) & `fixtures.ts`:** Screen × viewport × state. Group flows with `group`; link subpages via `parent`, `via`, and `links: [{ to, label }]`.
 
-Keep display copy as literal JSX text (`<h1>Close the month</h1>`), not `{t.title}`, so the person can double-click to edit it. Data rows may map over fixtures.
+Allowed: React 19, Tailwind v4, `motion/react`, `lucide-react`, unstyled Radix for a11y. Banned unasked: routers, auth, fetch/API clients, global stores, form libs, shadcn dumps, `chort` imports, raw hex/rgb outside `tokens.css`. Keep display copy as literal JSX text (`<h1>Close the month</h1>`) for double-click editing.
 
 ## The loop
 
-1. **Name it.** Bundle, boards and files named after what they hold. Never `Board1`, `Component.tsx`.
-2. **Look.** Run `boards`, read `tokens.css`, `motion.ts` and a neighbouring board, and capture one. Follow what exists; invent only what is missing. No tokens and no look given: read `taste.md` first.
-3. **Direction as tokens.** Write `tokens.css` and `motion.ts` before any component.
-4. **Explore the anchor.** Build 2-3 genuinely different variants of the key screen as boards. Capture each at rest and in one interactive state (hover, open, focus). The person keeps one; delete the losers.
-5. **Verify before fanning out.** Capture the winner at mobile + desktop width, write one line on what you saw, fix it. Only then build sibling screens from the same `ui/`.
-6. **Motion.** Writing hovers, transitions, entrances or micro-interactions: read `motion.md` first (also covers the `holdReady` capture gate).
-7. **Comments.** Read anchored threads (`file:line:col`), fix in place, resolve with a one-line note. Never delete and rebuild a component to fix a comment.
-8. **Finish.** `check` must be clean (types, raw colours, banned imports, file size, layout transitions, missing `focus-visible`). Capture the final boards and compare with the last approved capture. Report every difference.
+1. **Inventory first.** Run `boards` (`list_boards`) to inspect boards, `system.elements`, `system.components`, `systemUsage`, `tokens.css`, and `motion.ts`. Reuse what exists; never fork a lookalike. No tokens/look given: read `taste.md`.
+2. **Foundations first.** Write `tokens.css` and `motion.ts` before JSX. Name files, boards, and groups after the domain (never `Board1`, `Component.tsx`).
+3. **Elements, then anchor screen.** Build core `ui/` primitives (register in `system.elements`), explore 2-3 anchor board variants, capture rest + one state, keep the winner and delete losers.
+4. **Repeating Components before screen 2.** Extract shared chrome & assemblies into `components/`, register in `system.components` with desktop + mobile `widths` and `states`, and capture both widths via `capture`/`get_screenshot`.
+5. **Rule of Two.** When a second board imports a file from `ui/`, `components/`, or `sections/`, promote and register it in `system`. Keep `unregisteredRepeats` and `unusedItems` clear.
+6. **Motion & comments.** Read `motion.md` for animations/`holdReady`. Fix anchored comments (`file:line:col`) in the shared element/component so every board updates; resolve with a one-line note.
+7. **Finish.** `check` must pass (types, lint, board & component responsive checks, coverage). Capture final boards and key components and report differences.
 
 ## Craft floor
 
-- One primary action per view; one bright moment per board; everything else in neutrals + one accent.
+- One primary action per view; one bright moment per board; neutrals + one accent.
 - Every interactive control ships hover, active, focus-visible and disabled.
-- Hierarchy from size and colour, not from borders and cards. No card inside a card.
-- Fix in place: edit the primitive, every board follows. Don't fork a lookalike.
+- Hierarchy from size and colour, not nested cards. Fix in place — never fork.
 - Never say done without a capture you looked at.

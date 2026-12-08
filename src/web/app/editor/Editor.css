@@ -2,10 +2,10 @@
 .editor { position: relative; display: flex; flex: 1; min-height: 0; background: var(--color-canvas); user-select: none; }
 
 /* Panels */
-.panel { display: flex; flex-direction: column; flex: none; min-height: 0; background: var(--color-canvas); }
+.panel { position: relative; display: flex; flex-direction: column; flex: none; min-height: 0; max-width: 45vw; background: var(--color-canvas); }
 .panel-left { width: var(--container-layers); box-shadow: var(--shadow-divider-end); }
 .panel-right { width: var(--container-panel); box-shadow: inset 1px 0 0 var(--color-line); } /* start-side hairline, used twice */
-.panel.is-over { position: absolute; top: 0; bottom: 0; z-index: var(--z-panel); }
+.panel.is-over { position: absolute; top: 0; bottom: 0; max-width: calc(100vw - var(--spacing-8)); z-index: var(--z-panel); }
 .panel-left.is-over { left: 0; box-shadow: var(--shadow-divider-end), 4px 0 12px #00000066; } /* panel overlay drop shadow, used twice */
 .panel-right.is-over { right: 0; box-shadow: inset 1px 0 0 var(--color-line), -4px 0 12px #00000066; } /* start-side hairline and panel overlay drop shadow, used twice */
 .panel-header { display: flex; align-items: center; flex: none; height: var(--container-header); box-shadow: var(--shadow-divider); }
@@ -21,8 +21,8 @@
 .file-rename.field { flex: 1; height: var(--container-row); font-size: var(--text-title); font-weight: var(--font-weight-medium); }
 
 .panel-section { display: flex; flex-direction: column; padding: var(--spacing-2); }
-.pages { flex: none; box-shadow: var(--shadow-divider); }
-.page-list { display: flex; flex-direction: column; max-height: calc(4 * var(--container-row)); overflow: auto; }
+.pages { position: relative; flex: none; max-height: 75%; box-shadow: var(--shadow-divider); }
+.page-list { display: flex; flex-direction: column; min-height: 0; max-height: calc(4 * var(--container-row)); overflow: auto; }
 .layers-section { flex: 1; min-height: 0; }
 .section-tabs { display: flex; align-items: center; gap: 2px; flex: none; height: var(--container-control); } /* off-scale: 2px between segments */
 .section-tablist.segmented { flex: 1; } /* pushes Add token to the end */
@@ -128,12 +128,12 @@
   background-image: linear-gradient(to right, var(--canvas-line, var(--color-line)) 1px, transparent 0), linear-gradient(to bottom, var(--canvas-line, var(--color-line)) 1px, transparent 0); } /* canvas grid hairlines */
 .canvas-dots[data-background="none"] { display: none; }
 .editor-canvas { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
-.overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.overlay > * > *, .overlay > * { position: absolute; }
+.underlay, .overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.underlay > *, .overlay > * > *, .overlay > * { position: absolute; }
 .overlay > div:not([class]) { inset: 0; }
 
-/* Screen-space hairline round each board, outside its box, so a dark board reads on the dark canvas without touching the document. */
-.overlay .board-edge { box-shadow: var(--shadow-board); }
+/* Screen-space wireframe hairline behind each board, outside its box, so dark boards separate without casting shadows over overflowing content. */
+.underlay .board-edge { box-shadow: var(--shadow-board); }
 .is-light .board-edge { box-shadow: var(--shadow-board-light); }
 .artboard-label { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-tile); overflow: hidden; white-space: nowrap; pointer-events: auto; color: var(--color-fg-2); transition: color var(--duration-slow) var(--ease); }
 .artboard-label.is-live { color: var(--color-fg); }

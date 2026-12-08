@@ -15,7 +15,7 @@ import { Tooltip } from '../ui/Tooltip.tsx';
 import { Menu } from '../ui/Menu.tsx';
 import { readSize, writeSize } from '../../inspect/size.ts';
 import { place as placePins, readPins, type Pins as PinModes } from '../../inspect/position.ts';
-import { blocked, childrenOf, classifyPaste, coveredLabels, createdRoots, deleteKey, dropSlot, worldLines, type Lines, fit, hitPath, isHidden, isLocked, landCamera, nudgeStep, measure, opacityDigit, opacityKey, resize, scaleRect, shouldFollow, sizeStep, single, SNAP_DISTANCE, snapMove, stepZoom, union, wheelZooms, zKey, zoomAt, type Camera, type Digit, type Flow, type Handle, type Line, type Rect, pasteTarget, type ImportWhere } from './logic.ts';
+import { blocked, childrenOf, classifyPaste, coveredLabels, createdRoots, deleteKey, dropSlot, worldLines, type Lines, fit, hitPath, isHidden, isLocked, landCamera, nudgeStep, measure, opacityDigit, opacityKey, resize, scaleRect, shouldFollow, sizeStep, single, SNAP_DISTANCE, snapMove, stepZoom, union, wheelZooms, zKey, zoomAt, type Camera, type Digit, type Flow, type Handle, type Line, type Rect, type SpacingGuide, pasteTarget, type ImportWhere } from './logic.ts';
 import { arrange, canArrange, canGroup, canPaste, canUngroup, copy, copyAsJsx, copyAsStyle, copyStyles, cut, duplicate, frameSelection, group, hideUpdate, NodeMenu, paste, pasteOnTop, pasteReplace, pasteStyles, removeFlex, requestRename, selectChildren, selectParent, toggleHidden, toggleLocked, ungroup } from './NodeMenu.tsx';
 import { isLight, pageColor, useMarks } from './live.ts';
 import { Pins } from './Pins.tsx';
@@ -72,7 +72,7 @@ const SIDES: Side[] = ['top', 'right', 'bottom', 'left'];
 type Drop = { parent: string; before?: string; noop: boolean; box: Rect; line: Rect };
 type Drag =
   | { kind: 'pan'; x: number; y: number; camera: Camera }
-  | { kind: 'move'; x: number; y: number; items: Item[]; moved: boolean; copy: boolean; start: Rect; others: Rect[]; lines: Lines; dx: number; dy: number; guides: Line[] }
+  | { kind: 'move'; x: number; y: number; items: Item[]; moved: boolean; copy: boolean; start: Rect; others: Rect[]; lines: Lines; dx: number; dy: number; guides: Line[]; spacings?: SpacingGuide[] }
   | { kind: 'resize'; x: number; y: number; handle: Handle; items: Sized[]; from: Rect; screen: Rect; others: Rect[]; lines: Lines; guides: Line[]; pointer?: Pointer }
   | { kind: 'pad'; x: number; y: number; id: string; el: HTMLElement; side: Side; start: Four; saved: string; last?: Four; pointer?: Pointer }
   | { kind: 'gap'; x: number; y: number; id: string; el: HTMLElement; row: boolean; start: number; saved: string; last?: number }
@@ -543,8 +543,8 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     else if (d.kind === 'move') {
       if (!d.moved && Math.hypot(dx, dy) < 3) return;
       d.moved = true;
-      const snap = snapping ? snapMove({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, d.others, SNAP_DISTANCE, undefined, d.lines) : { dx: 0, dy: 0, guides: [] };
-      d.dx = dx + snap.dx; d.dy = dy + snap.dy; d.guides = snap.guides;
+      const snap = snapping ? snapMove({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, d.others, SNAP_DISTANCE, undefined, d.lines) : { dx: 0, dy: 0, guides: [], spacings: [] };
+      d.dx = dx + snap.dx; d.dy = dy + snap.dy; d.guides = snap.guides; d.spacings = snap.spacings;
       for (const item of d.items) {
         if (item.pin) preview(item.target, pinTo(item.pin, d.dx / zoom, d.dy / zoom));
         else { item.target.style.left = px(item.left + d.dx / zoom); item.target.style.top = px(item.top + d.dy / zoom); }
@@ -1410,8 +1410,8 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     const node = doc?.nodes[pe.id], path = node?.svg && !isLocked(doc!, pe.id) ? (node.svg === pe.svg ? pe.path : editablePath(node.svg)) : null;
     points.current = path ? { ...pe, svg: node!.svg!, path, selected: pe.selected !== null && pe.selected < path.points.length ? pe.selected : null } : null;
   }
-  // Screen-space marks follow the camera: <Follow> re-runs this on pan and zoom without re-rendering the canvas.
-  const marks = (camera: Camera) => {
+  // Screen-space marks follow the camera: <Follow> re-runs these on pan and zoom without re-rendering the canvas.
+  const boxLookup = (camera: Camera) => {
     const zoom = camera.zoom, d = drag.current;
     const liveLayout = !!(d && d.kind !== 'pan') || !!editing.current;
     let viewBox: DOMRect | null | undefined;
@@ -1436,6 +1436,25 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       const entry = cachedBox(id);
       return entry ? worldToScreen(entry.rect, camera) : null;
     };
+    return { cachedBox, rectOf, liveLayout, viewportBox };
+  };
+  const underlay = (camera: Camera) => {
+    const { rectOf } = boxLookup(camera);
+    if (previewMode) {
+      const rect = rectOf(previewMode.boardId);
+      return rect ? <div className="board-edge" style={place(rect)} /> : null;
+    }
+    if (!doc) return null;
+    return <>
+      {artboards.map(node => {
+        const rect = rectOf(node.id);
+        return rect ? <div key={node.id} className="board-edge" style={place(rect)} /> : null;
+      })}
+    </>;
+  };
+  const marks = (camera: Camera) => {
+    const zoom = camera.zoom, d = drag.current;
+    const { cachedBox, rectOf, liveLayout, viewportBox } = boxLookup(camera);
     const sizeOf = (id: string): { width: number; height: number } => {
       const entry = cachedBox(id);
       if (entry) return { width: entry.width, height: entry.height };
@@ -1496,10 +1515,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       const at = rectOf(board.id);
       return at ? [{ id: board.id, x: at.x, y: at.y, width: labelWidths.current.get(board.id) ?? Math.max(at.width, 40) }] : [];
     }));
-    if (previewMode) {
-      const rect = rectOf(previewMode.boardId);
-      return rect ? <div className="board-edge" aria-hidden style={place(rect)} /> : null;
-    }
+    if (previewMode) return null;
     return <>
       {prefs.pixelGrid && zoom >= 8 && <div className="pixel-grid" aria-hidden style={{ backgroundSize: `${zoom}px ${zoom}px`, backgroundPosition: `${camera.x}px ${camera.y}px` }} />}
       {doc && artboards.map(node => {
@@ -1510,7 +1526,6 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
         // A main or instance on the page reads as the component chip (board 31): icon, the whole name, the instance count.
         const comp = node.component || isInstance(doc, node);
         return <div key={node.id} aria-hidden>
-          <div className="board-edge" style={place(rect)} />
           <div ref={el => { if (el && !labelWidths.current.has(node.id)) labelWidths.current.set(node.id, el.offsetWidth); }} className={`artboard-label${working || selection.includes(node.id) ? ' is-live' : ''}${selection.includes(node.id) || node === hovered ? ' has-size' : ''}${covered.has(node.id) ? ' is-covered' : ''}`} style={{ left: 0, top: 0, transform: `translate(${rect.x}px, ${rect.y - 24}px)`, maxWidth: comp ? undefined : Math.max(rect.width, 40) }} title={node.name}
             onPointerDown={event => { event.stopPropagation(); onCanvas(); select([node.id]); startMove(event, [node.id], node.id); }}>
             <LiveGlyph state={working ? live!.status : null} size={16} />
@@ -1563,6 +1578,10 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
         })()}
       </div>}
       {(d?.kind === 'move' || d?.kind === 'resize') && d.guides.map((line, i) => <div key={i} className="guide" aria-hidden style={place(lineRect(line))} />)}
+      {d?.kind === 'move' && (d.spacings ?? []).map((line, i) => <div key={'sp' + i} aria-hidden className="measure">
+        <div className="guide" style={place(lineRect(line))} />
+        <span className="mark-pill" style={{ left: (line.x1 + line.x2) / 2, top: (line.y1 + line.y2) / 2 }}>{Math.round(line.value / zoom)}</span>
+      </div>)}
       {d?.kind === 'reorder' && d.moved && d.drop && <><div className="drop-box" aria-hidden style={place(d.drop.box)} /><div className="drop-line" aria-hidden style={place(d.drop.line)} /></>}
       {d?.kind === 'box' && d.rect && <>
         {d.hits.map(id => { const rect = rectOf(id); return rect && <div key={id} className="member-outline" aria-hidden style={place(rect)} />; })}
@@ -1585,6 +1604,9 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   };
 
   return <div onPointerDownCapture={() => { touchedAt.current = Date.now(); }} onWheelCapture={() => { touchedAt.current = Date.now(); }} className={`canvas-area-inner tool-${tool}${space ? ' is-panning' : ''}${light ? ' is-light' : ''}${previewMode ? ' is-preview' : ''}`} style={background ? { background } : undefined}>
+    <div className="underlay" aria-hidden>
+      <Follow>{underlay}</Follow>
+    </div>
     <div ref={viewport} className="viewport" tabIndex={0} aria-label="Canvas"
       onPointerDown={pointerDown} onPointerMove={pointerHover} onPointerLeave={event => { cancelAnimationFrame(hoverFrame.current); hoverFrame.current = 0; setHover(null); setLocked(null); if (!overlay.current?.contains(event.relatedTarget as globalThis.Node | null)) setPadZone(null); }} onDoubleClick={doubleClick} onContextMenu={contextMenu}
       onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } }} onDrop={drop} />

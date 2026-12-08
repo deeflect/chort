@@ -16,6 +16,8 @@
   --color-canvas-dot: #FFFFFF0A;
   --color-canvas-dot-light: #0000000F;
   --color-danger: #E5484D;
+  --color-ok: #30A46C;
+  --color-warn: #F5A623;
   --color-mark: #D6453D;
   --color-on-mark: #FFFFFF;
   --font-sans: "Inter";
@@ -66,9 +68,9 @@
   --shadow-divider-end: inset -1px 0 0 var(--color-line);
   --shadow-segment: inset 0 1px 0 #FFFFFF0F;
   --shadow-swatch: inset 0 0 0 1px #00000029;
-  /* Board edge outside each artboard: a hairline plus a soft drop, so any board colour separates from the canvas. */
-  --shadow-board: 0 0 0 1px var(--color-line-strong), 0 2px 8px #00000066;
-  --shadow-board-light: 0 0 0 1px #0000001A, 0 1px 4px #00000014;
+  /* Board edge outside each artboard: a crisp 1px wireframe hairline behind the board, no drop shadow. */
+  --shadow-board: 0 0 0 1px var(--color-line-strong);
+  --shadow-board-light: 0 0 0 1px #0000001A;
   /* Below and between the Paper sizes: status dot 6, icon slot 16, small tile and inline field 20, small button and segment 24, section head 36, panel head 48, half-column inspector field 120. */
   --container-dot: 6px;
   --container-icon: 16px;

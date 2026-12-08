@@ -3,18 +3,19 @@ import Base from '../layouts/Base.astro';
 import '../../../src/web/app/tokens.css';
 import { Page } from '../Page.tsx';
 
-const jsonld = {"@context":"https://schema.org","@graph":[{"@type":"SoftwareApplication","@id":"https://chort.design/#app","name":"chort","url":"https://chort.design/","description":"chort (chort.design) is a local HTML/CSS design canvas for AI coding agents on macOS (Apple silicon), built by Dmitry (Dee) Kargaev.","disambiguatingDescription":"The design canvas at chort.design is distinct from Insilico’s crypto charting tool (chort.com), Chaport and the Slavic folklore term.","applicationCategory":"DesignApplication","operatingSystem":"macOS","softwareVersion":"0.1","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"image":"https://chort.design/og.png","author":{"@type":"Person","@id":"https://www.wikidata.org/entity/Q138828544","name":"Dmitry (Dee) Kargaev","alternateName":"Dee","url":"https://www.deeflect.com","sameAs":["https://www.wikidata.org/entity/Q138828544","https://www.deeflect.com","https://x.com/deeflectcom","https://github.com/deeflect","https://www.linkedin.com/in/dkargaev","https://www.youtube.com/@deeflectcom","https://bsky.app/profile/deeflect.bsky.social"]}},{"@type":"WebSite","@id":"https://chort.design/#site","name":"chort","url":"https://chort.design/","inLanguage":"en","publisher":{"@id":"https://www.wikidata.org/entity/Q138828544"}}]};
+const jsonld = {"@context":"https://schema.org","@graph":[{"@type":"SoftwareApplication","@id":"https://chort.design/#app","name":"chort","url":"https://chort.design/","codeRepository":"https://github.com/deeflect/chort","license":"https://www.gnu.org/licenses/agpl-3.0.en.html","description":"chort (chort.design) is a local HTML/CSS and React Code (Beta) design canvas for AI coding agents on macOS (Apple silicon), built by Dmitry (Dee) Kargaev.","disambiguatingDescription":"The design canvas at chort.design is distinct from Insilico’s crypto charting tool (chort.com), Chaport and the Slavic folklore term.","applicationCategory":"DesignApplication","operatingSystem":"macOS","softwareVersion":"0.1.18","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"image":"https://chort.design/og.png","author":{"@type":"Person","@id":"https://www.wikidata.org/entity/Q138828544","name":"Dmitry (Dee) Kargaev","alternateName":"Dee","url":"https://www.deeflect.com","sameAs":["https://www.wikidata.org/entity/Q138828544","https://www.deeflect.com","https://x.com/deeflectcom","https://github.com/deeflect","https://www.linkedin.com/in/dkargaev","https://www.youtube.com/@deeflectcom","https://bsky.app/profile/deeflect.bsky.social"]}},{"@type":"WebSite","@id":"https://chort.design/#site","name":"chort","url":"https://chort.design/","inLanguage":"en","publisher":{"@id":"https://www.wikidata.org/entity/Q138828544"}}]};
 ---
 <Base home path="/" title="chort: design canvas for AI agents" ogType="website"
-  description="chort (chort.design) is a local HTML/CSS design canvas for AI coding agents on macOS (Apple silicon), built by Dmitry (Dee) Kargaev."
-  ogTitle="chort: agents draw, you direct" ogDescription="Design canvas for AI agents. Real HTML and CSS, on your disk. Works with Claude Code, Codex and any MCP agent."
-  imageAlt="chort: Agents draw. You direct. Design canvas for AI agents. Real HTML and CSS, on your disk" jsonld={jsonld}>
+  description="chort (chort.design) is a free, open-source local HTML/CSS and live React design canvas for AI coding agents on macOS (Apple silicon), built by Dmitry (Dee) Kargaev."
+  ogTitle="chort: agents draw, you direct" ogDescription="A design canvas on your Mac where agents build real HTML and live React, and you steer them with comments. Works with Claude Code, Codex, Antigravity, Grok Build, OpenCode, Gemini CLI and any MCP agent."
+  imageAlt="chort: Agents draw. You direct. Design canvas for AI agents. Real HTML and live React, on your disk" jsonld={jsonld}>
   <script is:inline slot="head">
-    // Arrival motion only when the visitor allows motion and arrives from elsewhere (a page of this site cross-fades in instead);
+    // Arrival motion only on a first visit, when the visitor allows motion and arrives from elsewhere (a page of this site cross-fades in instead);
     // if the app never starts, show the finished page after 3 s.
     (function () {
       var root = document.documentElement;
       if (!window.matchMedia || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      try { if (localStorage.getItem('chort-seen') === '1') return; } catch (e) { /* no storage: every visit is a first one */ }
       try { if (document.referrer && new URL(document.referrer).origin === location.origin) return; } catch (e) { /* unreadable referrer: arrive */ }
       root.classList.add('arrive');
       setTimeout(function () { if (!root.classList.contains('live')) root.classList.remove('arrive'); }, 3000);

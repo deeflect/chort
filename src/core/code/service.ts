@@ -1,4 +1,4 @@
-import { access, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { createFiles } from '../workspace/files.ts';
@@ -9,18 +9,46 @@ import { createRuntimes } from './runtime.ts';
 import { identity, id as boardIdSchema, localFile, readManifest, stepsSchema, viewport } from './manifest.ts';
 import { comments, privateDir, selection } from './comments.ts';
 import { digest, editStyle, editText, editToken, parseAnchor, readTokens, replaceFile } from './source.ts';
-import { projectChecks, projectRevision } from './check.ts';
+import { lintManifest, projectChecks, projectRevision } from './check.ts';
+import { systemUsageAnalyzer } from './graph.ts';
 
 import type { Events } from '../events.ts';
 
-type Deps = { files: ReturnType<typeof createFiles>; state: ReturnType<typeof createWorkspaceState>; template: string; parents: string[]; emitFiles?: () => void; emitComment?: (event: Events['codeComment']) => void };
+export function webpSize(buf: Buffer): { width: number; height: number } | null {
+  if (buf.length < 30 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') return null;
+  const chunk = buf.toString('ascii', 12, 16);
+  if (chunk === 'VP8 ' && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+    return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+  }
+  if (chunk === 'VP8L' && buf[20] === 0x2f) {
+    const bits = buf.readUInt32LE(21);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+  }
+  if (chunk === 'VP8X') {
+    return { width: (buf[24] | (buf[25] << 8) | (buf[26] << 16)) + 1, height: (buf[27] | (buf[28] << 8) | (buf[29] << 16)) + 1 };
+  }
+  return null;
+}
+
+type Deps = { files: ReturnType<typeof createFiles>; state: ReturnType<typeof createWorkspaceState>; template: string; parents: string[]; emitFiles?: () => void; emitComment?: (event: Events['codeComment']) => void; runtime?: ReturnType<typeof createRuntimes>; reviewBoard?: typeof reviewBoard; thumbDelay?: number };
 export function createCode(deps: Deps) {
-  const runtime = createRuntimes(deps.parents), checks = projectChecks();
+  const runtime = deps.runtime ?? createRuntimes(deps.parents), checks = projectChecks(), usage = systemUsageAnalyzer();
+  const runReview = deps.reviewBoard ?? reviewBoard;
+  const withBrowser: typeof withReviewBrowser = deps.reviewBoard ? fn => fn(undefined as never) : withReviewBrowser;
   const picks = new Map<string,z.infer<typeof selection>>();
   const pending = new Map<string,Promise<unknown>>();
   const thumbTimers = new Map<string,ReturnType<typeof setTimeout>>();
-  const thumbInFlight = new Set<string>();
+  const thumbInFlight = new Map<string,Promise<void>>();
+  const thumbQueued = new Set<string>();
+  const thumbSynced = new Map<string,number>();
   let closed = false;
+  async function pruneBoardThumbs(dir: string, boardIds: Set<string>) {
+    const cache = join(dir, '.cache');
+    for (const name of await readdir(cache).catch(() => [])) {
+      const m = /^board-(.+)\.webp$/.exec(name);
+      if (m && !boardIds.has(m[1])) await rm(join(cache, name), { force: true }).catch(() => {});
+    }
+  }
   async function writeCacheFile(dir: string, name: string, bytes: Uint8Array) {
     const cache = await privateDir(dir,'.cache'), path = join(cache,name), temporary = join(cache,crypto.randomUUID()+'.tmp');
     try { await writeFile(temporary,bytes,{ flag:'wx' }); await rename(temporary,path); }
@@ -32,29 +60,53 @@ export function createCode(deps: Deps) {
     deps.emitFiles?.();
   }
   const hasThumb = (dir: string, boardId?: string) => access(join(dir,'.cache', boardId ? `board-${boardId}.webp` : 'thumb.webp')).then(() => true, () => false);
+  async function readWebpSize(path: string) {
+    let handle;
+    try {
+      handle = await open(path, 'r');
+      const buf = Buffer.allocUnsafe(30);
+      const { bytesRead } = await handle.read(buf, 0, 30, 0);
+      return webpSize(buf.subarray(0, bytesRead));
+    } catch { return null; }
+    finally { await handle?.close().catch(() => {}); }
+  }
+  async function thumbFresh(dir: string, expected: { width: number; height: number }, boardId?: string) {
+    const dims = await readWebpSize(join(dir, '.cache', boardId ? `board-${boardId}.webp` : 'thumb.webp'));
+    return !!dims && dims.width === expected.width && (boardId ? dims.height >= expected.height : dims.height === expected.height);
+  }
   async function boardThumbs(dir: string, file: string, boards: { id: string }[]) {
-    const out: Record<string, string> = {};
+    const thumbs: Record<string, string> = {};
+    const sizes: Record<string, { width: number; height: number }> = {};
     for (let i = 0; i < boards.length; i++) {
       const b = boards[i];
-      const perBoard = await stat(join(dir, '.cache', `board-${b.id}.webp`)).catch(() => null);
+      const perBoardPath = join(dir, '.cache', `board-${b.id}.webp`);
+      const perBoard = await stat(perBoardPath).catch(() => null);
       if (perBoard?.isFile()) {
-        out[b.id] = `/api/thumb?file=${encodeURIComponent(file)}&board=${encodeURIComponent(b.id)}&v=${Math.floor(perBoard.mtimeMs)}`;
+        thumbs[b.id] = `/api/thumb?file=${encodeURIComponent(file)}&board=${encodeURIComponent(b.id)}&v=${Math.floor(perBoard.mtimeMs)}`;
+        const dims = await readWebpSize(perBoardPath);
+        if (dims) sizes[b.id] = dims;
       } else if (i === 0) {
-        const primary = await stat(join(dir, '.cache', 'thumb.webp')).catch(() => null);
-        if (primary?.isFile()) out[b.id] = `/api/thumb?file=${encodeURIComponent(file)}&v=${Math.floor(primary.mtimeMs)}`;
+        const primaryPath = join(dir, '.cache', 'thumb.webp');
+        const primary = await stat(primaryPath).catch(() => null);
+        if (primary?.isFile()) {
+          thumbs[b.id] = `/api/thumb?file=${encodeURIComponent(file)}&v=${Math.floor(primary.mtimeMs)}`;
+          const dims = await readWebpSize(primaryPath);
+          if (dims) sizes[b.id] = dims;
+        }
       }
     }
-    return out;
+    return { boardThumbs: thumbs, boardThumbSizes: sizes };
   }
-  function scheduleThumb(file: string, delay = 2500) {
-    if (closed || process.env.VITEST || process.env.NODE_ENV === 'test') return;
+  function scheduleThumb(file: string, delay = deps.thumbDelay ?? 2500) {
+    if (closed || (deps.thumbDelay === undefined && (process.env.VITEST || process.env.NODE_ENV === 'test'))) return;
+    thumbSynced.delete(file);
     const prev = thumbTimers.get(file);
     if (prev) clearTimeout(prev);
     thumbTimers.set(file, setTimeout(() => {
       thumbTimers.delete(file);
-      if (closed || thumbInFlight.has(file)) return;
-      thumbInFlight.add(file);
-      void (async () => {
+      if (closed) return;
+      if (thumbInFlight.has(file)) { thumbQueued.add(file); return; }
+      const job = (async () => {
         try {
           const { dir: path, docPath } = await deps.files.located(file);
           const dir = await realpath(path), manifest = await readManifest(docPath);
@@ -64,20 +116,31 @@ export function createCode(deps: Deps) {
           const root = manifest.linkedRoot ? grant.link?.root : dir;
           if (!root || !runtime.status(root).running) return;
           const rootStamp = manifest.linkedRoot ? grant.link!.identity : stamp;
+          const startRev = runtime.status(root).revision ?? 0;
           const { origin, bundle } = await runtime.start(root,dir,rootStamp,stamp);
-          await withReviewBrowser(async browser => {
+          await pruneBoardThumbs(dir, new Set(manifest.boards.map(b => b.id)));
+          let allOk = true;
+          await withBrowser(async browser => {
             for (let i = 0; i < manifest.boards.length && !closed; i++) {
               const b = manifest.boards[i];
-              const { thumbnail, errors } = await reviewBoard(new URL('/__board/'+b.id+'?bundle='+bundle,origin), b.viewports[0], [], 'webp', browser);
-              if (!closed && thumbnail && !errors.length) {
-                await writeThumb(dir, thumbnail, b.id);
-                if (i === 0) await writeThumb(dir, thumbnail);
-              }
+              try {
+                const { thumbnail, boardThumbnail, errors } = await runReview(new URL('/__board/'+b.id+'?bundle='+bundle,origin), b.viewports[0], [], 'webp', browser);
+                if (closed) break;
+                if (thumbnail && !errors.length) {
+                  await writeThumb(dir, boardThumbnail ?? thumbnail, b.id);
+                  if (i === 0) await writeThumb(dir, thumbnail);
+                } else allOk = false;
+              } catch { allOk = false; continue; }
             }
           });
+          if (allOk && !closed && !thumbQueued.has(file)) thumbSynced.set(file, startRev);
         } catch { /* Best-effort background thumbnail refresh. */ }
-        finally { thumbInFlight.delete(file); }
+        finally {
+          thumbInFlight.delete(file);
+          if (thumbQueued.delete(file) && !closed) scheduleThumb(file, 0);
+        }
       })();
+      thumbInFlight.set(file, job);
     }, delay));
   }
   async function dispatch(action: string, a: Record<string,unknown>) {
@@ -99,16 +162,36 @@ export function createCode(deps: Deps) {
       return { trusted: a.trusted !== false };
     }
     const trusted = grant?.identity === stamp;
+    const readUsage = async () => {
+      let usageRoot: string | null = dir;
+      if (manifest.linkedRoot) {
+        const link = trusted ? grant?.link : undefined;
+        if (!link || link.alias !== manifest.linkedRoot) usageRoot = null;
+        else {
+          const valid = await realpath(link.root).then(async r => r === link.root && await identity(link.root) === link.identity, () => false);
+          usageRoot = valid ? link.root : null;
+        }
+      }
+      if (!usageRoot) return undefined;
+      const st = runtime.status(usageRoot);
+      const revKey = st.running ? `run:${st.revision ?? 0}` : `disk:${Date.now() >> 11}`;
+      return usage(usageRoot, manifest, revKey).catch(() => undefined);
+    };
     if (action === 'open') {
       await deps.state.update(s => { s.opened[file] = new Date().toISOString(); });
+      await pruneBoardThumbs(dir, new Set(manifest.boards.map(b => b.id)));
       const packages = await localFile(dir,'package-lock.json').then(async path => {
         if ((await stat(path)).size > 4 * 1024 * 1024) return null;
         const lock = JSON.parse(await readFile(path,'utf8'));
         return lock.packages && typeof lock.packages === 'object' ? Object.keys(lock.packages).filter(Boolean).length : null;
       }).catch(() => null);
-      return { file, trusted, manifest, folder:dir, packages, thumb: (await deps.files.info(file)).thumb, boardThumbs: await boardThumbs(dir, file, manifest.boards) };
+      const systemUsage = await readUsage();
+      return { file, trusted, manifest, ...(systemUsage && { systemUsage }), folder:dir, packages, thumb: (await deps.files.info(file)).thumb, ...await boardThumbs(dir, file, manifest.boards) };
     }
-    if (action === 'boards' || action === 'layout') return { file, trusted, boards: manifest.boards.map((b,row) => ({ ...b, row, columns: b.viewports })), ...(manifest.system && { system: manifest.system }), boardThumbs: await boardThumbs(dir, file, manifest.boards) };
+    if (action === 'boards' || action === 'layout') {
+      const systemUsage = await readUsage();
+      return { file, trusted, boards: manifest.boards.map((b,row) => ({ ...b, row, columns: b.viewports })), ...(manifest.system && { system: manifest.system }), ...(systemUsage && { systemUsage }), ...await boardThumbs(dir, file, manifest.boards) };
+    }
     if (!trusted) throw Error('Trust this Code project first');
     if (action === 'link') {
       const root = await realpath(str('root'));
@@ -127,10 +210,23 @@ export function createCode(deps: Deps) {
       if (!link || link.alias !== manifest.linkedRoot || await realpath(link.root) !== link.root || await identity(link.root) !== link.identity) throw Error('Link the trusted repo checkout first');
       root = link.root; rootStamp = link.identity;
     }
-    if (action === 'status') return runtime.status(root);
+    if (action === 'status') {
+      const st = runtime.status(root);
+      if (st.running && thumbSynced.has(file) && thumbSynced.get(file) !== (st.revision ?? 0) && !thumbTimers.has(file) && !thumbInFlight.has(file)) {
+        scheduleThumb(file);
+      }
+      return st;
+    }
     if (action === 'stop') { await runtime.stop(root); return runtime.status(root); }
+    if (action === 'restart') {
+      await runtime.stop(root);
+      await runtime.start(root, dir, rootStamp, stamp);
+      return runtime.status(root);
+    }
     const board = manifest.boards.find(b => b.id === a.boardId);
-    if (a.boardId !== undefined && !board) throw Error('Unknown board');
+    const systemElement = !board ? manifest.system?.elements?.find(e => e.id === a.boardId) : undefined;
+    const systemComponent = !board && !systemElement ? manifest.system?.components?.find(c => c.id === a.boardId) : undefined;
+    if (a.boardId !== undefined && !board && !systemElement && !systemComponent) throw Error('Unknown board');
     if (['comments','comment','reply','delete-comment','resolve'].includes(action)) {
       const result = await comments(dir,action,a);
       if ((action === 'comment' || action === 'reply') && result && !Array.isArray(result)) {
@@ -170,14 +266,16 @@ export function createCode(deps: Deps) {
       return pick ? { ...pick, hash: digest(await readFile(await localFile(root,parseAnchor(pick.source).file))) } : null;
     }
     if (!['start','capture','check'].includes(action)) throw Error('Unknown Code Canvas action');
-    const { origin, bundle } = await runtime.start(root,dir,rootStamp,stamp);
-    const boardUrl = (id: string, kind: 'board' | 'element' = 'board') => new URL(`/__${kind}/${id}?bundle=${bundle}`,origin);
+    let { origin, bundle } = await runtime.start(root,dir,rootStamp,stamp);
+    const boardUrl = (id: string, kind: 'board' | 'element' | 'component' = 'board') => new URL(`/__${kind}/${id}?bundle=${bundle}`,origin);
     if (action === 'start') {
+      await pruneBoardThumbs(dir, new Set(manifest.boards.map(b => b.id)));
       if (manifest.boards.length) {
-        const missing = (await Promise.all(manifest.boards.map(b => hasThumb(dir, b.id)))).some(ok => !ok) || !(await hasThumb(dir));
-        if (missing) scheduleThumb(file, 400);
+        const currentRev = runtime.status(root).revision ?? 0;
+        const stale = thumbSynced.get(file) !== currentRev || (await Promise.all(manifest.boards.map(b => thumbFresh(dir, b.viewports[0], b.id)))).some(ok => !ok) || !(await thumbFresh(dir, manifest.boards[0].viewports[0]));
+        if (stale) scheduleThumb(file, deps.thumbDelay ?? 400);
       }
-      const mountOf = (id: string, kind: 'board' | 'element') => {
+      const mountOf = (id: string, kind: 'board' | 'element' | 'component') => {
         const url = boardUrl(id, kind).href, mountId = crypto.randomUUID();
         return { id, url, mountId, frame: '/code-frame?' + new URLSearchParams({ file, url, mountId }) };
       };
@@ -185,42 +283,165 @@ export function createCode(deps: Deps) {
         origin,
         boards: manifest.boards.map(b => mountOf(b.id, 'board')),
         elements: (manifest.system?.elements ?? []).map(el => mountOf(el.id, 'element')),
+        components: (manifest.system?.components ?? []).map(cmp => mountOf(cmp.id, 'component')),
       };
     }
+    const isOutdatedDep = (msgs: string[]) => msgs.some(m => /Outdated Optimize Dep|HTTP 504\b/i.test(m));
+    const reviewWithRetry = async (
+      id: string,
+      kind: 'board' | 'element' | 'component',
+      view: typeof manifest.boards[number]['viewports'][number],
+      steps: z.infer<typeof stepsSchema>,
+      format?: 'png' | 'webp',
+      sharedBrowser?: Parameters<typeof reviewBoard>[4],
+      withThumb = true,
+      fullPage = false,
+    ) => {
+      const attempt = () => runReview(boardUrl(id, kind), view, steps, format, sharedBrowser, withThumb, fullPage);
+      let res: Awaited<ReturnType<typeof reviewBoard>>;
+      try { res = await attempt(); }
+      catch (e) {
+        if (!isOutdatedDep([(e as Error).message])) throw e;
+        res = await attempt();
+      }
+      if (isOutdatedDep(res.errors)) {
+        try { res = await attempt(); }
+        catch (e) {
+          if (!isOutdatedDep([(e as Error).message])) throw e;
+          res = { errors: [(e as Error).message], findings: [], bytes: undefined, thumbnail: undefined, boardThumbnail: undefined };
+        }
+        if (isOutdatedDep(res.errors)) {
+          await runtime.stop(root);
+          ({ origin, bundle } = await runtime.start(root, dir, rootStamp, stamp));
+          res = await attempt();
+        }
+      }
+      return res;
+    };
     const rev = await projectRevision(root);
-    const inspect = async (b: typeof manifest.boards[number], format?: 'png' | 'webp', sharedBrowser?: Parameters<typeof reviewBoard>[4]) => {
-      const view = viewport.parse({ ...b.viewports[0], ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) });
+    const fullPage = z.boolean().optional().parse(a.fullPage) ?? false;
+    const inspect = async (
+      b: typeof manifest.boards[number],
+      format?: 'png' | 'webp',
+      sharedBrowser?: Parameters<typeof reviewBoard>[4],
+      baseView = b.viewports[0],
+    ) => {
+      const view = viewport.parse({ ...baseView, ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) });
       if (a.state && !Object.hasOwn(b.states ?? {}, str('state'))) throw Error('Unknown board state');
       const steps = stepsSchema.parse(a.steps ?? (a.state ? b.states![str('state')] : []));
-      return { ...await reviewBoard(boardUrl(b.id),view,steps,format,sharedBrowser), viewport: view, steps };
+      const isDefaultView = view.width === b.viewports[0].width && view.height === b.viewports[0].height;
+      const withThumb = Boolean(format) && isDefaultView && !fullPage && steps.length === 0;
+      return { ...await reviewWithRetry(b.id, 'board', view, steps, format, sharedBrowser, withThumb, fullPage), viewport: view, steps, withThumb };
+    };
+    const inspectSystem = async (
+      item: NonNullable<NonNullable<typeof manifest.system>['elements']>[number] | NonNullable<NonNullable<typeof manifest.system>['components']>[number],
+      kind: 'element' | 'component',
+      baseView: { width: number; height: number },
+      format?: 'png' | 'webp',
+      sharedBrowser?: Parameters<typeof reviewBoard>[4],
+    ) => {
+      const view = viewport.parse({ ...baseView, ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) });
+      if (a.state && !Object.hasOwn(item.states ?? {}, str('state'))) throw Error(`Unknown ${kind} state`);
+      const steps = stepsSchema.parse(a.steps ?? (a.state ? item.states![str('state')] : []));
+      return { ...await reviewWithRetry(item.id, kind, view, steps, format, sharedBrowser, false, fullPage), viewport: view, steps, withThumb: false };
     };
     if (action === 'capture') {
-      if (!board) throw Error('Expected boardId');
+      const targetId = board?.id ?? systemElement?.id ?? systemComponent?.id;
+      if (!targetId) throw Error('Expected boardId');
       const format = z.enum(['png','webp']).parse(a.format ?? 'png');
-      const { bytes, thumbnail, errors, viewport, steps } = await inspect(board,format);
+      const result = board
+        ? await inspect(board, format)
+        : systemElement
+          ? await inspectSystem(systemElement, 'element', { width: 960, height: systemElement.height ?? 320 }, format)
+          : await inspectSystem(systemComponent!, 'component', { width: systemComponent!.widths?.[0] ?? 1280, height: systemComponent!.height ?? 320 }, format);
+      const { bytes, thumbnail, boardThumbnail, errors, viewport: shotView, steps, withThumb } = result;
       if (errors.length) throw Error(errors.join('\n'));
-      if (thumbnail) {
-        await writeThumb(dir, thumbnail, board.id);
+      if (board && thumbnail && withThumb) {
+        await writeThumb(dir, boardThumbnail ?? thumbnail, board.id);
         if (board.id === manifest.boards[0]?.id || !await hasThumb(dir)) await writeThumb(dir, thumbnail);
       }
-      const path = await writeCacheFile(dir, `capture-${boardIdSchema.parse(board.id)}.${format}`, bytes!);
-      return { path, rev, boardId: board.id, viewport, steps, mime: 'image/'+format, ...(a.inline === true && { data: Buffer.from(bytes!).toString('base64') }) };
+      const boardId = boardIdSchema.parse(targetId), prefix = `capture-${boardId}-`, cutoff = Date.now() - 86_400_000, cache = join(dir, '.cache');
+      for (const name of await readdir(cache).catch(() => [])) {
+        if (!name.startsWith(prefix)) continue;
+        const old = join(cache, name);
+        if ((await stat(old).then(s => s.isFile() ? s.mtimeMs : Infinity, () => Infinity)) < cutoff) await rm(old, { force: true }).catch(() => {});
+      }
+      const suffix = `${shotView.width}x${shotView.height}${a.state ? '-' + boardIdSchema.parse(a.state) : ''}${fullPage ? '-full' : ''}`;
+      const path = await writeCacheFile(dir, `${prefix}${suffix}.${format}`, bytes!);
+      return { path, rev, boardId: targetId, viewport: shotView, steps, mime: 'image/'+format, ...(fullPage && { fullPage: true }), ...(a.inline === true && { data: Buffer.from(bytes!).toString('base64') }) };
     }
     const project = await checks(root,rev);
+    const lint = [...project.lint, ...lintManifest(manifest)];
+    const systemUsage = await usage(root, manifest, rev).catch(() => undefined);
     const boards: { boardId: string; errors: string[]; findings: Awaited<ReturnType<typeof reviewBoard>>['findings'] }[] = [];
-    const targets = board ? [board] : manifest.boards;
-    if (targets.length) await withReviewBrowser(async browser => {
+    const elements: { elementId: string; errors: string[]; findings: Awaited<ReturnType<typeof reviewBoard>>['findings'] }[] = [];
+    const components: { componentId: string; errors: string[]; findings: Awaited<ReturnType<typeof reviewBoard>>['findings'] }[] = [];
+    const hasSpecificTarget = Boolean(board || systemElement || systemComponent);
+    const targets = board ? [board] : hasSpecificTarget ? [] : manifest.boards;
+    const elementTargets = systemElement ? [systemElement] : !hasSpecificTarget && !a.state && !a.steps ? (manifest.system?.elements ?? []) : [];
+    const componentTargets = systemComponent ? [systemComponent] : !hasSpecificTarget && !a.state && !a.steps ? (manifest.system?.components ?? []) : [];
+    const explicitSize = a.width !== undefined || a.height !== undefined;
+    if (targets.length || elementTargets.length || componentTargets.length) await withBrowser(async browser => {
       for (const b of targets) {
-        try { const { errors,findings } = await inspect(b, undefined, browser); boards.push({ boardId: b.id,errors,findings }); }
-        catch (e) { boards.push({ boardId: b.id, errors: [(e as Error).message], findings: [] }); }
+        const views = explicitSize ? [b.viewports[0]] : b.viewports;
+        const allErrors: string[] = [];
+        const allFindings: Awaited<ReturnType<typeof reviewBoard>>['findings'] = [];
+        for (let i = 0; i < views.length; i++) {
+          const v = views[i], tag = views.length > 1 && i > 0 ? `[${v.width}x${v.height}] ` : '';
+          try {
+            const { errors, findings } = await inspect(b, undefined, browser, v);
+            for (const e of errors) allErrors.push(tag + e);
+            for (const f of findings) allFindings.push(tag ? { ...f, detail: `${f.detail} (${v.width}x${v.height})` } : f);
+          } catch (e) { allErrors.push(tag + (e as Error).message); }
+        }
+        boards.push({ boardId: b.id, errors: allErrors, findings: allFindings });
+      }
+      for (const el of elementTargets) {
+        try {
+          const { errors, findings } = await inspectSystem(el, 'element', { width: 960, height: el.height ?? 320 }, undefined, browser);
+          elements.push({ elementId: el.id, errors, findings });
+        } catch (e) { elements.push({ elementId: el.id, errors: [(e as Error).message], findings: [] }); }
+      }
+      for (const cmp of componentTargets) {
+        const widths = explicitSize ? [cmp.widths?.[0] ?? 1280] : (cmp.widths ?? [1280, 390]);
+        const h = cmp.height ?? 320;
+        const allErrors: string[] = [];
+        const allFindings: Awaited<ReturnType<typeof reviewBoard>>['findings'] = [];
+        for (let i = 0; i < widths.length; i++) {
+          const w = widths[i], tag = widths.length > 1 ? `[${w}px] ` : '';
+          try {
+            const { errors, findings } = await inspectSystem(cmp, 'component', { width: w, height: h }, undefined, browser);
+            for (const e of errors) allErrors.push(tag + e);
+            for (const f of findings) allFindings.push(tag ? { ...f, detail: `${f.detail} (${w}px)` } : f);
+          } catch (e) { allErrors.push(tag + (e as Error).message); }
+        }
+        components.push({ componentId: cmp.id, errors: allErrors, findings: allFindings });
       }
     });
-    return { ok: !project.diagnostics && !project.lint.length && boards.every(b => !b.errors.length && b.findings.every(f => f.heuristic)), rev, ...project, boards };
+    const ok = !project.diagnostics && !lint.length
+      && boards.every(b => !b.errors.length && b.findings.every(f => f.heuristic))
+      && elements.every(e => !e.errors.length && e.findings.every(f => f.heuristic))
+      && components.every(c => !c.errors.length && c.findings.every(f => f.heuristic));
+    const coverage = systemUsage ? { unregisteredRepeats: systemUsage.unregisteredRepeats, unusedItems: systemUsage.unusedItems } : undefined;
+    return {
+      ok, rev, ...project, lint, boards,
+      ...(elements.length ? { elements } : {}),
+      ...(components.length ? { components } : {}),
+      ...(coverage ? { coverage } : {}),
+    };
   }
   return { runtime, async call(action: string, a: Record<string,unknown>): Promise<unknown> {
-    const key = String(a.file ?? '');
+    const key = String(a.file ?? '') + (action === 'capture' || action === 'check' ? ':review' : '');
     const work = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(() => dispatch(action,a));
     pending.set(key,work);
     try { return await work; } finally { if (pending.get(key) === work) pending.delete(key); }
-  }, async close() { closed = true; for (const t of thumbTimers.values()) clearTimeout(t); thumbTimers.clear(); await Promise.allSettled(pending.values()); await runtime.close(); } };
+  }, async close() {
+    closed = true;
+    thumbQueued.clear();
+    for (const t of thumbTimers.values()) clearTimeout(t);
+    thumbTimers.clear();
+    await Promise.allSettled(pending.values());
+    await Promise.allSettled(thumbInFlight.values());
+    await runtime.close();
+  } };
 }

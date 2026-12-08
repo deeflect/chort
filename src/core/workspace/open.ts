@@ -45,7 +45,7 @@ export function createOpenDocuments(deps: Deps) {
     }, UNLOAD_IDLE));
   }
   async function load(file: string) {
-    if (isCodePath(file)) throw Error('Open this project with code/open');
+    if (isCodePath(file)) throw Error('This is a Code Mode (.chort-code) project; use `chort code ...` CLI, MCP `?profile=code`, or `code/open` instead of Classic canvas tools');
     await deps.files.info(file);
     let store: ReturnType<typeof createStore>;
     let currentFile = file;

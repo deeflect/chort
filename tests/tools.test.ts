@@ -163,7 +163,7 @@ test('Paper-shaped tools execute against one workspace and writes publish throug
   await call('restore_checkpoint', { turnId });
   await call('archive_nodes', { nodeIds: [board] });
   expect(seen.size).toBeGreaterThan(20);
-  expect(h.registry.tools).toHaveLength(49);
+  expect(h.registry.tools).toHaveLength(50);
   expect(h.stage.apply).toHaveBeenCalled();
   h.turns.close(); await h.open.close();
 });
@@ -185,17 +185,17 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
   try {
     const legacy = await send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, '2025-11-25');
     expect(legacy.status).toBe(200);
-    expect(legacy.result.result.tools).toHaveLength(49);
+    expect(legacy.result.result.tools).toHaveLength(50);
     const coreList = await send({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} }, '2025-11-25', '?profile=core');
     expect(coreList.status).toBe(200);
     const coreNames = coreList.result.result.tools.map((t: { name: string }) => t.name);
-    expect(coreNames).toHaveLength(36);
+    expect(coreNames).toHaveLength(37);
     expect(coreNames).toEqual(expect.arrayContaining(['write_html', 'export_handoff', 'set_notes', 'import_tokens', 'list_comment_threads', 'get_comment_thread', 'set_comment_thread_status', 'create_component', 'create_instance', 'manage_states', 'get_tokens', 'create_page', 'update_pages', 'list_resources', 'manage_resources', 'search_icons']));
     expect(coreNames).not.toContain('snapshot_url');
     const modernMeta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'Claude Code', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} };
     const modern = await send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: modernMeta } }, '2026-07-28');
     expect(modern.status, JSON.stringify(modern.result)).toBe(200);
-    expect(modern.result.result.tools).toHaveLength(49);
+    expect(modern.result.result.tools).toHaveLength(50);
     const tools = modern.result.result.tools as { name: string; annotations: Record<string, boolean> }[];
     for (const { annotations } of tools) expect(annotations).toEqual({ readOnlyHint: expect.any(Boolean), destructiveHint: expect.any(Boolean), idempotentHint: expect.any(Boolean), openWorldHint: expect.any(Boolean) });
     const hints = Object.fromEntries(tools.map(t => [t.name, t.annotations]));
@@ -206,7 +206,7 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
     expect(hints.update_styles).toMatchObject({ idempotentHint: true, openWorldHint: true });
     expect(hints.compare_url).toMatchObject({ readOnlyHint: true, openWorldHint: true });
     for (const name of ['import_paper', 'get_font_family_info', 'export_handoff']) expect(hints[name].openWorldHint).toBe(true);
-    expect(Buffer.byteLength(JSON.stringify(tools.map(({ annotations, ...schema }) => schema)))).toBeLessThan(28_500);
+    expect(Buffer.byteLength(JSON.stringify(tools.map(({ annotations, ...schema }) => schema)))).toBeLessThan(29_500);
     await h.registry.call('open_file', { name: 'Transport' }, 'Codex');
     const modernCall = await send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_basic_info', arguments: { fileId: 'Transport.chort' }, _meta: modernMeta } }, '2026-07-28');
     expect(modernCall.result.result?.content?.[0]?.type, JSON.stringify(modernCall)).toBe('text');

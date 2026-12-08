@@ -33,7 +33,7 @@
 .dot { background: var(--color-fg-2); }
 .ring { box-shadow: inset 0 0 0 var(--line-width) var(--color-fg-3); }
 
-.sidebar-footer { display: flex; align-items: center; flex: none; height: 44px; padding: 0 var(--spacing-2); box-shadow: var(--shadow-divider-top); } /* off-scale: 44px footer */
+.sidebar-footer { display: flex; align-items: center; gap: var(--spacing-1); flex: none; height: 44px; padding: 0 var(--spacing-2); box-shadow: var(--shadow-divider-top); } /* off-scale: 44px footer */
 
 /* Rail, under 1024 */
 .rail { position: relative; display: flex; flex-direction: column; align-items: center; flex: none; width: 56px; background: var(--color-bg); box-shadow: var(--shadow-divider-end); } /* rail width */
@@ -162,6 +162,7 @@
 .icon-button.port-dismiss { width: var(--container-tile); height: var(--container-tile); border-radius: var(--radius-sm); }
 .port-body { margin: 0; padding-left: var(--spacing-6); color: var(--color-fg-3); font-size: var(--text-mono); line-height: var(--leading-mono); }
 .button-quiet.button-chip.port-copy { justify-content: center; height: var(--container-row); margin-left: var(--spacing-6); }
+.star-cta { text-decoration: none; }
 
 /* Import from Paper, board W4-02 */
 .paper-import {

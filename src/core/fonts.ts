@@ -15,7 +15,7 @@ function validFont(value: unknown): value is CatalogueFont {
   if (!value || typeof value !== 'object') return false;
   const font = value as Partial<CatalogueFont>;
   return safe(font.id) && typeof font.family === 'string' && !!font.family &&
-    Array.isArray(font.weights) && font.weights.every(weight => Number.isInteger(weight) && weight >= 100 && weight <= 900) &&
+    Array.isArray(font.weights) && font.weights.every(weight => Number.isInteger(weight) && weight >= 1 && weight <= 1000) &&
     Array.isArray(font.styles) && font.styles.every(style => style === 'normal' || style === 'italic') && safe(font.defSubset);
 }
 async function limited(response: Response, max: number): Promise<Uint8Array> {
@@ -77,12 +77,14 @@ export function createFonts({ root, metadata = workspaceMetadataDir(root), fetch
       await safeDir();
       try {
         const stored = JSON.parse((await safeRead(join(dir, 'catalogue.json'))).toString('utf8')) as unknown;
-        if (!Array.isArray(stored) || !stored.every(validFont)) throw new Error('Invalid cached font catalogue');
-        catalogue = stored;
+        const valid = Array.isArray(stored) ? stored.filter(validFont) : [];
+        if (!Array.isArray(stored) || !valid.length) throw new Error('Invalid cached font catalogue');
+        catalogue = valid;
       } catch {
         const fetched = await fetchJson<unknown>('https://api.fontsource.org/v1/fonts');
-        if (!Array.isArray(fetched) || !fetched.every(validFont)) throw new Error('Invalid Fontsource catalogue');
-        catalogue = fetched;
+        const valid = Array.isArray(fetched) ? fetched.filter(validFont) : [];
+        if (!Array.isArray(fetched) || !valid.length) throw new Error('Invalid Fontsource catalogue');
+        catalogue = valid;
         await safeWrite(join(dir, 'catalogue.json'), JSON.stringify(catalogue));
       }
       catalogueByFamily = new Map(catalogue.map(font => [font.family.toLowerCase(), font]));

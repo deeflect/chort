@@ -11,6 +11,7 @@ export function useProject(file: string) {
   const [project, setProject] = useState<Result<'code/open'> | null>(null);
   const [mounts, setMounts] = useState<Result<'code/start'>['boards']>([]);
   const [elementMounts, setElementMounts] = useState<Result<'code/start'>['boards']>([]);
+  const [componentMounts, setComponentMounts] = useState<Result<'code/start'>['boards']>([]);
   const [status, setStatus] = useState<Status>({ running: false, origin: null, error: null });
   const [theme, setTheme] = useState<Result<'code/tokens'>>({ hash: '', tokens: [] });
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -37,6 +38,7 @@ export function useProject(file: string) {
       const result = await api('code/start', { file });
       setMounts(result.boards);
       setElementMounts(result.elements ?? []);
+      setComponentMounts(result.components ?? []);
       setStatus({ running: true, origin: result.origin, error: null });
     } catch (e) {
       fail(e);
@@ -62,7 +64,9 @@ export function useProject(file: string) {
       revision: number | undefined;
     let manifest = project.manifest.boards;
     let elements = project.manifest.system?.elements ?? [];
-    let lastThumbs = JSON.stringify(project.boardThumbs ?? {});
+    let components = project.manifest.system?.components ?? [];
+    let lastUsage = JSON.stringify(project.systemUsage ?? null);
+    let lastThumbs = JSON.stringify([project.boardThumbs ?? {}, project.boardThumbSizes ?? {}]);
     let lastOrigin: string | null | undefined;
     async function refresh() {
       try {
@@ -71,6 +75,7 @@ export function useProject(file: string) {
         if (!layout.trusted) {
           setMounts([]);
           setElementMounts([]);
+          setComponentMounts([]);
           setTheme({ hash: '', tokens: [] });
           setThreads([]);
           setHistory([]);
@@ -86,17 +91,34 @@ export function useProject(file: string) {
         );
         const boards = layout.boards.map(({ columns, row, ...board }) => board);
         const nextElements = layout.system?.elements ?? [];
-        const nextThumbs = JSON.stringify(layout.boardThumbs ?? {});
-        const changed = JSON.stringify(boards) !== JSON.stringify(manifest) || JSON.stringify(nextElements) !== JSON.stringify(elements);
-        const thumbsChanged = nextThumbs !== lastThumbs;
+        const nextComponents = layout.system?.components ?? [];
+        const nextUsage = JSON.stringify(layout.systemUsage ?? null);
+        const nextThumbs = JSON.stringify([layout.boardThumbs ?? {}, layout.boardThumbSizes ?? {}]);
+        const changed =
+          JSON.stringify(boards) !== JSON.stringify(manifest) ||
+          JSON.stringify(nextElements) !== JSON.stringify(elements) ||
+          JSON.stringify(nextComponents) !== JSON.stringify(components);
+        const metaChanged = nextThumbs !== lastThumbs || nextUsage !== lastUsage;
         const restarted = lastOrigin !== undefined && lastOrigin !== next.origin;
-        if (changed || thumbsChanged) {
-          setProject((p) => p && { ...p, manifest: { ...p.manifest, boards, ...(layout.system && { system: layout.system }) }, boardThumbs: layout.boardThumbs });
+        if (changed || metaChanged) {
+          setProject(
+            (p) =>
+              p && {
+                ...p,
+                manifest: { ...p.manifest, boards, ...(layout.system ? { system: layout.system } : {}) },
+                systemUsage: layout.systemUsage,
+                boardThumbs: layout.boardThumbs,
+                boardThumbSizes: layout.boardThumbSizes,
+              },
+          );
           lastThumbs = nextThumbs;
+          lastUsage = nextUsage;
         }
         if (next.running && (changed || restarted)) {
           const updated = await api('code/start', { file });
-          const previous = manifest, prevEls = elements;
+          const previous = manifest,
+            prevEls = elements,
+            prevCmps = components;
           setMounts((old) =>
             updated.boards.map((m) => {
               const before = previous.find((b) => b.id === m.id),
@@ -115,9 +137,19 @@ export function useProject(file: string) {
                 : m;
             }),
           );
+          setComponentMounts((old) =>
+            (updated.components ?? []).map((m) => {
+              const before = prevCmps.find((c) => c.id === m.id),
+                after = nextComponents.find((c) => c.id === m.id);
+              return !restarted && before && before.module === after?.module && before.export === after.export
+                ? (old.find((c) => c.id === m.id) ?? m)
+                : m;
+            }),
+          );
         }
         manifest = boards;
         elements = nextElements;
+        components = nextComponents;
         lastOrigin = next.origin;
         if (passes++ % 4 === 0) await refreshThreads();
         if (revision !== next.revision || passes === 1 || restarted) {
@@ -237,6 +269,7 @@ export function useProject(file: string) {
     project,
     mounts,
     elementMounts,
+    componentMounts,
     status,
     theme,
     threads,

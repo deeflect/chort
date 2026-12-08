@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, Code2, File, Plus, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Code2, File, Plus, X } from 'lucide-react';
 import { isCodePath, stripDocumentSuffix } from '../../shared/document-path.ts';
 import { api } from '../client/api.ts';
-import { splitTabs } from './logic.ts';
+import { tabScrollMetrics, type TabScrollState } from './logic.ts';
 import { client, closeTab, closeTabs, openTab, running, setUi, useClient, useUi } from './store.ts';
 import { IconButton } from './ui/controls.tsx';
 import { Glyph, LiveGlyph } from './ui/glyph/Glyph.tsx';
@@ -11,6 +11,7 @@ import { Tooltip } from './ui/Tooltip.tsx';
 import './TabBar.css';
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+const EMPTY_SCROLL: TabScrollState = { overflow: false, canLeft: false, canRight: false, thumbWidth: 0, thumbLeft: 0 };
 
 export const fileName = (file: string) => client.files.find(info => info.file === file)?.name ?? stripDocumentSuffix(file.replace(/^.*\//, ''));
 
@@ -29,18 +30,57 @@ export function NewFileMenu({ anchor, close }: { anchor: DOMRect; close: () => v
 export function TabBar() {
   useClient();
   const { tabs, active } = useUi();
-  const [createMenu,setCreateMenu] = useState<DOMRect | null>(null);
+  const [createMenu, setCreateMenu] = useState<DOMRect | null>(null);
   const strip = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState(Infinity);
-  const [menu, setMenu] = useState<DOMRect | null>(null);
+  const [scroll, setScroll] = useState<TabScrollState>(EMPTY_SCROLL);
   const [tabMenu, setTabMenu] = useState<{ file: string; anchor: DOMRect } | null>(null);
-  useLayoutEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setRoom(entry.contentRect.width));
-    observer.observe(strip.current!);
-    return () => observer.disconnect();
+
+  const measure = useCallback(() => {
+    const el = strip.current;
+    if (!el) return;
+    const next = tabScrollMetrics(el.scrollLeft, el.clientWidth, el.scrollWidth);
+    setScroll(prev => (
+      prev.overflow === next.overflow
+      && prev.canLeft === next.canLeft
+      && prev.canRight === next.canRight
+      && Math.abs(prev.thumbWidth - next.thumbWidth) < 0.2
+      && Math.abs(prev.thumbLeft - next.thumbLeft) < 0.2
+    ) ? prev : next);
   }, []);
-  const { shown, hidden } = splitTabs(tabs, active, room);
-  const overflow = hidden.length > 0;
+
+  useLayoutEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [measure, tabs.length]);
+
+  useEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+        event.preventDefault();
+        el.scrollLeft += event.deltaY;
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  useEffect(() => {
+    if (!active || !strip.current) return;
+    strip.current.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+  }, [active, tabs.length]);
+
+  const scrollByStep = (dir: -1 | 1) => {
+    const el = strip.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(164, Math.round(el.clientWidth * 0.65)), behavior: 'smooth' });
+  };
 
   return <header className="tabbar">
     <Tooltip label="Home">
@@ -48,23 +88,37 @@ export function TabBar() {
         <Glyph state="idle" size={16} />
       </button>
     </Tooltip>
-    <div ref={strip} className="tabstrip" role="tablist" aria-label="Open files">
-      {shown.map(file => <Tab key={file} file={file} active={file === active}
-        onContextMenu={event => { event.preventDefault(); setMenu(null); setTabMenu({ file, anchor: new DOMRect(event.clientX, event.clientY, 0, 0) }); }} />)}
-      {overflow && <span className="tab-overflow">
-        <IconButton icon={ChevronDown} label={`${hidden.length} more files`} pressed={!!menu} aria-haspopup="menu" aria-expanded={!!menu}
-          onClick={event => { setTabMenu(null); setMenu(menu ? null : event.currentTarget.getBoundingClientRect()); }} />
-        {hidden.some(file => running(file)) && <span className="tab-overflow-mark" aria-hidden />}
-      </span>}
+    <div className={`tabstrip-wrap${scroll.overflow ? ' is-overflow' : ''}`}>
+      {scroll.canLeft && (
+        <span className="tab-scroll-btn is-left">
+          <IconButton icon={ChevronLeft} size={14} label="Scroll tabs left" onClick={() => scrollByStep(-1)} />
+        </span>
+      )}
+      <div
+        ref={strip}
+        className={`tabstrip${scroll.canLeft ? ' is-fade-left' : ''}${scroll.canRight ? ' is-fade-right' : ''}`}
+        role="tablist"
+        aria-label="Open files"
+        onScroll={measure}
+      >
+        {tabs.map(file => <Tab key={file} file={file} active={file === active}
+          onContextMenu={event => { event.preventDefault(); setTabMenu({ file, anchor: new DOMRect(event.clientX, event.clientY, 0, 0) }); }} />)}
+      </div>
+      {scroll.canRight && (
+        <span className="tab-scroll-btn is-right">
+          <IconButton icon={ChevronRight} size={14} label="Scroll tabs right" onClick={() => scrollByStep(1)} />
+        </span>
+      )}
+      {scroll.overflow && (
+        <span className="tab-scroll-rail" aria-hidden>
+          <span className="tab-scroll-thumb" style={{ width: `${scroll.thumbWidth}%`, left: `${scroll.thumbLeft}%` }} />
+        </span>
+      )}
     </div>
     <Tooltip label="New file">
       <IconButton icon={Plus} label="New file" aria-haspopup="menu" aria-expanded={!!createMenu} onClick={e => setCreateMenu(e.currentTarget.getBoundingClientRect())} />
     </Tooltip>
     {createMenu && <NewFileMenu anchor={createMenu} close={() => setCreateMenu(null)} />}
-    {menu && <Menu anchor={menu} label="More files" align="end" onClose={() => setMenu(null)} items={hidden.map(file => {
-      const run = running(file);
-      return { label: fileName(file), icon: isCodePath(file) ? Code2 : File, trailing: run ? <Glyph state={run.state} size={16} /> : undefined, onSelect: () => setUi({ active: file }) };
-    })} />}
     {tabMenu && tabs.includes(tabMenu.file) && (() => {
       const idx = tabs.indexOf(tabMenu.file);
       return <Menu anchor={tabMenu.anchor} label="Tab" onClose={() => setTabMenu(null)} items={[

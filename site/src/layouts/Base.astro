@@ -9,14 +9,19 @@ interface Props {
   ogType?: 'article' | 'website';
   ogTitle?: string;
   ogDescription?: string;
+  ogImage?: string;
   imageAlt?: string;
   index?: boolean;
   home?: boolean;
   jsonld?: unknown;
 }
-const { title, description, path, ogType = 'article', ogTitle = title, ogDescription = description, imageAlt = 'chort: Agents draw. You direct. Design canvas for AI agents', index = true, home = false, jsonld } = Astro.props;
+const { title, description, path, ogType = 'article', ogTitle = title, ogDescription = description, ogImage = '/og.png', imageAlt = 'chort: Agents draw. You direct. Design canvas for AI agents', index = true, home = false, jsonld } = Astro.props;
+const v = '2026-12-07';
+const basePath = ogImage.replace(/\.png$/, '');
 const url = `https://chort.design${path}`;
-const image = 'https://chort.design/og.png';
+const image = `https://chort.design${ogImage}?v=${v}`;
+const video = `https://chort.design${basePath}.mp4?v=${v}`;
+const gif = `https://chort.design${basePath}.gif?v=${v}`;
 ---
 <!doctype html>
 <html lang="en">
@@ -43,14 +48,20 @@ const image = 'https://chort.design/og.png';
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content={imageAlt}>
+<meta property="og:video" content={video}>
+<meta property="og:video:url" content={video}>
+<meta property="og:video:secure_url" content={video}>
+<meta property="og:video:type" content="video/mp4">
+<meta property="og:video:width" content="1200">
+<meta property="og:video:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 {!home && <meta name="twitter:site" content="@deeflectcom">}
 <meta name="twitter:creator" content="@deeflectcom">
 {!home && <>
 <meta name="twitter:title" content={ogTitle}>
 <meta name="twitter:description" content={ogDescription}>
-<meta name="twitter:image" content={image}>
 </>}
+<meta name="twitter:image" content={gif}>
 <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
 {jsonld && <script is:inline type="application/ld+json" set:html={JSON.stringify(jsonld)} />}
 <slot name="head" />

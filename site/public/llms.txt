@@ -1,32 +1,30 @@
 # chort
 
-> chort (chort.design) is a local HTML/CSS design canvas for AI coding agents on macOS (Apple silicon), built by Dmitry (Dee) Kargaev (https://www.deeflect.com). Claude Code, Codex and other MCP agents edit boards stored as files on your disk. Free during beta, with no account or call limits. Open source under AGPL-3.0.
+> chort (chort.design) is a local HTML/CSS and live React Code (Beta) design canvas for AI coding agents on macOS (Apple silicon), built by Dmitry (Dee) Kargaev (https://www.deeflect.com). Claude Code, Codex, Antigravity, Grok Build, OpenCode, Gemini CLI and any MCP agent edit boards stored as plain folders in ~/Documents/chort. Free during beta, with no account or call limits. Open source under AGPL-3.0 (v0.1.18).
 
 Insilico’s crypto charting tool at chort.com, Chaport and the chort of Slavic folklore are separate entities.
 
 ## What it does
 
-- Agents write boards as real HTML and CSS over MCP (tools such as write_html, update_styles, delete_nodes). Export as JSX and Tailwind.
-- You comment on the canvas; the agent reads the comments and resolves them, so the brief is not pasted into every chat.
-- Undo an agent's whole turn in one step.
-- Components: one main, every instance follows. Design tokens: one token, every use follows.
-- Every style is a control in the inspector.
-- Your files stay on your disk; git is the history.
+- Design mode: agents draw real HTML and CSS artboards rendered in Chromium over local MCP (write_html, update_styles, check_design). Export as JSX, Tailwind and shadcn.
+- Code (Beta) mode: open local .chort-code projects or linked React 19 + Tailwind v4 Vite repos with live boards, a Technical System view, inline edits and the chort code CLI.
+- Direct agents with comments: pin a comment or paste a screenshot on any element; the agent reads the thread, edits the design and resolves it.
+- Atomic one-step undo: one Cmd-Z undoes an agent's whole turn.
+- Token themes & components: switch dark/light/custom themes live, export .dark / [data-theme] tokens to shadcn and Tailwind, and keep components in sync across instances.
+- Local files: every project lives in ~/Documents/chort so Git is your history.
 
 ## Numbers
 
-- Price: $0 during beta.
-- About 6k tokens for the whole tool list in the agent's context.
-- Tools were cut from 75,953 agent calls in the author's own design sessions with similar MCP tools.
+- Price: $0 (AGPL-3.0, open source).
+- About 6k tokens for the 35 tools in the core MCP profile (`?profile=core`).
+- Tools were cut from 75,953 real agent tool calls analyzed from the author's own design sessions.
 
 ## Why it exists
 
-- A monthly fee to move rectangles -> $0 during beta
-- Handing agents a picture of a button -> the board is the HTML
-- Pasting the brief into every chat -> comments the agent reads
-- One bad turn, an hour of cleanup -> undo the whole turn
-- Agents guessing how the tool works -> tools cut from real sessions
-- Work on someone else's server -> a folder on your disk
+- Mockups that are pictures of a page -> Artboards that are the page, in Chromium
+- Handing designs to agents as screenshots -> Agents read and write the canvas over MCP
+- Rebuilding the approved design in code -> Code (Beta) boards are already React
+- Design files locked in someone's cloud -> Plain folders in ~/Documents/chort
 
 ## Links
 

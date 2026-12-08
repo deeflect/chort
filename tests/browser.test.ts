@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, type ViteDevServer } from 'vite';
 import { readFile } from 'node:fs/promises';
 import { gotoWorker, launchBrowser } from '../src/core/worker/browser.ts';
+import { createWorkerManager } from '../src/core/worker/bridge.ts';
 import { write } from '../src/web/inspect/model.ts';
 import { toHtml } from '../src/web/inspect/richtext.ts';
 import { getJsx } from '../src/shared/jsx.ts';
@@ -785,4 +786,67 @@ describe('browser worker', () => {
       expect(await ui.evaluate(() => document.activeElement?.id)).toBe('focus-last');
     } finally { await ui.close(); }
   }, 15000);
+
+  it('sizes each state contact sheet tile from its post-state box without stretching into rest dimensions', async () => {
+    const baseUrl = `http://127.0.0.1:${(vite.httpServer!.address() as { port: number }).port}`;
+    const workers = createWorkerManager({ baseUrl, launch: (async () => browser) as never });
+    const doc = {
+      schema: 2, nextId: 5,
+      pages: { p: { id: 'p', name: 'P', order: 'a', background: '#fff' } },
+      dividers: {}, tokens: {}, tokenMeta: {}, comments: {},
+      nodes: {
+        board: { id: 'board', type: 'frame', name: 'Board', parent: 'p', order: 'a', styles: [['width', '400px'], ['height', '300px']] },
+        btn: {
+          id: 'btn', type: 'frame', name: 'Card', parent: 'board', order: 'a', component: true,
+          styles: [['position', 'relative'], ['width', '100px'], ['height', '40px'], ['background-color', '#ff0000']],
+          states: { expanded: [['width', '240px'], ['height', '120px'], ['background-color', '#00ff00']] },
+        },
+        badge: {
+          id: 'badge', type: 'frame', name: 'Badge', parent: 'btn', order: 'a',
+          styles: [['width', '20px'], ['height', '20px'], ['background-color', '#0000ff']],
+        },
+      },
+    } as any;
+    const stage = workers.open('sheet-sizing.chort', doc);
+    try {
+      const sheet = await stage.captureSheet('btn', 'png', 1, [
+        { label: 'default', state: 'default' },
+        { label: 'expanded', state: 'expanded' },
+      ]);
+      // 32px padding * 2 + 100px rest tile + 24px grid gap + 240px expanded tile = 428px;
+      // 32px padding * 2 + 16px label + 12px gap + 120px expanded tile = 212px (stretching into rest 100x40 would yield 288x132).
+      expect({ width: sheet.width, height: sheet.height }).toEqual({ width: 428, height: 212 });
+      const b64 = Buffer.from(sheet.bytes).toString('base64');
+      const sampled = await page.evaluate(async data => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${data}`;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d')!;
+        ctx.drawImage(img, 0, 0);
+        const rgb = (x: number, y: number) => Array.from(ctx.getImageData(x, y, 1, 1).data.slice(0, 3));
+        const x0 = 32, y0 = 60, x1 = 32 + 100 + 24, y1 = 60;
+        return {
+          size: { width: img.naturalWidth, height: img.naturalHeight },
+          restFill: rgb(x0 + 50, y0 + 20),
+          belowRest: rgb(x0 + 50, y0 + 80),
+          expandedBadgeIn: rgb(x1 + 18, y1 + 18),
+          expandedBadgeRight: rgb(x1 + 22, y1 + 18),
+          expandedBadgeBelow: rgb(x1 + 18, y1 + 22),
+          expandedFarCorner: rgb(x1 + 220, y1 + 100),
+        };
+      }, b64);
+      expect(sampled).toEqual({
+        size: { width: 428, height: 212 },
+        restFill: [255, 0, 0],
+        belowRest: [10, 10, 10],
+        expandedBadgeIn: [0, 0, 255],
+        expandedBadgeRight: [0, 255, 0],
+        expandedBadgeBelow: [0, 255, 0],
+        expandedFarCorner: [0, 255, 0],
+      });
+    } finally { await stage.close(); }
+  }, 30000);
 });

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Component, Frame, MousePointerClick, Shapes, Square, Type } from 'lucide-react';
-import type { Board, OutlineNode } from '../../../shared/code.ts';
+import type { Board, OutlineNode, SystemComponent, SystemElement } from '../../../shared/code.ts';
 import { PlainButton } from '../ui/controls.tsx';
 import { sameAnchor, sourceLabel, type Pick } from './model.ts';
 
@@ -17,7 +17,7 @@ const componentName = (source: string) => (sourceFile(source).split('/').at(-1) 
 const TEXT_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'label', 'dt', 'dd', 'time', 'strong', 'em']);
 const CONTROL_TAGS = new Set(['button', 'a', 'input', 'select', 'textarea']);
 
-export function buildOutlineTree(nodes: OutlineNode[]): OutlineItem[] {
+export function buildOutlineTree(nodes: OutlineNode[], systemByFile?: Map<string, string>): OutlineItem[] {
   const roots: OutlineItem[] = [];
   const stack: OutlineItem[] = [];
   for (const node of nodes) {
@@ -25,10 +25,11 @@ export function buildOutlineTree(nodes: OutlineNode[]): OutlineItem[] {
     const parent = stack[stack.length - 1];
     const file = sourceFile(node.source);
     const parentFile = parent ? sourceFile(parent.node.source) : '';
-    const isComponent = !!parent && file !== parentFile && !/\.board\.[jt]sx?$/.test(file);
+    const sysName = systemByFile?.get(file);
+    const isComponent = !!parent && file !== parentFile && (!/\.board\.[jt]sx?$/.test(file) || !!sysName);
     const rawLabel = node.label && node.label !== node.tag ? node.label : '';
     const label = isComponent
-      ? componentName(node.source)
+      ? (sysName ?? componentName(node.source))
       : rawLabel || (TEXT_TAGS.has(node.tag) ? node.tag : node.tag);
     const item: OutlineItem = {
       key: `${node.source}#${node.instanceHint}`,
@@ -67,17 +68,27 @@ export function OutlineTree({
   outlines,
   pick,
   select,
+  elements = [],
+  components = [],
 }: {
   boards: Board[];
   active: string;
   outlines: Record<string, OutlineNode[]>;
   pick: Pick | null;
   select: (id: string, n?: OutlineNode) => void;
+  elements?: SystemElement[];
+  components?: SystemComponent[];
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const systemByFile = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const el of elements) if (el.source) map.set(el.source, el.name);
+    for (const cmp of components) if (cmp.source) map.set(cmp.source, cmp.name);
+    return map;
+  }, [elements, components]);
   const trees = useMemo(
-    () => new Map(boards.map((b) => [b.id, buildOutlineTree(outlines[b.id] ?? [])])),
-    [boards, outlines],
+    () => new Map(boards.map((b) => [b.id, buildOutlineTree(outlines[b.id] ?? [], systemByFile)])),
+    [boards, outlines, systemByFile],
   );
 
   useEffect(() => {

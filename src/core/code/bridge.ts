@@ -15,18 +15,34 @@ export function boardBridge(parentOrigin: string, mountId: string) {
   };
   host.__chortReady = async () => { while (pending.size) await Promise.all(pending); };
   const embedded = parent !== window;
-  let design = embedded, wheelPolicy: 'auto' | 'forward' = 'auto', paused = false, speed = 1, reducedMotion = false;
+  let design = embedded, playing = false, stepping = false, stepRun = 0, wheelPolicy: 'auto' | 'forward' = 'auto', cursor: 'default' | 'crosshair' = 'default', paused = false, speed = 1, reducedMotion = false;
   let selected: Element | null = null, target: Element | null = null;
   let forcedList: { el: Element; hadOpen: boolean; hadDisabled: boolean }[] = [];
+  const effectiveReducedMotion = () => reducedMotion || (design && !playing);
+  const rmProxies = new Set<() => void>();
+  const notifyReducedMotion = () => {
+    for (const notify of [...rmProxies]) notify();
+  };
   const setMode = (next: boolean) => {
+    const prevRm = effectiveReducedMotion();
+    const enteringDesign = next && !design;
     design = next;
+    if (enteringDesign) {
+      playing = false;
+      delete document.documentElement.dataset.chortPlaying;
+    }
     document.documentElement.dataset.chortMode = design ? 'design' : 'interact';
+    if (effectiveReducedMotion() !== prevRm) notifyReducedMotion();
   };
   setMode(embedded);
   if (embedded) {
     const styleEl = document.createElement('style');
     styleEl.dataset.chortBridge = 'true';
-    styleEl.textContent = 'html{overscroll-behavior:contain}html[data-chort-mode="design"],html[data-chort-mode="design"] *{cursor:default!important}';
+    styleEl.textContent =
+      'html{overscroll-behavior:contain}' +
+      'html[data-chort-mode="design"],html[data-chort-mode="design"] *{cursor:default!important}' +
+      'html[data-chort-mode="design"][data-chort-cursor="crosshair"],html[data-chort-mode="design"][data-chort-cursor="crosshair"] *{cursor:crosshair!important}' +
+      'html[data-chort-mode="design"]:not([data-chort-playing="true"]) *,html[data-chort-mode="design"]:not([data-chort-playing="true"]) *::before,html[data-chort-mode="design"]:not([data-chort-playing="true"]) *::after{transition-duration:0s!important;transition-delay:0s!important;animation-duration:0s!important;animation-delay:0s!important}';
     (document.head || document.documentElement).append(styleEl);
   }
   const rawNow = performance.now.bind(performance);
@@ -64,29 +80,44 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       if (nativeId !== undefined) { rafNative.delete(id); rawCaf(nativeId); }
     };
     const rawMatchMedia = window.matchMedia.bind(window);
-    const rmListeners = new Set<(e: MediaQueryListEvent) => void>();
     window.matchMedia = (query: string) => {
       const real = rawMatchMedia(query);
-      if (!/prefers-reduced-motion/.test(query)) return real;
-      const matches = () => reducedMotion || real.matches;
+      if (!/prefers-reduced-motion/i.test(query)) return real;
+      const noPref = /:\s*no-preference\b/i.test(query);
+      const matches = () => {
+        const rm = effectiveReducedMotion();
+        return noPref ? (!rm && real.matches) : (rm || real.matches);
+      };
+      const listeners = new Set<(e: MediaQueryListEvent) => void>();
+      let onchange: ((this: MediaQueryList, ev: MediaQueryListEvent) => unknown) | null = null;
+      const notify = () => {
+        const ev = { matches: matches(), media: real.media } as MediaQueryListEvent;
+        if (typeof onchange === 'function') try { onchange.call(proxy as unknown as MediaQueryList, ev); } catch { /* ignore listener errors */ }
+        for (const fn of listeners) try { fn(ev); } catch { /* ignore listener errors */ }
+      };
+      const sync = () => {
+        if (listeners.size || typeof onchange === 'function') rmProxies.add(notify);
+        else rmProxies.delete(notify);
+      };
       const proxy = {
         get matches() { return matches(); },
         get media() { return real.media; },
-        onchange: null as ((this: MediaQueryList, ev: MediaQueryListEvent) => unknown) | null,
+        get onchange() { return onchange; },
+        set onchange(fn: ((this: MediaQueryList, ev: MediaQueryListEvent) => unknown) | null) { onchange = fn; sync(); },
         addEventListener(type: string, fn: EventListenerOrEventListenerObject | null) {
-          if (type === 'change' && typeof fn === 'function') rmListeners.add(fn as (e: MediaQueryListEvent) => void);
+          if (type === 'change' && typeof fn === 'function') { listeners.add(fn as (e: MediaQueryListEvent) => void); sync(); }
           if (fn) real.addEventListener(type, fn);
         },
         removeEventListener(type: string, fn: EventListenerOrEventListenerObject | null) {
-          if (type === 'change' && typeof fn === 'function') rmListeners.delete(fn as (e: MediaQueryListEvent) => void);
+          if (type === 'change' && typeof fn === 'function') { listeners.delete(fn as (e: MediaQueryListEvent) => void); sync(); }
           if (fn) real.removeEventListener(type, fn);
         },
         addListener(fn: ((this: MediaQueryList, ev: MediaQueryListEvent) => unknown) | null) {
-          if (typeof fn === 'function') rmListeners.add(fn as (e: MediaQueryListEvent) => void);
+          if (typeof fn === 'function') { listeners.add(fn as (e: MediaQueryListEvent) => void); sync(); }
           real.addListener(fn);
         },
         removeListener(fn: ((this: MediaQueryList, ev: MediaQueryListEvent) => unknown) | null) {
-          if (typeof fn === 'function') rmListeners.delete(fn as (e: MediaQueryListEvent) => void);
+          if (typeof fn === 'function') { listeners.delete(fn as (e: MediaQueryListEvent) => void); sync(); }
           real.removeListener(fn);
         },
         dispatchEvent: (ev: Event) => real.dispatchEvent(ev),
@@ -94,9 +125,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       return proxy as unknown as MediaQueryList;
     };
     addEventListener('chort-reduced-motion', () => {
-      const real = rawMatchMedia('(prefers-reduced-motion: reduce)');
-      const ev = { matches: reducedMotion || real.matches, media: '(prefers-reduced-motion: reduce)' } as MediaQueryListEvent;
-      for (const fn of rmListeners) try { fn(ev); } catch { /* ignore listener errors */ }
+      for (const notify of [...rmProxies]) notify();
     });
   }
   const send = (type: string, detail: object = {}) => {
@@ -170,7 +199,8 @@ export function boardBridge(parentOrigin: string, mountId: string) {
   let lastOutline = '', lastMetrics = '';
   const reportMetrics = () => {
     const doc = document.documentElement, root = document.getElementById('root');
-    const scrollHeight = Math.max(doc.scrollHeight, document.body?.scrollHeight ?? 0, root ? Math.ceil(root.scrollHeight) : 0);
+    const contentHeight = Math.max(document.body?.scrollHeight ?? 0, root ? Math.ceil(root.scrollHeight) : 0);
+    const scrollHeight = doc.scrollHeight > window.innerHeight ? doc.scrollHeight : (contentHeight || doc.scrollHeight);
     const scrollWidth = Math.max(doc.scrollWidth, document.body?.scrollWidth ?? 0, root ? Math.ceil(root.scrollWidth) : 0);
     const key = scrollWidth + 'x' + scrollHeight;
     if (key !== lastMetrics) { lastMetrics = key; send('metrics', { scrollWidth, scrollHeight }); }
@@ -212,6 +242,43 @@ export function boardBridge(parentOrigin: string, mountId: string) {
   let timer = 0;
   const schedule = () => { clearTimeout(timer); timer = window.setTimeout(outline,80); };
   if (embedded) {
+    window.open = () => null;
+    const linkOf = (e: Event) => {
+      for (const n of e.composedPath?.() ?? [e.target]) {
+        if (n instanceof Element && n.matches('a[href], a[xlink\\:href], area[href]')) return n;
+      }
+      return e.target instanceof Element ? e.target.closest('a[href], a[xlink\\:href], area[href]') : null;
+    };
+    const linkKind = (link: Element, e: Event): 'hash' | 'same-origin' | 'external' => {
+      const raw = link.getAttribute('href') ?? link.getAttribute('xlink:href') ?? '';
+      const tgt = (link.getAttribute('target') ?? '').toLowerCase();
+      const sameFrame = !tgt || tgt === '_self';
+      const plain = e.type === 'click' && (!(e instanceof MouseEvent) || (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey));
+      if (!plain || !sameFrame || link.hasAttribute('download')) return 'external';
+      if (raw.startsWith('#')) return 'hash';
+      try {
+        const u = new URL(raw, location.href);
+        if (u.origin !== location.origin) return 'external';
+        return u.hash && u.pathname === location.pathname && u.search === location.search ? 'hash' : 'same-origin';
+      } catch { return 'external'; }
+    };
+    // Prevent board links/forms from navigating the iframe (which hits CSP or drops the bridge) or opening external windows.
+    for (const type of ['click','auxclick'] as const) {
+      addEventListener(type, e => {
+        if (design) return;
+        const link = linkOf(e);
+        if (link && linkKind(link, e) === 'external') e.preventDefault();
+      }, true);
+      addEventListener(type, e => {
+        if (design || e.defaultPrevented) return;
+        const link = linkOf(e);
+        if (link && linkKind(link, e) !== 'hash') e.preventDefault();
+      });
+    }
+    addEventListener('submit', e => {
+      const method = (e as SubmitEvent).submitter?.getAttribute('formmethod') ?? (e.target as HTMLFormElement | null)?.getAttribute?.('method');
+      if (!design && !e.defaultPrevented && method?.toLowerCase() !== 'dialog') e.preventDefault();
+    });
     new MutationObserver(schedule).observe(document.body,{ childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['data-chort-src','aria-label','class','style','open'] });
     new MutationObserver(schedule).observe(document.head,{subtree:true,childList:true,characterData:true});
     new ResizeObserver(schedule).observe(document.body);
@@ -246,19 +313,26 @@ export function boardBridge(parentOrigin: string, mountId: string) {
   }, true);
   for (const event of ['pointerover','pointerenter','pointerout','pointerleave','mouseover','mouseenter','mouseout','mouseleave','focusin','focus']) {
     addEventListener(event, e => {
-      if (!design) return;
+      if (!design || stepping) return;
       if (event === 'pointerleave' && (e.target === document || e.target === document.documentElement)) { target = null; send('leave'); }
       e.stopImmediatePropagation();
     }, true);
   }
   document.addEventListener('pointerleave',()=>{ target=null; send('leave'); });
-  for (const event of ['pointerdown','pointerup','mousedown','mouseup','click','dblclick','keydown','keyup','submit']) {
+  for (const event of ['pointerdown','pointerup','mousedown','mouseup','click','auxclick','dblclick','keydown','keyup','submit']) {
     addEventListener(event, e => {
-      if (!design) return;
+      if (!design || stepping) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      if (event === 'keydown' && e instanceof KeyboardEvent && !e.repeat) {
+        const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+        if (['v','h','c','i','r','p','z','0','Escape'].includes(k)) {
+          send('shortcut', { key: e.key, meta: e.metaKey, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey });
+        }
+        return;
+      }
       if ((event === 'click' || event === 'dblclick') && e.target instanceof Element) {
-        target = e.target.closest('[data-chort-src]');
+        target = e.target.closest('[data-chort-src]') ?? (cursor === 'crosshair' ? document.querySelector('[data-chort-src]') : null);
         selected = target;
         if (!target) return;
         const detail = inspect(target);
@@ -293,13 +367,23 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     if (!embedded || event.source !== parent || event.origin !== parentOrigin) return;
     const m = event.data;
     if (!m || typeof m !== 'object' || m.mountId !== mountId) return;
-    if (m.type === 'mode' && ['design','interact'].includes(m.mode)) { setMode(m.mode === 'design'); wheelPolicy = m.wheel === 'forward' ? 'forward' : 'auto'; target = null; }
+    if (m.type === 'mode' && ['design','interact'].includes(m.mode)) {
+      setMode(m.mode === 'design');
+      wheelPolicy = m.wheel === 'forward' ? 'forward' : 'auto';
+      cursor = m.cursor === 'crosshair' ? 'crosshair' : 'default';
+      document.documentElement.dataset.chortCursor = cursor;
+      target = null;
+    }
     if (m.type === 'select' && typeof m.source === 'string') {
       selected = instances(m.source)[m.instanceHint] ?? null;
       if (selected) { selectionAnchor = {source:m.source,instanceHint:m.instanceHint}; selected.scrollIntoView({block:'nearest',inline:'nearest'}); send('selection',inspect(selected)); }
     }
     if (m.type === 'anchors' && Array.isArray(m.nodes)) { anchors = m.nodes; positions(); }
     if (m.type === 'replay') {
+      const prevRm = effectiveReducedMotion();
+      playing = true;
+      document.documentElement.dataset.chortPlaying = 'true';
+      if (effectiveReducedMotion() !== prevRm) notifyReducedMotion();
       if (paused) { virtNow(); paused = false; flushRaf(); rawCaf(frame); tick(); }
       dispatchEvent(new Event('chort-replay'));
     }
@@ -319,6 +403,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       dispatchEvent(new Event('chort-reduced-motion'));
     }
     if (m.type === 'state' && ['hover','focus-visible','active','open','disabled','rest'].includes(m.state)) {
+      stepRun++;
       for (const item of forcedList) {
         item.el.removeAttribute('data-chort-state');
         if (!item.hadOpen) item.el.removeAttribute('open');
@@ -340,6 +425,58 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       }
       const primary = selected?.isConnected ? selected : targets[0];
       if (primary) rawRaf(()=>{ if (primary.isConnected) send('inspect',inspect(primary)); });
+    }
+    if (m.type === 'steps' && Array.isArray(m.steps)) {
+      const run = ++stepRun;
+      for (const item of forcedList) {
+        item.el.removeAttribute('data-chort-state');
+        if (!item.hadOpen) item.el.removeAttribute('open');
+        if (!item.hadDisabled) item.el.removeAttribute('disabled');
+      }
+      forcedList = [];
+      dispatchEvent(new Event('chort-replay'));
+      const runSteps = async () => {
+        const steps = m.steps as Record<string, string | number>[];
+        const start = rawNow();
+        for (const step of steps) {
+          if (run !== stepRun) return;
+          if (typeof step.at === 'number') {
+            const wait = Math.max(0, step.at - (rawNow() - start));
+            if (wait > 0) await new Promise(r => setTimeout(r, wait));
+            if (run !== stepRun) return;
+            continue;
+          }
+          if (typeof step.key === 'string') {
+            stepping = true;
+            try { (document.activeElement || document.body)?.dispatchEvent(new KeyboardEvent('keydown', { key: step.key, bubbles: true })); }
+            finally { stepping = false; }
+            continue;
+          }
+          const sel = (step.click ?? step.hover ?? step.focus) as string | undefined;
+          if (!sel) continue;
+          let el: Element | null = null;
+          for (let tries = 0; tries < 6 && !el; tries++) {
+            try { el = document.querySelector(sel); } catch { break; }
+            if (!el) await new Promise(r => rawRaf(() => r(undefined)));
+            if (run !== stepRun) return;
+          }
+          if (!el) continue;
+          if (step.click) {
+            stepping = true;
+            try { (el as HTMLElement).click?.(); } finally { stepping = false; }
+          } else if (step.hover) {
+            el.setAttribute('data-chort-state', 'hover');
+            forcedList.push({ el, hadOpen: el.hasAttribute('open'), hadDisabled: el.hasAttribute('disabled') });
+          } else if (step.focus) {
+            stepping = true;
+            try { (el as HTMLElement).focus?.(); } finally { stepping = false; }
+            el.setAttribute('data-chort-state', 'focus-visible');
+            forcedList.push({ el, hadOpen: el.hasAttribute('open'), hadDisabled: el.hasAttribute('disabled') });
+          }
+        }
+        if (run === stepRun) schedule();
+      };
+      rawRaf(() => { void runSteps(); });
     }
   });
   send('ready');

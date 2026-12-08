@@ -94,7 +94,7 @@ export async function createApplication(options: { workspace: string; port: numb
     }
     return result;
   };
-  const registry = createToolRegistry({ files, open, focus, turns, agents, workers, assets, fonts, icons, exporter, appRoot: root });
+  const registry = createToolRegistry({ files, open, focus, turns, agents, workers, assets, fonts, icons, exporter, appRoot: root, system });
   const mcp = createMcp({ registry, code, agents, version });
   const bytes = {
     frameOrigins: code.runtime.origins,

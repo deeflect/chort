@@ -5,7 +5,7 @@ export type CanvasMenuCommand = 'undo' | 'redo' | 'selectAll' | 'zoomIn' | 'zoom
   | 'rename' | 'duplicate' | 'group' | 'ungroup' | 'flex' | 'front' | 'back' | 'forward' | 'backward'
   | 'importUrl' | 'exportSelection';
 export type DesktopMenuCommand = CanvasMenuCommand | 'newFile' | 'openFile' | 'recent' | 'workspace'
-  | 'closeTab' | 'nextTab' | 'previousTab' | 'settings' | 'shortcuts' | 'connectAgent' | 'report';
+  | 'closeTab' | 'nextTab' | 'previousTab' | 'about' | 'settings' | 'shortcuts' | 'connectAgent' | 'report';
 
 export type DesktopMenuState =
   | { mode: 'workspace'; active: string | null; tabs: number; text: boolean; modal: boolean; recent: { file: string; name: string; parent: string | null }[] }

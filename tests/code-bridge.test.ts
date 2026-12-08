@@ -60,9 +60,13 @@ it('relays DOM outlines, literal vs dynamic double-clicks and repeated-instance 
     await page.waitForFunction(() =>
       Reflect.get(window, 'messages').some((m: { type: string; instanceHint: number }) => m.type === 'selection' && m.instanceHint === 1),
     );
-    // Selection exposes literal editability & hash; Design mode suppresses hover/pointerenter while Interact enables it.
+    // Selection exposes literal editability & hash; Design mode suppresses hover/pointerenter and animations while Interact enables them.
     expect((await messages()).find((m) => m.type === 'selection')).toMatchObject({ editable: true, hash });
     expect(await frame.evaluate(() => document.documentElement.dataset.chortMode)).toBe('design');
+    expect(await frame.evaluate(() => ({
+      rm: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+      dur: getComputedStyle(document.querySelector('p')!).transitionDuration,
+    }))).toEqual({ rm: true, dur: '0s' });
     await frame.evaluate(() => {
       document.querySelector('p')!.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
     });
@@ -71,6 +75,7 @@ it('relays DOM outlines, literal vs dynamic double-clicks and repeated-instance 
       document.querySelector('iframe')!.contentWindow!.postMessage({ mountId: 'board', type: 'mode', mode: 'interact' }, location.origin),
     );
     await frame.waitForFunction(() => document.documentElement.dataset.chortMode === 'interact');
+    expect(await frame.evaluate(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(false);
     await frame.evaluate(() => {
       document.querySelector('p')!.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
     });
@@ -136,6 +141,181 @@ it('relays DOM outlines, literal vs dynamic double-clicks and repeated-instance 
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     await page.waitForFunction(() => Reflect.get(window, 'messages').some((m: { type: string }) => m.type === 'escape'));
+    // Interact mode blocks external/cross-document links, forms, and window.open while keeping SPA click handlers and #hash jumps working.
+    let popups = 0;
+    browser.on('targetcreated', (t) => { if (t.type() === 'page') popups++; });
+    const startUrl = frame.url();
+    const linkResult = await frame.evaluate(() => {
+      const box = document.createElement('div');
+      box.innerHTML =
+        '<a id="ext" href="https://example.com">Ext</a>' +
+        '<a id="blank" href="https://example.com" target="_blank">Blank</a>' +
+        '<a id="stop" href="https://example.com">Stop</a>' +
+        '<a id="route" href="/other">Other</a>' +
+        '<a id="spa" href="/pricing">SPA</a>' +
+        '<a id="hash" href="#sec">Hash</a>' +
+        '<form id="frm" action="https://example.com"><button id="sub" type="submit">Go</button></form>' +
+        '<section id="sec">Sec</section>';
+      document.body.append(box);
+      let stopRan = false;
+      let spaSawNotPrevented = false;
+      document.getElementById('stop')!.addEventListener('click', (e) => { stopRan = true; e.stopPropagation(); });
+      document.getElementById('spa')!.addEventListener('click', (e) => { spaSawNotPrevented = !e.defaultPrevented; e.preventDefault(); });
+      const opened = window.open('https://example.com');
+      return {
+        extPrevented: !document.getElementById('ext')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+        blankPrevented: !document.getElementById('blank')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+        stopPrevented: !document.getElementById('stop')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+        routePrevented: !document.getElementById('route')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+        spaRan: (document.getElementById('spa')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })), spaSawNotPrevented),
+        formPrevented: !document.getElementById('frm')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true })),
+        stopRan,
+        opened,
+      };
+    });
+    expect(linkResult).toEqual({
+      extPrevented: true,
+      blankPrevented: true,
+      stopPrevented: true,
+      routePrevented: true,
+      spaRan: true,
+      formPrevented: true,
+      stopRan: true,
+      opened: null,
+    });
+    await frame.click('#ext');
+    await frame.click('#blank');
+    await frame.click('#route');
+    await frame.click('#sub');
+    await new Promise((r) => setTimeout(r, 80));
+    expect(frame.url()).toBe(startUrl);
+    await frame.click('#hash');
+    expect(frame.url()).toBe(startUrl + '#sec');
+    expect(popups).toBe(0);
+
+    // <dialog><form method="dialog"> and submitter formmethod="dialog" are not prevented (and close dialogs natively when forms are allowed).
+    const dialogDispatch = await frame.evaluate(() => {
+      const wrap = document.createElement('div');
+      wrap.innerHTML =
+        '<dialog id="dlg1" open><form id="f1" method="dialog"><button id="b1" type="submit" value="saved">OK</button><button id="bPost" type="submit" formmethod="post">Post</button></form></dialog>' +
+        '<dialog id="dlg2" open><form id="f2" action="https://example.com"><button id="b2" type="submit" formmethod="dialog" value="dismissed">Cancel</button></form></dialog>';
+      document.body.append(wrap);
+      const f1 = document.getElementById('f1') as HTMLFormElement;
+      const f2 = document.getElementById('f2') as HTMLFormElement;
+      const b1 = document.getElementById('b1') as HTMLButtonElement;
+      const bPost = document.getElementById('bPost') as HTMLButtonElement;
+      const b2 = document.getElementById('b2') as HTMLButtonElement;
+      return {
+        dialogAllowed: f1.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: b1 })),
+        overrideDialogAllowed: f2.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: b2 })),
+        overridePostPrevented: !f1.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: bPost })),
+      };
+    });
+    expect(dialogDispatch).toEqual({ dialogAllowed: true, overrideDialogAllowed: true, overridePostPrevented: true });
+
+    await page.evaluate(async (u: string) => {
+      const direct = document.createElement('iframe');
+      direct.id = 'direct';
+      direct.src = u;
+      const loaded = new Promise<void>((r) => { direct.onload = () => r(); });
+      document.body.append(direct);
+      await loaded;
+      direct.contentWindow!.postMessage({ mountId: 'board', type: 'mode', mode: 'interact' }, location.origin);
+    }, base + '/__board/test?direct=1');
+    const directFrame = page.frames().find((f) => f.url() === base + '/__board/test?direct=1')!;
+    await directFrame.waitForFunction(() => document.documentElement.dataset.chortMode === 'interact', { polling: 10 });
+    await directFrame.evaluate(() => {
+      const wrap = document.createElement('div');
+      wrap.innerHTML =
+        '<dialog id="dlg1" open style="position:static"><form method="dialog"><button id="dlg1Close" type="submit" value="saved">OK</button></form></dialog>' +
+        '<dialog id="dlg2" open style="position:static"><form action="https://example.com"><button id="dlg2Close" type="submit" formmethod="dialog" value="dismissed">Cancel</button></form></dialog>';
+      document.body.append(wrap);
+      (document.getElementById('dlg1Close') as HTMLButtonElement).click();
+      (document.getElementById('dlg2Close') as HTMLButtonElement).click();
+    });
+    expect(await directFrame.evaluate(() => ({
+      open1: (document.getElementById('dlg1') as HTMLDialogElement).open,
+      val1: (document.getElementById('dlg1') as HTMLDialogElement).returnValue,
+      open2: (document.getElementById('dlg2') as HTMLDialogElement).open,
+      val2: (document.getElementById('dlg2') as HTMLDialogElement).returnValue,
+    }))).toEqual({ open1: false, val1: 'saved', open2: false, val2: 'dismissed' });
+    expect(directFrame.url()).toBe(base + '/__board/test?direct=1');
+
+    // matchMedia proxies both prefers-reduced-motion: reduce and no-preference with accurate per-query events.
+    const initialRm = await frame.evaluate(() => {
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+      const noPref = window.matchMedia('(prefers-reduced-motion: no-preference)');
+      const log: { q: string; matches: boolean; media: string }[] = [];
+      const onReduce = (e: MediaQueryListEvent) => log.push({ q: 'reduce', matches: e.matches, media: e.media });
+      const onNoPref = (e: MediaQueryListEvent) => log.push({ q: 'no-preference', matches: e.matches, media: e.media });
+      reduce.addEventListener('change', onReduce);
+      noPref.addEventListener('change', onNoPref);
+      Object.assign(window, { __rmTest: { reduce, noPref, log, detach: () => noPref.removeEventListener('change', onNoPref) } });
+      return { reduce: reduce.matches, noPref: noPref.matches };
+    });
+    expect(initialRm).toEqual({ reduce: false, noPref: true });
+
+    await page.evaluate(() =>
+      document.querySelector('iframe')!.contentWindow!.postMessage({ mountId: 'board', type: 'reducedMotion', value: true }, location.origin),
+    );
+    await frame.waitForFunction(() => (Reflect.get(window, '__rmTest') as { reduce: MediaQueryList }).reduce.matches === true, { polling: 10 });
+    expect(await frame.evaluate(() => {
+      const t = Reflect.get(window, '__rmTest') as { reduce: MediaQueryList; noPref: MediaQueryList; log: unknown[] };
+      return { reduce: t.reduce.matches, noPref: t.noPref.matches, log: [...t.log] };
+    })).toEqual({
+      reduce: true,
+      noPref: false,
+      log: [
+        { q: 'reduce', matches: true, media: '(prefers-reduced-motion: reduce)' },
+        { q: 'no-preference', matches: false, media: '(prefers-reduced-motion: no-preference)' },
+      ],
+    });
+
+    await frame.evaluate(() => (Reflect.get(window, '__rmTest') as { detach: () => void }).detach());
+    await page.evaluate(() =>
+      document.querySelector('iframe')!.contentWindow!.postMessage({ mountId: 'board', type: 'reducedMotion', value: false }, location.origin),
+    );
+    await frame.waitForFunction(() => (Reflect.get(window, '__rmTest') as { reduce: MediaQueryList }).reduce.matches === false, { polling: 10 });
+    expect(await frame.evaluate(() => {
+      const t = Reflect.get(window, '__rmTest') as { reduce: MediaQueryList; noPref: MediaQueryList; log: unknown[] };
+      return { reduce: t.reduce.matches, noPref: t.noPref.matches, log: [...t.log] };
+    })).toEqual({
+      reduce: false,
+      noPref: true,
+      log: [
+        { q: 'reduce', matches: true, media: '(prefers-reduced-motion: reduce)' },
+        { q: 'no-preference', matches: false, media: '(prefers-reduced-motion: no-preference)' },
+        { q: 'reduce', matches: false, media: '(prefers-reduced-motion: reduce)' },
+      ],
+    });
+
+    // Re-sending mode:'design' during replay preserves data-chort-playing, and steps click works in design mode without jumping selection.
+    await page.evaluate(() => {
+      const w = document.querySelector('iframe')!.contentWindow!;
+      w.postMessage({ mountId: 'board', type: 'mode', mode: 'design' }, location.origin);
+    });
+    await frame.waitForFunction(() => document.documentElement.dataset.chortMode === 'design', { polling: 10 });
+    await page.evaluate(() => {
+      const w = document.querySelector('iframe')!.contentWindow!;
+      w.postMessage({ mountId: 'board', type: 'replay' }, location.origin);
+      w.postMessage({ mountId: 'board', type: 'mode', mode: 'design' }, location.origin);
+    });
+    await frame.waitForFunction(() => document.documentElement.dataset.chortPlaying === 'true', { polling: 10 });
+    expect(await frame.evaluate(() => document.documentElement.dataset.chortPlaying)).toBe('true');
+
+    await frame.evaluate(() => {
+      const btn = document.createElement('button');
+      btn.id = 'step-btn';
+      btn.setAttribute('data-chort-src', 'components/Nav.tsx:4:2');
+      btn.addEventListener('click', () => { btn.dataset.clicked = 'yes'; });
+      document.body.append(btn);
+    });
+    await page.evaluate(() => {
+      const w = document.querySelector('iframe')!.contentWindow!;
+      w.postMessage({ mountId: 'board', type: 'steps', steps: [{ click: '#step-btn' }] }, location.origin);
+    });
+    await frame.waitForFunction(() => document.getElementById('step-btn')?.dataset.clicked === 'yes', { polling: 10 });
+    expect(await frame.evaluate(() => document.getElementById('step-btn')?.dataset.clicked)).toBe('yes');
   } finally {
     await browser.close();
     await new Promise<void>((r) => server.close(() => r()));

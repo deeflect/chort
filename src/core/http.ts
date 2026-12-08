@@ -59,7 +59,7 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
       if (!target) { res.writeHead(404); res.end(); return; }
       res.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self'; frame-src "+target.origin);
       res.writeHead(200, { 'content-type':'text/html', 'cache-control':'no-store' });
-      res.end('<!doctype html><html><body><script src="/code-frame.js"></script></body></html>'); return;
+      res.end('<!doctype html><html><head><style>html,body{margin:0;background:transparent;color-scheme:dark}</style></head><body><script src="/code-frame.js"></script></body></html>'); return;
     }
     if (req.method === 'GET' && req.url === '/code-frame.js') {
       res.writeHead(200, { 'content-type':'text/javascript' }); res.end('('+mountFrame.toString()+')()'); return;
@@ -123,7 +123,18 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
             res.writeHead(200, { 'content-type': result.mime ?? 'application/json' });
             res.end(result.mime ? Buffer.from(result.body as Uint8Array) : JSON.stringify(result.body));
           } finally { res.off('close', onClose); }
-        } catch (error) { if (!res.writableEnded) { res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: (error as Error).message })); } }
+        } catch (error) {
+          if (!res.writableEnded) {
+            const issues = error && typeof error === 'object' && 'issues' in error && Array.isArray((error as { issues: unknown }).issues)
+              ? (error as { issues: { path?: unknown[]; message?: string }[] }).issues
+              : null;
+            const message = issues?.length
+              ? 'Invalid request: ' + issues.map(i => `${i.path?.length ? i.path.join('.') + ': ' : ''}${i.message ?? 'Invalid value'}`).join('; ')
+              : (error as Error).message;
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: message }));
+          }
+        }
       })();
       return;
     }

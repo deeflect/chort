@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFonts } from '../src/core/fonts.ts';
@@ -57,5 +57,48 @@ test('info() deduplicates in-flight fetches, caches in memory, invalidates on en
     const listed = await fonts.list();
     expect(listed.find(f => f.family === 'IBM Plex Mono')?.source).toBe('cached');
     expect(listed.find(f => f.family === 'Abel')?.source).toBe('catalogue');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('accepts CSS Fonts Level 4 weights (e.g. 950) and filters malformed catalogue entries instead of failing whole catalogue', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'chort-fonts-lvl4-'));
+  const metadata = join(root, '.chort');
+  const request = vi.fn(async (url: string | URL | Request) => {
+    const path = String(url);
+    if (path.endsWith('/v1/fonts')) {
+      return Response.json([
+        { id: 'heavy-sans', family: 'Heavy Sans', weights: [400, 950], styles: ['normal'], defSubset: 'latin' },
+        { id: 'broken_id!', family: '', weights: [0, 1200], styles: ['oblique'], defSubset: '' },
+        { id: 'inter', family: 'Inter', weights: [400, 700], styles: ['normal', 'italic'], defSubset: 'latin' },
+      ]);
+    }
+    if (path.endsWith('/v1/fonts/heavy-sans')) {
+      return Response.json({
+        id: 'heavy-sans', family: 'Heavy Sans', weights: [400, 950], styles: ['normal'], defSubset: 'latin',
+        variants: { 950: { normal: { latin: { url: { woff2: 'https://cdn.jsdelivr.net/fontsource/fonts/heavy-sans@latest/latin-950-normal.woff2' } } } } },
+      });
+    }
+    return new Response(Uint8Array.from([0x77, 0x4f, 0x46, 0x32, 0]));
+  });
+  try {
+    const fonts = createFonts({ root, metadata, fetch: request as typeof fetch });
+    const listed = await fonts.list();
+    expect(listed.map(f => ({ family: f.family, weights: f.weights }))).toEqual([
+      { family: 'Heavy Sans', weights: [400, 950] },
+      { family: 'Inter', weights: [400, 700] },
+    ]);
+    const css = await fonts.ensure('Heavy Sans', [950]);
+    expect(css).toContain('font-weight:950');
+
+    // Stale/malformed entries in cached catalogue.json are also filtered without re-fetching.
+    await mkdir(join(metadata, 'fonts'), { recursive: true });
+    await writeFile(join(metadata, 'fonts', 'catalogue.json'), JSON.stringify([
+      { id: 'cached-thin', family: 'Cached Thin', weights: [1, 1000], styles: ['normal'], defSubset: 'latin' },
+      { malformed: true },
+    ]));
+    const noFetch = vi.fn(() => { throw new Error('should use filtered cached catalogue'); });
+    const cachedFonts = createFonts({ root, metadata, fetch: noFetch as typeof fetch });
+    expect(await cachedFonts.list()).toEqual([{ family: 'Cached Thin', source: 'catalogue', weights: [1, 1000] }]);
+    expect(noFetch).not.toHaveBeenCalled();
   } finally { await rm(root, { recursive: true, force: true }); }
 });

@@ -3,6 +3,7 @@ import { History as HistoryIcon, MessageCircle, SlidersHorizontal, StickyNote } 
 import type { Doc } from '../../../shared/types.ts';
 import { client } from '../store.ts';
 import { CountIcon, IconButton, Tabs } from '../ui/controls.tsx';
+import { PANEL_BOUNDS, ResizeHandle, setPanelLayout, usePanelLayout } from '../ui/PanelResize.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { Canvas } from './Canvas.tsx';
 import { FileChip, LeftPanel } from './LeftPanel.tsx';
@@ -38,14 +39,25 @@ function tabs(comments: number) {
 
 function RightPanel({ over }: { over: boolean }) {
   const { doc, selection, tab } = useEditor();
+  const { rightWidth } = usePanelLayout();
   const comments = openCount(doc);
-  return <aside className={`panel panel-right${over ? ' is-over' : ''}`} aria-label="Inspector">
+  return <aside className={`panel panel-right${over ? ' is-over' : ''}`} style={{ width: rightWidth }} aria-label="Inspector">
     <div className="panel-header right-header">
       <Tabs fill label="Panel" value={tab} onChange={showTab} options={tabs(comments)} />
     </div>
     <div className="panel-body">
       {tab === 'styles' ? <Styles selection={selection} /> : tab === 'comments' ? <Comments /> : tab === 'notes' ? <Notes /> : <History />}
     </div>
+    <ResizeHandle
+      axis="x"
+      side="start"
+      label="Resize inspector panel"
+      value={rightWidth}
+      min={PANEL_BOUNDS.right.min}
+      max={PANEL_BOUNDS.right.max}
+      onChange={(next, commit) => setPanelLayout({ rightWidth: next }, commit)}
+      onReset={() => setPanelLayout({ rightWidth: PANEL_BOUNDS.right.default })}
+    />
   </aside>;
 }
 
@@ -63,8 +75,8 @@ function RightPill({ open }: { open: (tab: Tab) => void }) {
   </div>;
 }
 
-// Editor shell: left panel 240, canvas, right panel 280. Under 1280 the left panel closes to a chip,
-// under 1024 the right panel closes to a pill; an opened closed panel floats over the canvas.
+// Editor shell: resizable left and right panels flanking the canvas (bounds in PANEL_BOUNDS). Under 1280 the left panel
+// closes to a chip, under 1024 the right panel closes to a pill; an opened closed panel floats over the canvas.
 export function Editor({ file }: { file: string }) {
   const width = useWidth();
   const wide = width >= 1280, mid = width >= 1024;

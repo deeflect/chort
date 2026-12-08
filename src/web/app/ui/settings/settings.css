@@ -102,6 +102,7 @@
 .set-about-version { color: var(--color-fg-3); font-size: var(--text-mono); line-height: var(--leading-mono); font-weight: var(--font-weight-regular); }
 .set-about-credo { color: var(--color-fg-2); }
 .set-about-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-6); height: 44px; color: var(--color-fg); text-align: left; text-decoration: none; box-shadow: var(--shadow-divider-top); --hover: transparent; --pressed: transparent; } /* B1 row height; the end slot takes the state */
+.set-about-trail { display: flex; align-items: center; gap: var(--spacing-2); flex: none; }
 .set-about-value { color: var(--color-fg-2); }
 .set-about-end { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-row); height: var(--container-row); border-radius: var(--radius-md); color: var(--color-fg-3);
   transition: background-color var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease); }

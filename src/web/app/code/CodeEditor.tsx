@@ -4,6 +4,8 @@ import {
   Terminal,
   FolderOpen,
   Hand,
+  LayoutGrid,
+  Maximize2,
   MessageCircle,
   Minus,
   MousePointer2,
@@ -23,21 +25,36 @@ import { Button, IconButton, PlainButton, Segmented } from '../ui/controls.tsx';
 import { Dialog } from '../ui/Dialog.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { BoardView } from './BoardView.tsx';
+import { FlowWires } from './FlowWires.tsx';
 import { LeftPanel, RightPanel, type FoundationKey } from './Panels.tsx';
+import type { ActiveSystemItem } from './Inspector.tsx';
 import { SystemView } from './SystemView.tsx';
+import { boardCountLabel } from './SystemUsagePopover.tsx';
 import {
+  ALL_FLOWS,
   directEdit,
+  fitCamera,
+  flowLayout,
   flowName,
   flows,
-  layout,
+  guardHeightMetric,
+  initialCamera,
+  resolveBoardHeights,
   sameAnchor,
+  snapBoardDrag,
+  sourceLabel,
   viewports,
   warmBoards,
   zoomAt,
+  zoomCameraAt,
+  type BoardOffset,
   type Camera,
   type Draft,
+  type FlowNode,
+  type Line,
   type Pick,
   type Position,
+  type SpacingGuide,
 } from './model.ts';
 import { useProject } from './useProject.ts';
 import './CodeEditor.css';
@@ -51,34 +68,72 @@ type FrameEvent = { mountId: string } & (
   | { type: 'outline'; nodes: OutlineNode[] }
   | { type: 'positions'; nodes: Position[] }
   | { type: 'hold'; key: 'alt' | 'space'; down: boolean }
+  | { type: 'shortcut'; key: string; meta: boolean; ctrl: boolean; shift: boolean; alt: boolean }
   | { type: 'wheel'; x: number; y: number; dx: number; dy: number; zoom: boolean }
 );
-function Action(p: React.ComponentProps<typeof IconButton>) {
+function Action({ keys, ...p }: React.ComponentProps<typeof IconButton> & { keys?: string }) {
   return (
-    <Tooltip label={p.label}>
+    <Tooltip label={p.label} keys={keys}>
       <IconButton {...p} />
     </Tooltip>
   );
 }
 
+function loadOffsets(file: string): Record<string, BoardOffset> {
+  try {
+    const raw = JSON.parse(localStorage.getItem('chort.code.offsets:' + file) ?? 'null');
+    if (!raw || typeof raw !== 'object') return {};
+    const out: Record<string, BoardOffset> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (v && typeof v === 'object' && Number.isFinite((v as BoardOffset).x) && Number.isFinite((v as BoardOffset).y)) {
+        out[k] = { x: (v as BoardOffset).x, y: (v as BoardOffset).y };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export default function CodeEditor({ file }: { file: string }) {
   const state = useProject(file),
     boards = state.project?.manifest.boards,
-    systemElements = state.project?.manifest.system?.elements ?? [];
+    systemElements = state.project?.manifest.system?.elements ?? [],
+    systemComponents = state.project?.manifest.system?.components ?? [],
+    systemUsage = state.project?.systemUsage;
   const groups = useMemo(() => flows(boards ?? []), [boards]);
   const [flow, setFlow] = useState(''),
     [focus, setFocus] = useState(''),
     [systemOpen, setSystemOpen] = useState(false),
     [selectedElement, setSelectedElement] = useState<string | null>(null),
-    [focusFoundation, setFocusFoundation] = useState<FoundationKey | null>(null);
-  const group = groups.has(flow) ? flow : (groups.keys().next().value ?? '');
-  const visible = groups.get(group) ?? [];
+    [focusFoundation, setFocusFoundation] = useState<FoundationKey | null>(null),
+    [focusSystemTarget, setFocusSystemTarget] = useState<{ id: string; kind: 'element' | 'component' } | null>(null);
+  const hasMultipleFlows = groups.size > 1;
+  const group =
+    flow === ALL_FLOWS && hasMultipleFlows
+      ? ALL_FLOWS
+      : groups.has(flow)
+        ? flow
+        : hasMultipleFlows
+          ? ALL_FLOWS
+          : (groups.keys().next().value ?? '');
+  const allMode = group === ALL_FLOWS;
+  const visible = allMode ? (boards ?? []) : (groups.get(group) ?? []);
+  const allSystemIds = useMemo(
+    () => new Set([...systemElements.map((e) => e.id), ...systemComponents.map((c) => c.id)]),
+    [systemElements, systemComponents],
+  );
   const active = systemOpen
-    ? (selectedElement && systemElements.some((e) => e.id === selectedElement) ? selectedElement : (systemElements[0]?.id ?? ''))
+    ? (selectedElement && allSystemIds.has(selectedElement)
+        ? selectedElement
+        : (systemElements[0]?.id ?? systemComponents[0]?.id ?? ''))
     : (visible.some((b) => b.id === focus) ? focus : (visible[0]?.id ?? ''));
   const [resolutions, setResolutions] = useState<Record<string, string>>({});
+  const [offsets, setOffsets] = useState<Record<string, BoardOffset>>(() => loadOffsets(file));
+  const [snapGuides, setSnapGuides] = useState<{ guides: Line[]; spacings: SpacingGuide[] } | null>(null);
+  const dragSession = useRef<{ id: string; startOffset: BoardOffset; rows: FlowNode[]; scale: number } | null>(null);
   const [metrics, setMetrics] = useState<Record<string, { scrollWidth: number; scrollHeight: number }>>({});
-  const [fullHeights, setFullHeights] = useState<Record<string, boolean>>({});
+  const [clippedHeights, setClippedHeights] = useState<Record<string, boolean>>({});
   const [interactMode, setInteractMode] = useState(false),
     [focusedBoard, setFocusedBoard] = useState(''),
     [hoveredBoard, setHoveredBoard] = useState(''),
@@ -105,24 +160,23 @@ export default function CodeEditor({ file }: { file: string }) {
     [right, setRight] = useState(innerWidth >= 1024);
   const area = useRef<HTMLDivElement>(null),
     systemBody = useRef<HTMLDivElement | null>(null),
-    frames = useRef(new Map<string, HTMLIFrameElement>()),
+    frames = useRef(new Map<string, { id: string; mountId: string; el: HTMLIFrameElement }>()),
     motionTimer = useRef(0);
   const pendingSelect = useRef<Target | null>(null),
     waiting = useRef(false);
   const interact = systemOpen
     ? (interactMode || peek ? active || 'system' : null)
     : ((peek ? hoveredBoard || active : interactMode ? focusedBoard : '') || null);
-  const heightOverrides = useMemo(() => {
-    const out: Record<string, number> = {};
-    for (const [id, on] of Object.entries(fullHeights)) {
-      const h = metrics[id]?.scrollHeight;
-      if (on && h) out[id] = h;
-    }
-    return out;
-  }, [fullHeights, metrics]);
-  const rows = layout(visible, resolutions, camera.scale, heightOverrides);
-  const baseWidth = Math.max(1, ...visible.flatMap((b) => viewports(b).map((v) => v.width))),
-    fullWidth = baseWidth * camera.scale;
+  const heightOverrides = useMemo(
+    () => resolveBoardHeights(visible, resolutions, clippedHeights, metrics, state.project?.boardThumbSizes),
+    [visible, resolutions, clippedHeights, metrics, state.project?.boardThumbSizes],
+  );
+  const graph = useMemo(
+    () => flowLayout(visible, resolutions, camera.scale, heightOverrides, { lanes: allMode, offsets }),
+    [visible, resolutions, camera.scale, heightOverrides, allMode, offsets],
+  );
+  const rows = graph.nodes;
+  const overview = camera.scale < 0.35;
   const warmNext = warmBoards(rows, camera, size.width, size.height, interact);
   // Defer iframe mount/unmount swaps while actively panning so scrolling past boards never hitches.
   const warmRef = useRef<{ group: string; ids: string[] }>({ group: '', ids: [] });
@@ -130,7 +184,14 @@ export default function CodeEditor({ file }: { file: string }) {
     warmRef.current = { group, ids: warmNext };
   }
   const warm = warmRef.current.ids;
-  const allMounts = useMemo(() => [...state.mounts, ...state.elementMounts], [state.mounts, state.elementMounts]);
+  const allMounts = useMemo(
+    () => [...state.mounts, ...state.elementMounts, ...state.componentMounts],
+    [state.mounts, state.elementMounts, state.componentMounts],
+  );
+  const registerFrame = (id: string, mountId: string, el: HTMLIFrameElement | null) => {
+    if (el) frames.current.set(mountId, { id, mountId, el });
+    else frames.current.delete(mountId);
+  };
   const resetPick = () => {
     setPick(null);
     setHover(null);
@@ -152,8 +213,9 @@ export default function CodeEditor({ file }: { file: string }) {
     }
   }
   function send(id: string, type: string, detail: object = {}) {
-    const mount = allMounts.find((m) => m.id === id);
-    if (mount) frames.current.get(id)?.contentWindow?.postMessage({ ...detail, type, mountId: mount.mountId }, location.origin);
+    for (const entry of frames.current.values()) {
+      if (entry.id === id) entry.el.contentWindow?.postMessage({ ...detail, type, mountId: entry.mountId }, location.origin);
+    }
   }
   const anchorList = (id: string) => {
     const list: Omit<Target, 'boardId'>[] = [];
@@ -166,7 +228,8 @@ export default function CodeEditor({ file }: { file: string }) {
   function sync(id: string) {
     const isInteract = systemOpen ? !!(interactMode || peek) : id === interact;
     const wheel = systemOpen && soloElement !== id ? 'forward' : 'auto';
-    send(id, 'mode', { mode: isInteract ? 'interact' : 'design', wheel });
+    const cursor = !systemOpen && tool === 'comment' ? 'crosshair' : 'default';
+    send(id, 'mode', { mode: isInteract ? 'interact' : 'design', wheel, cursor });
     send(id, 'playback', { paused: (systemOpen || id === active) && paused, speed: (systemOpen || id === active) ? speed : 1 });
     send(id, 'reducedMotion', { value: reducedMotion });
     send(id, 'anchors', { nodes: anchorList(id) });
@@ -179,24 +242,42 @@ export default function CodeEditor({ file }: { file: string }) {
     setReplays((n) => n + 1);
   }
   const syncAll = useEffectEvent(() => {
-    for (const id of frames.current.keys()) sync(id);
+    const seen = new Set<string>();
+    for (const entry of frames.current.values()) {
+      if (seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      sync(entry.id);
+    }
   });
   useEffect(() => {
     syncAll();
-  }, [interact, interactMode, soloElement, systemOpen, paused, speed, reducedMotion, pick?.source, pick?.boardId, pick?.instanceHint, draft, thread, state.threads, active]);
+  }, [interact, interactMode, soloElement, systemOpen, tool, paused, speed, reducedMotion, pick?.source, pick?.boardId, pick?.instanceHint, draft, thread, state.threads, active]);
   useLayoutEffect(() => {
     if (!area.current) return;
     const observer = new ResizeObserver(([e]) => setSize({ width: e.contentRect.width, height: e.contentRect.height }));
     observer.observe(area.current);
     return () => observer.disconnect();
   }, [systemOpen]);
+  useEffect(() => {
+    setMetrics({});
+  }, [state.status.revision]);
+  useEffect(() => {
+    try {
+      const key = 'chort.code.offsets:' + file;
+      if (Object.keys(offsets).length) localStorage.setItem(key, JSON.stringify(offsets));
+      else localStorage.removeItem(key);
+    } catch { /* ignore storage quota errors */ }
+  }, [file, offsets]);
   const fittedGroup = useRef<string | null>(null);
   useEffect(() => {
     if (!size.width || !visible.length || fittedGroup.current === group) return;
     fittedGroup.current = group;
-    const scale = Math.min(1, Math.max(0.35, (size.width * 0.69) / baseWidth));
-    setCamera({ scale, x: (size.width - baseWidth * scale) / 2, y: 28 });
-  }, [group, size.width, baseWidth, visible.length]);
+    setCamera(initialCamera(visible, resolutions, heightOverrides, size, allMode));
+  }, [group, size.width, size.height, visible, resolutions, heightOverrides, allMode]);
+  function fitAll() {
+    if (!visible.length || !size.width || !size.height) return;
+    setCamera(fitCamera(visible, resolutions, heightOverrides, size, allMode));
+  }
   useEffect(() => {
     const wide = matchMedia('(min-width: 1280px)'),
       mid = matchMedia('(min-width: 1024px)');
@@ -210,19 +291,29 @@ export default function CodeEditor({ file }: { file: string }) {
       clearTimeout(motionTimer.current);
     };
   }, []);
-  function move(dx: number, dy: number, zoom: boolean, x: number, y: number) {
+  function move(dx: number, dy: number, zoom: boolean, point: { x: number; y: number } | { boardId: string; u: number; v: number }) {
     setMoving(true);
     clearTimeout(motionTimer.current);
     motionTimer.current = window.setTimeout(() => setMoving(false), 160);
     setCamera((c) =>
-      zoom ? zoomAt(c, x, y, c.scale * Math.exp(-Math.max(-250, Math.min(250, dy)) * 0.008)) : { ...c, x: c.x - dx, y: c.y - dy },
+      zoom
+        ? zoomCameraAt(
+            c,
+            c.scale * Math.exp(-Math.max(-250, Math.min(250, dy)) * 0.01),
+            visible,
+            resolutions,
+            heightOverrides,
+            { lanes: allMode, offsets },
+            point,
+          )
+        : { ...c, x: c.x - dx, y: c.y - dy },
     );
   }
   const wheel = useEffectEvent((e: WheelEvent) => {
-    if ((e.target as Element).closest('button,textarea,input,[role=dialog],.code-dock,.code-thread-pop')) return;
+    if ((e.target as Element).closest('textarea,[role=dialog],.code-thread-pop')) return;
     e.preventDefault();
     const box = area.current!.getBoundingClientRect();
-    move(e.deltaX, e.deltaY, e.metaKey || e.ctrlKey, e.clientX - box.x, e.clientY - box.y);
+    move(e.deltaX, e.deltaY, e.metaKey || e.ctrlKey, { x: e.clientX - box.x, y: e.clientY - box.y });
   });
   useEffect(() => {
     const el = area.current;
@@ -230,6 +321,67 @@ export default function CodeEditor({ file }: { file: string }) {
     el.addEventListener('wheel', wheel, { passive: false });
     return () => el.removeEventListener('wheel', wheel);
   }, [systemOpen]);
+  function handleShortcut(key: string, meta: boolean, ctrl: boolean, shift: boolean, alt: boolean) {
+    const k = key.toLowerCase();
+    if (key === 'Escape') {
+      if (draft || thread) {
+        setDraft(null);
+        setThread(null);
+      } else if (!systemOpen && interactMode && focusedBoard) {
+        setFocusedBoard('');
+        setPeek(false);
+      } else if (interactMode || peek) {
+        setInteractMode(false);
+        setFocusedBoard('');
+        setPeek(false);
+      } else if (tool !== 'select') {
+        setTool('select');
+      }
+      if (innerWidth < 1280) setLeft(false);
+      if (innerWidth < 1024) setRight(false);
+      return true;
+    }
+    if (k === 'z' && (meta || ctrl) && !shift) {
+      void state.undo();
+      return true;
+    }
+    if (meta || ctrl || alt) return false;
+    if (k === 'v' && !shift && !systemOpen) {
+      designTool('select');
+      return true;
+    }
+    if (k === 'h' && !shift && !systemOpen) {
+      designTool('hand');
+      return true;
+    }
+    if (k === 'c' && !shift && !systemOpen && live) {
+      designTool('comment');
+      return true;
+    }
+    if (k === 'i') {
+      if (interactMode) {
+        setInteractMode(false);
+        setFocusedBoard('');
+      } else if (live) {
+        setInteractMode(true);
+        if (!systemOpen) setFocusedBoard(active);
+      }
+      return true;
+    }
+    if (k === 'r') {
+      replayBoard(active);
+      return true;
+    }
+    if (k === 'p' && live) {
+      setPaused((v) => !v);
+      return true;
+    }
+    if (k === '0' && !shift && !systemOpen) {
+      fitAll();
+      return true;
+    }
+    return false;
+  }
   const keys = useEffectEvent((e: KeyboardEvent) => {
     if (e.type === 'keyup') {
       if (e.code === 'Space') setSpace(false);
@@ -248,35 +400,8 @@ export default function CodeEditor({ file }: { file: string }) {
     } else if (e.key === 'Alt') {
       e.preventDefault();
       setPeek(true);
-    } else if (e.key === 'Escape') {
-      if (draft || thread) {
-        setDraft(null);
-        setThread(null);
-      } else if (!systemOpen && interactMode && focusedBoard) {
-        setFocusedBoard('');
-        setPeek(false);
-      } else if (interactMode || peek) {
-        setInteractMode(false);
-        setFocusedBoard('');
-        setPeek(false);
-      }
-      if (innerWidth < 1280) setLeft(false);
-      if (innerWidth < 1024) setRight(false);
-    } else if (e.key.toLowerCase() === 'z' && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
-      e.preventDefault();
-      void state.undo();
-    } else if (e.key.toLowerCase() === 'i' && !e.metaKey && !e.ctrlKey) {
-      if (interactMode) {
-        setInteractMode(false);
-        setFocusedBoard('');
-      } else if (live) {
-        setInteractMode(true);
-        if (!systemOpen) setFocusedBoard(active);
-      }
-    } else if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      replayBoard(active);
-    } else if (e.key.toLowerCase() === 'p' && !e.metaKey && !e.ctrlKey && !e.altKey && live) {
-      setPaused((v) => !v);
+    } else if (handleShortcut(e.key, e.metaKey, e.ctrlKey, e.shiftKey, e.altKey)) {
+      if (e.key.toLowerCase() === 'z' && (e.metaKey || e.ctrlKey)) e.preventDefault();
     }
   });
   useEffect(() => {
@@ -297,19 +422,22 @@ export default function CodeEditor({ file }: { file: string }) {
   const receive = useEffectEvent((e: MessageEvent<FrameEvent>) => {
     if (e.origin !== location.origin || !e.data) return;
     const m = e.data,
-      mount = allMounts.find((b) => b.mountId === m.mountId);
-    if (!mount || frames.current.get(mount.id)?.contentWindow !== e.source) return;
-    const id = mount.id;
+      entry = frames.current.get(m.mountId);
+    if (!entry || entry.el.contentWindow !== e.source) return;
+    const id = entry.id;
     if (m.type === 'ready') {
       sync(id);
       return;
     }
     if (m.type === 'metrics') {
-      setMetrics((prev) =>
-        prev[id]?.scrollHeight === m.scrollHeight && prev[id]?.scrollWidth === m.scrollWidth
+      const board = boards?.find((b) => b.id === id);
+      const baseHeight = board ? (viewports(board).find((v) => v.label === resolutions[id]) ?? viewports(board)[0]).height : 900;
+      setMetrics((prev) => {
+        const scrollHeight = guardHeightMetric(prev[id]?.scrollHeight, baseHeight, m.scrollHeight);
+        return prev[id]?.scrollHeight === scrollHeight && prev[id]?.scrollWidth === m.scrollWidth
           ? prev
-          : { ...prev, [id]: { scrollWidth: m.scrollWidth, scrollHeight: m.scrollHeight } },
-      );
+          : { ...prev, [id]: { scrollWidth: m.scrollWidth, scrollHeight } };
+      });
       return;
     }
     if (m.type === 'deselect') {
@@ -327,6 +455,12 @@ export default function CodeEditor({ file }: { file: string }) {
       } else {
         if (m.down) focusBoard(id);
         setPeek(m.down);
+      }
+      return;
+    }
+    if (m.type === 'shortcut') {
+      if (!document.querySelector('[aria-modal=true],.menu')) {
+        handleShortcut(m.key, m.meta, m.ctrl, m.shift, m.alt);
       }
       return;
     }
@@ -349,9 +483,7 @@ export default function CodeEditor({ file }: { file: string }) {
         return;
       }
       if (!area.current) return;
-      const frame = frames.current.get(id)!.getBoundingClientRect(),
-        box = area.current.getBoundingClientRect();
-      move(m.dx, m.dy, m.zoom, frame.x - box.x + m.x * camera.scale, frame.y - box.y + m.y * camera.scale);
+      move(m.dx, m.dy, m.zoom, { boardId: id, u: m.x, v: m.y });
       return;
     }
     if (m.type === 'positions') {
@@ -415,8 +547,14 @@ export default function CodeEditor({ file }: { file: string }) {
     const b = boards?.find((b) => b.id === id);
     if (!b) return;
     setSystemOpen(false);
-    focusBoard(id);
-    setFlow(flowName(b));
+    if (id !== active) {
+      resetPick();
+      setPaused(false);
+      setSpeed(1);
+    }
+    setFocus(id);
+    if (interactMode) setFocusedBoard(id);
+    if (!allMode) setFlow(flowName(b));
     nav.current = { id, anchor: anchor && { ...anchor, boardId: id } };
     tickNav((i) => i + 1);
   }
@@ -425,13 +563,16 @@ export default function CodeEditor({ file }: { file: string }) {
     if (!next) return;
     const row = rows.find((r) => r.board.id === next.id);
     if (!row) return;
-    const scale = Math.max(0.35, camera.scale);
-    setCamera((c) => ({
-      ...c,
-      scale,
-      x: (size.width - baseWidth * scale) / 2,
-      y: 28 - layout(visible, resolutions, scale, heightOverrides).find((r) => r.board.id === next.id)!.y,
-    }));
+    const scale = Math.max(0.42, camera.scale);
+    const target = flowLayout(visible, resolutions, scale, heightOverrides, { lanes: allMode, offsets }).nodes.find((r) => r.board.id === next.id);
+    if (target) {
+      setCamera((c) => ({
+        ...c,
+        scale,
+        x: Math.round((size.width - target.width) / 2 - target.x),
+        y: Math.round(28 - target.y),
+      }));
+    }
     if (next.anchor) {
       pendingSelect.current = next.anchor;
       send(next.id, 'select', next.anchor);
@@ -469,6 +610,43 @@ export default function CodeEditor({ file }: { file: string }) {
     }
   }, [state.project?.trusted]);
   const selection = trusted && pick?.boardId === active ? pick : null;
+  const activeSystemItem: ActiveSystemItem | null = useMemo(() => {
+    if (!systemOpen || !active) return null;
+    const el = systemElements.find((e) => e.id === active);
+    if (el) return { item: el, kind: 'element', usage: systemUsage?.items[el.id] };
+    const cmp = systemComponents.find((c) => c.id === active);
+    if (cmp) return { item: cmp, kind: 'component', usage: systemUsage?.items[cmp.id] };
+    return null;
+  }, [systemOpen, active, systemElements, systemComponents, systemUsage]);
+  const systemBySource = useMemo(() => {
+    const map = new Map<string, ActiveSystemItem>();
+    for (const cmp of systemComponents) {
+      if (cmp.source) map.set(cmp.source, { item: cmp, kind: 'component', usage: systemUsage?.items[cmp.id] });
+    }
+    for (const el of systemElements) {
+      if (el.source && !map.has(el.source)) map.set(el.source, { item: el, kind: 'element', usage: systemUsage?.items[el.id] });
+    }
+    return map;
+  }, [systemElements, systemComponents, systemUsage]);
+  const pickedSystem: ActiveSystemItem | null = useMemo(() => {
+    if (!selection) return null;
+    const filePath = selection.source.split(':')[0] ?? '';
+    return systemBySource.get(filePath) ?? null;
+  }, [selection, systemBySource]);
+  const openSystemItem = (id: string, kind: 'element' | 'component') => {
+    resetPick();
+    setSystemOpen(true);
+    setFocusedBoard('');
+    setSelectedElement(id);
+    setFocusSystemTarget({ id, kind });
+  };
+  const canvasTagBadge = (source: string) => {
+    const filePath = source.split(':')[0] ?? '';
+    const match = systemBySource.get(filePath);
+    if (!match) return sourceLabel(source);
+    const n = match.usage?.usedBy.length ?? 0;
+    return n > 0 ? `${filePath} · ${boardCountLabel(n)}` : filePath;
+  };
   function designTool(next: Tool) {
     setTool(next);
     setInteractMode(false);
@@ -490,18 +668,19 @@ export default function CodeEditor({ file }: { file: string }) {
             resetPick();
             setSystemOpen(true);
             setFocusedBoard('');
-            if (!selectedElement && systemElements[0]) setSelectedElement(systemElements[0].id);
+            if (!selectedElement) {
+              const first = systemElements[0]?.id ?? systemComponents[0]?.id ?? null;
+              if (first) setSelectedElement(first);
+            }
           }}
           active={active}
           pick={selection}
           outlines={outlines}
           elements={systemElements}
+          components={systemComponents}
           selectedElement={active || null}
-          onSelectElement={(id) => {
-            setSystemOpen(true);
-            focusBoard(id);
-            document.getElementById(`sys-el-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          }}
+          onSelectElement={(id) => openSystemItem(id, 'element')}
+          onSelectComponent={(id) => openSystemItem(id, 'component')}
           onJumpFoundation={(id) => {
             setSystemOpen(true);
             setFocusFoundation(id);
@@ -511,7 +690,8 @@ export default function CodeEditor({ file }: { file: string }) {
             setSystemOpen(false);
             setFlow(name);
             setFocusedBoard('');
-            jump(groups.get(name)![0].id);
+            const first = name === ALL_FLOWS ? boards?.[0]?.id : groups.get(name)?.[0]?.id;
+            if (first) setFocus(first);
           }}
           select={(id, n) => jump(id, n)}
           collapse={() => setLeft(false)}
@@ -544,15 +724,18 @@ export default function CodeEditor({ file }: { file: string }) {
             />
           )}
           <SystemView
+            file={file}
             state={state}
+            boards={boards ?? []}
             elements={systemElements}
-            mounts={live ? state.elementMounts : []}
+            components={systemComponents}
+            elementMounts={live ? state.elementMounts : []}
+            componentMounts={live ? state.componentMounts : []}
+            usage={systemUsage}
             selectedId={active || null}
             onSelect={(id) => focusBoard(id)}
-            register={(id, el) => {
-              if (el) frames.current.set(id, el);
-              else frames.current.delete(id);
-            }}
+            onJumpBoard={(boardId) => jump(boardId)}
+            register={registerFrame}
             send={send}
             interact={!!(interactMode || peek)}
             onToggleInteract={() => setInteractMode((v) => !v)}
@@ -561,6 +744,8 @@ export default function CodeEditor({ file }: { file: string }) {
             onSpeed={setSpeed}
             focusFoundation={focusFoundation}
             onClearFoundation={() => setFocusFoundation(null)}
+            focusTarget={focusSystemTarget}
+            onClearFocusTarget={() => setFocusSystemTarget(null)}
             scrollRef={(el) => {
               systemBody.current = el;
             }}
@@ -569,7 +754,7 @@ export default function CodeEditor({ file }: { file: string }) {
         </div>
       ) : (
       <main
-        className={'code-canvas' + (space || tool === 'hand' ? ' can-pan' : '')}
+        className={'code-canvas' + (space || tool === 'hand' ? ' can-pan' : tool === 'comment' && !interactMode && !peek ? ' is-comment' : '')}
         ref={area}
         tabIndex={-1}
         aria-label="Code canvas"
@@ -604,29 +789,73 @@ export default function CodeEditor({ file }: { file: string }) {
         }}
       >
         <div className="code-world" style={{ transform: 'translate(' + camera.x + 'px,' + camera.y + 'px)' }}>
+          <FlowWires
+            edges={graph.edges}
+            lanes={graph.lanes}
+            bounds={graph.bounds}
+            highlight={hoveredBoard || active}
+            hoverHighlight={hoveredBoard}
+            overview={overview}
+            onSelectLane={(name) => {
+              resetPick();
+              setSystemOpen(false);
+              setFlow(name);
+              setFocusedBoard('');
+              const first = groups.get(name)?.[0]?.id;
+              if (first) setFocus(first);
+            }}
+          />
           {rows.map((r, i) => {
             const id = r.board.id,
-              current = state.mounts.find((m) => m.id === id);
+              current = state.mounts.find((m) => m.id === id),
+              thumbSize = state.project?.boardThumbSizes?.[id],
+              thumbTall = !!thumbSize && thumbSize.width === r.size.width && thumbSize.height > r.baseHeight + 4;
             return (
               <BoardView
                 key={id}
                 row={r}
                 scale={camera.scale}
-                fullWidth={fullWidth}
                 state={state}
-                origin={{ x: camera.x, y: camera.y + r.y }}
+                origin={{ x: camera.x + r.x, y: camera.y + r.y }}
                 canvas={size}
                 mount={live && warm.includes(id) ? current : undefined}
                 register={(el) => {
-                  if (el) frames.current.set(id, el);
-                  else frames.current.delete(id);
+                  if (current) registerFrame(id, current.mountId, el);
                 }}
+                tagBadge={canvasTagBadge}
                 cached={
                   state.project?.boardThumbs?.[id] ?? (i === 0 && boards?.[0].id === id ? (state.project?.thumb ?? null) : null)
                 }
-                canExpand={(metrics[id]?.scrollHeight ?? 0) > (r.views.find((v) => v.label === r.size.label)?.height ?? r.size.height) + 4}
-                fullHeight={!!fullHeights[id]}
-                toggleHeight={() => setFullHeights((prev) => ({ ...prev, [id]: !prev[id] }))}
+                canExpand={(metrics[id]?.scrollHeight ?? 0) > r.baseHeight + 4 || thumbTall}
+                fullHeight={!clippedHeights[id]}
+                toggleHeight={() => setClippedHeights((prev) => ({ ...prev, [id]: !prev[id] }))}
+                overview={overview}
+                onZoomFocus={() => jump(id)}
+                canDrag={!interactMode && !peek && tool === 'select' && !space}
+                onDragStart={() => {
+                  setMoving(true);
+                  dragSession.current = { id, startOffset: offsets[id] ?? { x: 0, y: 0 }, rows, scale: camera.scale };
+                }}
+                onDrag={(totalDx, totalDy, ctrlKey) => {
+                  const s = dragSession.current;
+                  if (!s || s.id !== id) return;
+                  const snapped = snapBoardDrag(id, s.rows, s.startOffset, s.scale, totalDx, totalDy, ctrlKey);
+                  setSnapGuides(snapped.guides.length || snapped.spacings.length ? { guides: snapped.guides, spacings: snapped.spacings } : null);
+                  setOffsets((prev) => {
+                    if (snapped.offset.x === 0 && snapped.offset.y === 0) {
+                      if (!(id in prev)) return prev;
+                      const next = { ...prev };
+                      delete next[id];
+                      return next;
+                    }
+                    return { ...prev, [id]: snapped.offset };
+                  });
+                }}
+                onDragEnd={() => {
+                  dragSession.current = null;
+                  setSnapGuides(null);
+                  setMoving(false);
+                }}
                 pick={pick?.boardId === id ? pick : null}
                 hover={hover?.boardId === id ? hover : null}
                 draft={draft?.pick.boardId === id ? draft : null}
@@ -637,12 +866,15 @@ export default function CodeEditor({ file }: { file: string }) {
                   setThread(id);
                 }}
                 setDraft={setDraft}
+                onCommentPosted={() => setTool('select')}
                 interact={interact === id}
                 canFocusInteract={interactMode && !peek && focusedBoard !== id && !moving && !space && tool !== 'hand' && live && warm.includes(id)}
                 enterInteract={() => {
                   setFocus(id);
                   setFocusedBoard(id);
-                  frames.current.get(id)?.focus();
+                  for (const entry of frames.current.values()) {
+                    if (entry.id === id) { entry.el.focus(); break; }
+                  }
                 }}
                 onHoverChange={(hovering) => setHoveredBoard((cur) => (hovering ? id : cur === id ? '' : cur))}
                 paused={paused}
@@ -654,11 +886,50 @@ export default function CodeEditor({ file }: { file: string }) {
                 resize={(resolution) => {
                   focusBoard(id);
                   setResolutions((v) => ({ ...v, [id]: resolution }));
+                  setMetrics((prev) => {
+                    if (!(id in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[id];
+                    return next;
+                  });
                   setHover(null);
                 }}
               />
             );
           })}
+          {snapGuides && (
+            <>
+              {snapGuides.guides.map((g, i) => (
+                <div
+                  key={'g' + i}
+                  className="code-snap-guide"
+                  aria-hidden
+                  style={{
+                    left: Math.min(g.x1, g.x2),
+                    top: Math.min(g.y1, g.y2),
+                    width: Math.max(1, Math.abs(g.x2 - g.x1)),
+                    height: Math.max(1, Math.abs(g.y2 - g.y1)),
+                  }}
+                />
+              ))}
+              {snapGuides.spacings.map((g, i) => (
+                <div key={'s' + i} aria-hidden>
+                  <div
+                    className="code-snap-guide"
+                    style={{
+                      left: Math.min(g.x1, g.x2),
+                      top: Math.min(g.y1, g.y2),
+                      width: Math.max(1, Math.abs(g.x2 - g.x1)),
+                      height: Math.max(1, Math.abs(g.y2 - g.y1)),
+                    }}
+                  />
+                  <span className="code-snap-pill mono" style={{ left: (g.x1 + g.x2) / 2, top: (g.y1 + g.y2) / 2 }}>
+                    {Math.round(g.value / camera.scale)}
+                  </span>
+                </div>
+              ))}
+            </>
+          )}
         </div>
         {!rows.length && (
           <div className="code-empty">
@@ -691,15 +962,16 @@ export default function CodeEditor({ file }: { file: string }) {
           <div className="code-dock" role="toolbar" aria-label="Code tools">
             {(
               [
-                ['select', MousePointer2, 'Select'],
-                ['hand', Hand, 'Hand'],
-                ['comment', MessageCircle, 'Comment'],
+                ['select', MousePointer2, 'Select', 'V'],
+                ['hand', Hand, 'Hand', 'H'],
+                ['comment', MessageCircle, 'Comment', 'C'],
               ] as const
-            ).map(([id, icon, label]) => (
+            ).map(([id, icon, label, keys]) => (
               <Action
                 key={id}
                 icon={icon}
                 label={label}
+                keys={keys}
                 pressed={tool === id && !interactMode && !peek}
                 disabled={id === 'comment' && !live}
                 onClick={() => designTool(id)}
@@ -759,14 +1031,26 @@ export default function CodeEditor({ file }: { file: string }) {
             <Action
               icon={Minus}
               label="Zoom out"
-              onClick={() => setCamera((c) => zoomAt(c, size.width / 2, size.height / 2, c.scale / 1.2))}
+              onClick={() =>
+                setCamera((c) =>
+                  zoomCameraAt(c, c.scale / 1.2, visible, resolutions, heightOverrides, { lanes: allMode, offsets }, { x: size.width / 2, y: size.height / 2 }),
+                )
+              }
             />
             <span className="mono">{Math.round(camera.scale * 100)}%</span>
             <Action
               icon={Plus}
               label="Zoom in"
-              onClick={() => setCamera((c) => zoomAt(c, size.width / 2, size.height / 2, c.scale * 1.2))}
+              onClick={() =>
+                setCamera((c) =>
+                  zoomCameraAt(c, c.scale * 1.2, visible, resolutions, heightOverrides, { lanes: allMode, offsets }, { x: size.width / 2, y: size.height / 2 }),
+                )
+              }
             />
+            <Action icon={Maximize2} label="Fit flow" keys="0" onClick={fitAll} />
+            {Object.keys(offsets).length > 0 && (
+              <Action icon={LayoutGrid} label="Reset page positions" onClick={() => setOffsets({})} />
+            )}
           </div>
         </div>
         {state.error && (
@@ -782,7 +1066,12 @@ export default function CodeEditor({ file }: { file: string }) {
           state={state}
           pick={selection}
           board={boards?.find((b) => b.id === active)}
+          boards={boards ?? []}
           systemMode={systemOpen}
+          systemItem={activeSystemItem}
+          pickedSystem={pickedSystem}
+          onJumpBoard={(boardId) => jump(boardId)}
+          onOpenSystemItem={openSystemItem}
           forced={forced}
           force={(s) => {
             setForced(s);

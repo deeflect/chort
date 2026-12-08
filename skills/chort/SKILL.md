@@ -52,3 +52,4 @@ Use the chort MCP server. A call without `fileId` uses the session or editor foc
 - `export({nodes: {[id]: [{format: "png", scale: "2x"}]}})` or `export({combinedPdf: [id1, id2]})`; `get_tokens` returns JSON, CSS, Tailwind or shadcn (`:root` + `@theme inline`).
 - `list_checkpoints` and `restore_checkpoint` recover an earlier turn. Core writes accept `expectedRev` for multi-agent conflict checks. If the person presses Stop, reads still work while writes wait for direction.
 - More topics: `get_guide({topic: "media"})` for video layers, shader fills and video export; `get_guide({topic: "mobile-status-bar"})`; `get_guide({topic: "migrate-paper"})` (and `import_paper`) for migrating Paper designs.
+- Hit a chort bug or limitation? Call `report_issue({title, description})` to draft a report, show it to the person, and only file or share the GitHub issue link after they approve.

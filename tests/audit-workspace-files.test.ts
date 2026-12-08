@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createEvents } from '../src/core/events.ts';
 import { createWorkspaceState } from '../src/core/workspace/state.ts';
 import { createFiles } from '../src/core/workspace/files.ts';
@@ -89,4 +90,13 @@ test('duplicate filters relative to the bundle, not ancestor directories named d
   const copy = await files.duplicate('Alpha.chort');
   expect(copy.file).toBe('Alpha copy.chort');
   expect(await stat(join(root, copy.file, '.cache')).then(() => true, () => false)).toBe(false);
+});
+
+test('createCode auto-increments colliding names like Untitled 2.chort-code', async () => {
+  const { files } = await setup();
+  const template = fileURLToPath(new URL('../templates/code', import.meta.url));
+  const first = await files.createCode('Untitled', template);
+  const second = await files.createCode('Untitled', template);
+  expect(first.file).toBe('Untitled.chort-code');
+  expect(second.file).toBe('Untitled 2.chort-code');
 });

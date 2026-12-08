@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Archive, ArrowUpRight, ChartColumn, ChartLine, ChartPie, Check, ChevronDown, CircleHelp, CopyPlus, Ellipsis, File, FileText, Image, Info, LayoutTemplate, Lock, PanelLeft, Pencil, PenTool, Plus, Presentation, SeparatorHorizontal, Smile, Spline, StickyNote, SwatchBook, Table, Trash2, X, type LucideIcon } from 'lucide-react';
 import type { Doc, Turn } from '../../../shared/types.ts';
 import { api } from '../../client/api.ts';
@@ -8,6 +8,7 @@ import { fileName } from '../TabBar.tsx';
 import { Field, IconButton, PlainButton, Tabs } from '../ui/controls.tsx';
 import { Glyph, LiveGlyph, useHeld } from '../ui/glyph/Glyph.tsx';
 import { Menu } from '../ui/Menu.tsx';
+import { PANEL_BOUNDS, ResizeHandle, setPanelLayout, usePanelLayout } from '../ui/PanelResize.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { addDividerArgs, childrenOf, pageItems, pageOfNode, removeDividerArgs } from './logic.ts';
 import { Layers, type RenameRequest } from './Layers.tsx';
@@ -121,6 +122,9 @@ function Pages({ doc, page, turn }: { doc: Doc; page: string; turn: Turn | null 
   const [renaming, setRenaming] = useState<string | null>(null);
   const [over, setOver] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ id: string; anchor: DOMRect } | null>(null);
+  const { pagesHeight } = usePanelLayout();
+  const sectionRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const items = pageItems(doc);
   // Drag positions and the last-page guard count normal pages only; the Archive page sits last and never moves.
   const pages = items.flatMap(item => item.kind === 'page' && !item.page.archive ? [item.page] : []);
@@ -159,7 +163,11 @@ function Pages({ doc, page, turn }: { doc: Doc; page: string; turn: Turn | null 
   }
 
   const target = menu && doc.pages[menu.id];
-  return <section className="panel-section pages" aria-labelledby="pages-title">
+  const maxListHeight = () => {
+    const body = sectionRef.current?.parentElement;
+    return body ? Math.min(PANEL_BOUNDS.pages.max, Math.max(PANEL_BOUNDS.pages.default, body.clientHeight - 140)) : PANEL_BOUNDS.pages.max;
+  };
+  return <section ref={sectionRef} className="panel-section pages" aria-labelledby="pages-title">
     <div className="section-head">
       <h2 id="pages-title" className="section-title">Pages</h2>
       <Tooltip label="Add page"><IconButton icon={Plus} label="Add page" onClick={async () => {
@@ -173,7 +181,7 @@ function Pages({ doc, page, turn }: { doc: Doc; page: string; turn: Turn | null 
         }
       }} /></Tooltip>
     </div>
-    <div className="page-list">
+    <div ref={listRef} className="page-list" style={pagesHeight !== null ? { maxHeight: pagesHeight } : undefined}>
       {items.map(entry => {
         if (entry.kind === 'divider') return <div key={entry.id} className="page-divider" role="separator" tabIndex={0} aria-label="Divider"
           onContextMenu={event => { event.preventDefault(); open(entry.id, new DOMRect(event.clientX, event.clientY, 0, 0)); }}
@@ -225,6 +233,17 @@ function Pages({ doc, page, turn }: { doc: Doc; page: string; turn: Turn | null 
     ]} /> : doc.dividers[menu.id] && <Menu anchor={menu.anchor} label="Divider" onClose={() => setMenu(null)} items={[
       { label: 'Remove divider', icon: Trash2, onSelect: () => void run({ name: 'arrangePages', args: removeDividerArgs(doc, menu.id) }) },
     ]} />)}
+    <ResizeHandle
+      axis="y"
+      side="bottom"
+      label="Resize pages list"
+      value={pagesHeight ?? PANEL_BOUNDS.pages.default}
+      min={PANEL_BOUNDS.pages.min}
+      max={maxListHeight}
+      onStart={() => listRef.current?.getBoundingClientRect().height ?? PANEL_BOUNDS.pages.default}
+      onChange={(next, commit) => setPanelLayout({ pagesHeight: next }, commit)}
+      onReset={() => setPanelLayout({ pagesHeight: null })}
+    />
   </section>;
 }
 
@@ -250,7 +269,8 @@ function Lower({ file, doc, page, selection, turn, rename }: { file: string; doc
 
 export function LeftPanel({ over, onCollapse, rename }: { over: boolean; onCollapse: () => void; rename?: RenameRequest }) {
   const { file, doc, page, selection, turn, error } = useEditor();
-  return <aside className={`panel panel-left${over ? ' is-over' : ''}`} aria-label="File">
+  const { leftWidth } = usePanelLayout();
+  return <aside className={`panel panel-left${over ? ' is-over' : ''}`} style={{ width: leftWidth }} aria-label="File">
     <div className="panel-header file-header">
       <span className="file-tile" aria-hidden><File size={14} strokeWidth={1.5} /></span>
       <FileName file={file} />
@@ -262,6 +282,16 @@ export function LeftPanel({ over, onCollapse, rename }: { over: boolean; onColla
       {doc && page && <Lower file={file} doc={doc} page={page} selection={selection} turn={turn} rename={rename} />}
     </div>
     <Status file={file} doc={doc} turn={turn} error={error} />
+    <ResizeHandle
+      axis="x"
+      side="end"
+      label="Resize left panel"
+      value={leftWidth}
+      min={PANEL_BOUNDS.left.min}
+      max={PANEL_BOUNDS.left.max}
+      onChange={(next, commit) => setPanelLayout({ leftWidth: next }, commit)}
+      onReset={() => setPanelLayout({ leftWidth: PANEL_BOUNDS.left.default })}
+    />
   </aside>;
 }
 

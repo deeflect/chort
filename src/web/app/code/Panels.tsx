@@ -1,43 +1,32 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
   Code2,
-  Component,
   FileCode2,
   FolderOpen,
   GitFork,
-  Layers,
-  Palette,
+  LayoutGrid,
   PanelLeftClose,
   Pencil,
-  SquareRoundCorner,
   SwatchBook,
-  Timer,
-  Type,
 } from 'lucide-react';
-import type { Board, OutlineNode, SystemElement, Thread } from '../../../shared/code.ts';
+import type { Board, OutlineNode, SystemComponent, SystemElement, Thread } from '../../../shared/code.ts';
 import { api } from '../../client/api.ts';
 import { fileName } from '../TabBar.tsx';
 import { client } from '../store.ts';
 import { Button, Field, IconButton, PlainButton, SearchField, Tabs } from '../ui/controls.tsx';
 import { Glyph } from '../ui/glyph/Glyph.tsx';
 import { Menu } from '../ui/Menu.tsx';
-import { sourceLabel, type Pick } from './model.ts';
+import { PANEL_BOUNDS, ResizeHandle, setPanelLayout, usePanelLayout } from '../ui/PanelResize.tsx';
+import { ALL_FLOWS, sourceLabel, type Pick } from './model.ts';
 import { OutlineTree } from './OutlineTree.tsx';
+import { SystemIndex, type FoundationKey } from './SystemIndex.tsx';
 import { TokenField } from './TokenField.tsx';
 import type { ProjectState } from './useProject.ts';
 
 export { RightPanel } from './Inspector.tsx';
-
-export type FoundationKey = 'palette' | 'typography' | 'radius' | 'motion';
-
-const FOUNDATIONS: { id: FoundationKey; label: string; icon: typeof Palette }[] = [
-  { id: 'palette', label: 'Palette', icon: Palette },
-  { id: 'typography', label: 'Typography', icon: Type },
-  { id: 'radius', label: 'Radius', icon: SquareRoundCorner },
-  { id: 'motion', label: 'Motion', icon: Timer },
-];
+export type { FoundationKey } from './SystemIndex.tsx';
 
 type LeftProps = {
   file: string;
@@ -52,8 +41,10 @@ type LeftProps = {
   pick: Pick | null;
   select: (id: string, n?: OutlineNode) => void;
   elements: SystemElement[];
+  components: SystemComponent[];
   selectedElement: string | null;
   onSelectElement: (id: string) => void;
+  onSelectComponent: (id: string) => void;
   onJumpFoundation: (id: FoundationKey) => void;
   collapse: () => void;
   status: string;
@@ -73,8 +64,10 @@ export function LeftPanel({
   pick,
   select,
   elements,
+  components,
   selectedElement,
   onSelectElement,
+  onSelectComponent,
   onJumpFoundation,
   collapse,
   status,
@@ -85,6 +78,9 @@ export function LeftPanel({
   const [closedGroups, setClosedGroups] = useState<Set<string>>(() => new Set());
   const [menu, setMenu] = useState<DOMRect | null>(null);
   const [renaming, setRenaming] = useState(false);
+  const { leftWidth, flowsHeight } = usePanelLayout();
+  const asideRef = useRef<HTMLElement>(null);
+  const flowsRef = useRef<HTMLDivElement>(null);
   const name = fileName(file);
   const q = tokenQuery.trim().toLowerCase();
   const tokenGroups = (['Colors', 'Radius', 'Type', 'Spacing', 'Motion', 'Other'] as const)
@@ -106,8 +102,13 @@ export function LeftPanel({
       return next;
     });
 
+  const maxFlowsHeight = () => {
+    const h = asideRef.current?.clientHeight;
+    return h ? Math.min(PANEL_BOUNDS.flows.max, Math.max(PANEL_BOUNDS.flows.default, h - 260)) : PANEL_BOUNDS.flows.max;
+  };
+
   return (
-    <aside className="code-left" aria-label="Code project">
+    <aside ref={asideRef} className="code-left" style={{ width: leftWidth }} aria-label="Code project">
       <header className="code-file">
         <span className="code-file-tile" aria-hidden>
           <Code2 size={14} strokeWidth={1.5} />
@@ -171,77 +172,63 @@ export function LeftPanel({
         <div className="code-flows-head">
           <h3>Flows</h3>
         </div>
-        {[...groups].map(([g, boards]) => (
-          <PlainButton
-            key={g}
-            aria-pressed={!systemOpen && group === g}
-            className="code-row interactive"
-            onClick={() => focus(g)}
-          >
-            <GitFork size={14} strokeWidth={1.5} />
-            <span>{g}</span>
-            <small>{boards.length}</small>
-          </PlainButton>
-        ))}
+        <div ref={flowsRef} className="code-flows-list" style={flowsHeight !== null ? { maxHeight: flowsHeight } : undefined}>
+          {groups.size > 1 && (
+            <PlainButton
+              aria-pressed={!systemOpen && group === ALL_FLOWS}
+              className="code-row interactive"
+              onClick={() => focus(ALL_FLOWS)}
+            >
+              <LayoutGrid size={14} strokeWidth={1.5} />
+              <span>All flows</span>
+              <small>{[...groups.values()].reduce((n, bs) => n + bs.length, 0)}</small>
+            </PlainButton>
+          )}
+          {[...groups].map(([g, boards]) => (
+            <PlainButton
+              key={g}
+              aria-pressed={!systemOpen && group === g}
+              className="code-row interactive"
+              onClick={() => focus(g)}
+            >
+              <GitFork size={14} strokeWidth={1.5} />
+              <span>{g}</span>
+              <small>{boards.length}</small>
+            </PlainButton>
+          ))}
+        </div>
+        <ResizeHandle
+          axis="y"
+          side="bottom"
+          label="Resize flows list"
+          value={flowsHeight ?? PANEL_BOUNDS.flows.default}
+          min={PANEL_BOUNDS.flows.min}
+          max={maxFlowsHeight}
+          onStart={() => flowsRef.current?.getBoundingClientRect().height ?? PANEL_BOUNDS.flows.default}
+          onChange={(next, commit) => setPanelLayout({ flowsHeight: next }, commit)}
+          onReset={() => setPanelLayout({ flowsHeight: null })}
+        />
       </section>
       <div className="code-system-nav">
         <PlainButton aria-pressed={systemOpen} className="code-row interactive" onClick={openSystem}>
           <SwatchBook size={14} strokeWidth={1.5} />
           <span>System</span>
-          {(elements.length > 0 || state.theme.tokens.length > 0) && (
-            <small>{elements.length || state.theme.tokens.length}</small>
+          {(elements.length + components.length > 0 || state.theme.tokens.length > 0) && (
+            <small>{elements.length + components.length || state.theme.tokens.length}</small>
           )}
         </PlainButton>
       </div>
       {systemOpen ? (
-        <div className="code-scroll code-index">
-          <div className="code-index-head">Index</div>
-          <div className="code-index-group">
-            <PlainButton
-              className="code-token-head interactive"
-              aria-expanded={!closedGroups.has('idx:foundations')}
-              onClick={() => toggleGroup('idx:foundations')}
-            >
-              {closedGroups.has('idx:foundations') ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-              <Layers size={13} strokeWidth={1.5} />
-              <span>Foundations</span>
-              <small>{FOUNDATIONS.length}</small>
-            </PlainButton>
-            {!closedGroups.has('idx:foundations') &&
-              FOUNDATIONS.map(({ id, label, icon: Icon }) => (
-                <PlainButton key={id} className="code-row code-index-item interactive" onClick={() => onJumpFoundation(id)}>
-                  <Icon size={13} strokeWidth={1.5} />
-                  <span>{label}</span>
-                </PlainButton>
-              ))}
-          </div>
-          {elements.length > 0 && (
-            <div className="code-index-group">
-              <PlainButton
-                className="code-token-head interactive"
-                aria-expanded={!closedGroups.has('idx:elements')}
-                onClick={() => toggleGroup('idx:elements')}
-              >
-                {closedGroups.has('idx:elements') ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                <Component size={13} strokeWidth={1.5} />
-                <span>Elements</span>
-                <small>{elements.length}</small>
-              </PlainButton>
-              {!closedGroups.has('idx:elements') &&
-                elements.map((el) => (
-                  <PlainButton
-                    key={el.id}
-                    aria-pressed={selectedElement === el.id}
-                    className="code-row code-index-item interactive"
-                    onClick={() => onSelectElement(el.id)}
-                  >
-                    <Component size={13} strokeWidth={1.5} />
-                    <span>{el.name}</span>
-                  </PlainButton>
-                ))}
-            </div>
-          )}
-        </div>
+        <SystemIndex
+          elements={elements}
+          components={components}
+          selectedId={selectedElement}
+          closedGroups={closedGroups}
+          toggleGroup={toggleGroup}
+          onSelectElement={onSelectElement}
+          onSelectComponent={onSelectComponent}
+          onJumpFoundation={onJumpFoundation}
+        />
       ) : (
         <>
           <div className="code-switch">
@@ -288,7 +275,15 @@ export function LeftPanel({
                 )}
               </div>
             ) : (
-              <OutlineTree boards={groups.get(group) ?? []} active={active} outlines={outlines} pick={pick} select={select} />
+              <OutlineTree
+                boards={group === ALL_FLOWS ? [...groups.values()].flat() : (groups.get(group) ?? [])}
+                active={active}
+                outlines={outlines}
+                pick={pick}
+                select={select}
+                elements={elements}
+                components={components}
+              />
             )}
           </div>
         </>
@@ -300,6 +295,16 @@ export function LeftPanel({
           <Button onClick={retry}>{status === 'Trust required' ? 'Review trust' : 'Start'}</Button>
         )}
       </footer>
+      <ResizeHandle
+        axis="x"
+        side="end"
+        label="Resize project panel"
+        value={leftWidth}
+        min={PANEL_BOUNDS.left.min}
+        max={PANEL_BOUNDS.left.max}
+        onChange={(next, commit) => setPanelLayout({ leftWidth: next }, commit)}
+        onReset={() => setPanelLayout({ leftWidth: PANEL_BOUNDS.left.default })}
+      />
     </aside>
   );
 }

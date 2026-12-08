@@ -49,9 +49,9 @@ flowchart LR
 - **Cloudflare Worker (`site/worker.ts`):** `GITHUB_TOKEN` is a Wrangler secret (never in `vars`); `REPORT_LIMIT` runs before reading the request stream (capped at `6 MB`), and reporter text sanitizes `@mentions` and code-fence escapes.
 
 ## Intentional Shortcuts
-- `shortcut:` `src/core/doc/ops.ts:453` — unresolved CSS auto-placement falls back to estimated right edge until rendered bounds exist.
-- `shortcut:` `src/core/handoff.ts:115,140` — font shorthand splits on size token (ignores system-font keywords) and reads text runs against the node face.
-- `shortcut:` `src/core/worker/bridge.ts:277` — multi-page PDF export shares the largest node page size; switch to per-page PDF assembly if mixed native sizes are needed.
-- `shortcut:` `src/shared/system.ts:76` — negative spacing values are exempt from design-check token spread warnings.
-- `shortcut:` `src/web/inspect/fill.ts:18,150` — active tokens stored in module state (set by `useEditor`); hidden fill rows drop origin metadata.
-- `shortcut:` `src/web/app/home/Sidebar.tsx:110` — trailing row action stays inline until `controls.tsx` adds a trailing prop.
+- `shortcut:` `src/core/doc/ops.ts` — unresolved CSS auto-placement falls back to estimated right edge until rendered bounds exist.
+- `shortcut:` `src/core/handoff.ts` — font shorthand splits on size token (ignores system-font keywords) and reads text runs against the node face.
+- `shortcut:` `src/core/worker/bridge.ts` — multi-page PDF export shares the largest node page size; switch to per-page PDF assembly if mixed native sizes are needed.
+- `shortcut:` `src/shared/system.ts` — negative spacing values are exempt from design-check token spread warnings.
+- `shortcut:` `src/web/inspect/fill.ts` — active tokens stored in module state (set by `useEditor`); hidden fill rows drop origin metadata.
+- `shortcut:` `src/web/app/home/Sidebar.tsx` — trailing row action stays inline until `controls.tsx` adds a trailing prop.

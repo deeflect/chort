@@ -76,6 +76,22 @@ export function createStore(deps: Dependencies) {
           for (const key of Object.keys(prev)) if (!Object.hasOwn(nextMap, key)) delete target[key];
           for (const key of Object.keys(nextMap)) if (!Object.hasOwn(prev, key) || prev[key] !== nextMap[key]) target[key] = nextMap[key];
         }
+        if (patched.themes !== doc.themes) {
+          if (patched.themes === undefined) delete draft.themes;
+          else if (!doc.themes) draft.themes = structuredClone(patched.themes);
+          else {
+            for (const theme of Object.keys(doc.themes)) if (!Object.hasOwn(patched.themes, theme)) delete draft.themes![theme];
+            for (const [theme, overrides] of Object.entries(patched.themes)) {
+              const prev = Object.hasOwn(doc.themes, theme) ? doc.themes[theme] : undefined;
+              if (!prev) draft.themes![theme] = structuredClone(overrides);
+              else if (prev !== overrides) {
+                const target = draft.themes![theme];
+                for (const key of Object.keys(prev)) if (!Object.hasOwn(overrides, key)) delete target[key];
+                for (const key of Object.keys(overrides)) if (!Object.hasOwn(prev, key) || prev[key] !== overrides[key]) target[key] = overrides[key];
+              }
+            }
+          }
+        }
         if (patched.thumbnail !== doc.thumbnail) {
           if (patched.thumbnail === undefined) delete draft.thumbnail; else draft.thumbnail = patched.thumbnail;
         }

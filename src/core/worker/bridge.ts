@@ -273,40 +273,42 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         });
       },
       async captureSheet(nodeId: string, format: 'png' | 'jpg' | 'webp', scale = 1, entries: { label: string; state?: string; theme?: string }[], options: { maxLongEdge?: number } = {}): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }> {
-        if (!entries.length) throw Error('Contact sheet needs at least one state or theme');
-        const tiles: { label: string; data: string; width: number; height: number }[] = [];
-        for (const entry of entries) {
-          const box = await stage.rect(nodeId);
-          if (!box || box.width <= 0 || box.height <= 0) throw Error('Node has no rendered box');
-          const shot = await stage.capture(nodeId, 'png', scale, { ...(entry.state !== undefined ? { state: entry.state } : {}), ...(entry.theme !== undefined ? { theme: entry.theme } : {}) });
-          tiles.push({ label: entry.label, data: Buffer.from(shot.bytes).toString('base64'), width: Math.max(1, Math.round(box.width)), height: Math.max(1, Math.round(box.height)) });
-        }
-        const esc = (s: string) => s.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
-        const cols = Math.min(tiles.length, tiles[0].width > 500 ? 2 : 4);
-        const sheet = await (await browser()).newPage();
-        try {
-          await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: 1 });
-          await sheet.setContent(`<!doctype html><html><head><style>
-            * { box-sizing: border-box; margin: 0; padding: 0; }
-            body { background: #0A0A0A; color: #A1A1A1; font: 400 12px/16px ui-monospace, SFMono-Regular, Menlo, monospace; display: inline-block; padding: 32px; }
-            .grid { display: grid; grid-template-columns: repeat(${cols}, max-content); gap: 32px 24px; align-items: start; }
-            .tile { display: flex; flex-direction: column; gap: 12px; }
-            .label { width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-            .shot { border-radius: 4px; overflow: hidden; box-shadow: 0 0 0 1px #EDEDED24; background: repeating-conic-gradient(#171717 0% 25%, #101010 0% 50%) 50% / 16px 16px; display: flex; }
-            img { display: block; }
-          </style></head><body><div class="grid">${tiles.map(t => `<div class="tile"><div class="label">${esc(t.label)}</div><div class="shot"><img src="data:image/png;base64,${t.data}" width="${t.width}" height="${t.height}"></div></div>`).join('')}</div></body></html>`, { waitUntil: 'load' });
-          const rect = await sheet.evaluate(() => {
-            const b = document.body.getBoundingClientRect();
-            return { x: b.x, y: b.y, width: Math.ceil(b.width), height: Math.ceil(b.height) };
-          });
-          const maxLongEdge = options.maxLongEdge ?? 1600;
-          const ratio = Math.min(scale, maxLongEdge / Math.max(rect.width, rect.height));
-          // Render at the output density so tiles captured at scale > 1 keep their pixels instead of being upsampled from 1x.
-          await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: ratio });
-          const bytes = new Uint8Array(await sheet.screenshot({ type: format === 'jpg' ? 'jpeg' : format, clip: { ...rect, scale: 1 }, captureBeyondViewport: true }));
-          captureCount++;
-          return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, width: Math.round(rect.width * ratio), height: Math.round(rect.height * ratio) };
-        } finally { await sheet.close(); }
+        return withOp(async () => {
+          if (!entries.length) throw Error('Contact sheet needs at least one state or theme');
+          const tiles: { label: string; data: string; width: number; height: number }[] = [];
+          for (const entry of entries) {
+            const shot = await stage.capture(nodeId, 'png', scale, { ...(entry.state !== undefined ? { state: entry.state } : {}), ...(entry.theme !== undefined ? { theme: entry.theme } : {}) });
+            const box = shot.box;
+            if (!box || box.width <= 0 || box.height <= 0) throw Error('Node has no rendered box');
+            tiles.push({ label: entry.label, data: Buffer.from(shot.bytes).toString('base64'), width: Math.max(1, Math.round(box.width)), height: Math.max(1, Math.round(box.height)) });
+          }
+          const esc = (s: string) => s.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
+          const cols = Math.min(tiles.length, tiles[0].width > 500 ? 2 : 4);
+          const sheet = await (await browser()).newPage();
+          try {
+            await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: 1 });
+            await sheet.setContent(`<!doctype html><html><head><style>
+              * { box-sizing: border-box; margin: 0; padding: 0; }
+              body { background: #0A0A0A; color: #A1A1A1; font: 400 12px/16px ui-monospace, SFMono-Regular, Menlo, monospace; display: inline-block; padding: 32px; }
+              .grid { display: grid; grid-template-columns: repeat(${cols}, max-content); gap: 32px 24px; align-items: start; }
+              .tile { display: flex; flex-direction: column; gap: 12px; }
+              .label { width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+              .shot { border-radius: 4px; overflow: hidden; box-shadow: 0 0 0 1px #EDEDED24; background: repeating-conic-gradient(#171717 0% 25%, #101010 0% 50%) 50% / 16px 16px; display: flex; }
+              img { display: block; }
+            </style></head><body><div class="grid">${tiles.map(t => `<div class="tile"><div class="label">${esc(t.label)}</div><div class="shot"><img src="data:image/png;base64,${t.data}" width="${t.width}" height="${t.height}"></div></div>`).join('')}</div></body></html>`, { waitUntil: 'load' });
+            const rect = await sheet.evaluate(() => {
+              const b = document.body.getBoundingClientRect();
+              return { x: b.x, y: b.y, width: Math.ceil(b.width), height: Math.ceil(b.height) };
+            });
+            const maxLongEdge = options.maxLongEdge ?? 1600;
+            const ratio = Math.min(scale, maxLongEdge / Math.max(rect.width, rect.height));
+            // Render at the output density so tiles captured at scale > 1 keep their pixels instead of being upsampled from 1x.
+            await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: ratio });
+            const bytes = new Uint8Array(await sheet.screenshot({ type: format === 'jpg' ? 'jpeg' : format, clip: { ...rect, scale: 1 }, captureBeyondViewport: true }));
+            captureCount++;
+            return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, width: Math.round(rect.width * ratio), height: Math.round(rect.height * ratio) };
+          } finally { await sheet.close(); }
+        });
       },
       async combinedPdf(nodeIds: string[]) {
         return withOp(async () => {
@@ -326,7 +328,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         });
       },
       async interrupt() { const stale = page; page = undefined; try { await stale?.close(); } catch { /* canceled or crashed page */ } },
-      async capture(nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale = 1, options: CaptureOptions = {}): Promise<{ bytes: Uint8Array; mime: string; fallback?: string[] }> {
+      async capture(nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale = 1, options: CaptureOptions = {}): Promise<{ bytes: Uint8Array; mime: string; box?: Box; fallback?: string[] }> {
         return run(async target => {
           const doc = stagedDoc ?? published;
           const previewed = options.state !== undefined;
@@ -359,7 +361,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
               }, nodeId, scale, box.width, box.height);
               if (!svg) throw Error('SVG export requires an SVG node');
               captureCount++;
-              return { bytes: new TextEncoder().encode(svg), mime: 'image/svg+xml' };
+              return { bytes: new TextEncoder().encode(svg), mime: 'image/svg+xml', box };
             }
             if (format === 'pdf') {
               const previous = await target.evaluate(({ x, y, width, height, scale }) => {
@@ -378,12 +380,12 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
               try {
                 const bytes = await target.pdf({ width: `${box.width * scale}px`, height: `${box.height * scale}px`, printBackground: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } });
                 captureCount++;
-                return { bytes, mime: 'application/pdf' };
+                return { bytes, mime: 'application/pdf', box };
               } finally { await target.evaluate(old => { const world = document.getElementById('world')!; world.style.transform = old.transform; world.style.transformOrigin = old.transformOrigin; world.style.position = old.position; document.body.style.width = old.width; document.body.style.height = old.height; document.body.style.overflow = old.overflow; document.body.style.margin = old.margin; document.documentElement.style.overflow = old.htmlOverflow; }, previous); }
             }
             const bytes = await shoot(target, box, format, scale, options);
             captureCount++;
-            return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, ...(fallback.length ? { fallback } : {}) };
+            return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, box, ...(fallback.length ? { fallback } : {}) };
           } finally {
             if (previewed) await target.evaluate(() => window.chortWorker.previewState(null)).catch(() => { /* page closed or crashed */ });
             if (themed) await target.evaluate(() => window.chortWorker.previewTheme(null)).catch(() => { /* page closed or crashed */ });

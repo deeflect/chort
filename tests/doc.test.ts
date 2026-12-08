@@ -667,6 +667,74 @@ describe('token rename bindings', () => {
     await store.undo();
     expect(store.snapshot().tokens['--old']).toBe('red');
   });
+
+  it('renames token references inside component node.states and marks states touched', async () => {
+    const store = createStore({ file: 'test.chort', doc: emptyDoc() });
+    await store.commit(human, 'p', { name: 'addPage', args: { name: 'P' } });
+    const page = Object.keys(store.snapshot().pages)[0];
+    const [board, btn] = (await store.commit(human, 'b', { name: 'insertNodes', args: { parent: page, nodes: [{
+      type: 'frame', name: 'Board', styles: [], children: [
+        { type: 'frame', name: 'Button', styles: [['background-color', '#111']], component: true, states: { hover: [['background-color', 'var(--accent-old)'], ['color', '#fff']] } },
+      ],
+    }] } })).created;
+    const [inst] = (await store.commit(human, 'i', { name: 'insertInstance', args: { parent: board, component: btn } })).created;
+    await store.commit(human, 't', { name: 'setTokens', args: { set: { '--accent-old': '#ff5500' } } });
+    const renamed = await store.commit(human, 'r', { name: 'setTokens', args: { rename: { '--accent-old': '--accent-new' } } });
+    expect(renamed.touched[btn]).toContain('states');
+    expect(store.snapshot().nodes[btn].states?.hover).toEqual([['background-color', 'var(--accent-new)'], ['color', '#fff']]);
+    expect(store.snapshot().nodes[inst].states?.hover).toEqual([['background-color', 'var(--accent-new)'], ['color', '#fff']]);
+    expect(store.snapshot().nodes[inst].over).toBeUndefined();
+    await store.undo();
+    expect(store.snapshot().nodes[btn].states?.hover).toEqual([['background-color', 'var(--accent-old)'], ['color', '#fff']]);
+    expect(store.snapshot().nodes[inst].states?.hover).toEqual([['background-color', 'var(--accent-old)'], ['color', '#fff']]);
+    await store.redo();
+    expect(store.snapshot().nodes[btn].states?.hover).toEqual([['background-color', 'var(--accent-new)'], ['color', '#fff']]);
+  });
+
+  it('preserves doc.themes through undo and redo for token+theme commits and theme-only edits/deletes', async () => {
+    const { apply } = await import('mutative');
+    let mirror = emptyDoc();
+    const store = createStore({ file: 'test.chort', doc: emptyDoc(), afterPublish: commit => { mirror = apply(mirror, commit.patches); } });
+
+    // (a) setTokens commit adding a token + theme override for that token
+    await store.commit(human, 't1', { name: 'setTokens', args: { set: { '--bg': '#ffffff', '--fg': '#111111' }, themes: { dark: { '--bg': '#000000', '--fg': '#eeeeee' } } } });
+    expect(store.snapshot().tokens).toEqual({ '--bg': '#ffffff', '--fg': '#111111' });
+    expect(store.snapshot().themes).toEqual({ dark: { '--bg': '#000000', '--fg': '#eeeeee' } });
+    expect(mirror).toEqual(store.snapshot());
+
+    await store.undo();
+    expect(store.snapshot().tokens).toEqual({});
+    expect(store.snapshot().themes).toBeUndefined();
+    expect('themes' in store.snapshot()).toBe(false);
+    expect(mirror).toEqual(store.snapshot());
+    validate(store.snapshot());
+
+    await store.redo();
+    expect(store.snapshot().tokens).toEqual({ '--bg': '#ffffff', '--fg': '#111111' });
+    expect(store.snapshot().themes).toEqual({ dark: { '--bg': '#000000', '--fg': '#eeeeee' } });
+    expect(mirror).toEqual(store.snapshot());
+    validate(store.snapshot());
+
+    // (b) theme-only edit, override removal, and whole-theme deletion
+    await store.commit(human, 't2', { name: 'setTokens', args: { themes: { dark: { '--bg': '#121212', '--fg': null } } } });
+    expect(store.snapshot().themes).toEqual({ dark: { '--bg': '#121212' } });
+    await store.undo();
+    expect(store.snapshot().themes).toEqual({ dark: { '--bg': '#000000', '--fg': '#eeeeee' } });
+    expect(mirror).toEqual(store.snapshot());
+    await store.redo();
+    expect(store.snapshot().themes).toEqual({ dark: { '--bg': '#121212' } });
+    expect(mirror).toEqual(store.snapshot());
+
+    await store.commit(human, 't3', { name: 'setTokens', args: { themes: { dark: null } } });
+    expect(store.snapshot().themes).toBeUndefined();
+    await store.undo();
+    expect(store.snapshot().themes).toEqual({ dark: { '--bg': '#121212' } });
+    expect(mirror).toEqual(store.snapshot());
+    await store.redo();
+    expect(store.snapshot().themes).toBeUndefined();
+    expect(mirror).toEqual(store.snapshot());
+    validate(store.snapshot());
+  });
 });
 
 describe('node export settings', () => {

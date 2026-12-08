@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CircleAlert, Copy, Check, FileText, Image, Lock, Monitor, TriangleAlert, X } from 'lucide-react';
 import type { ReportInput, SystemInfo } from '../../../../shared/api.ts';
+import { CHORT_REPO_URL, githubIssueUrl } from '../../../../shared/report.ts';
 import { Button, Field, IconButton, Switch, TextArea, useCopy } from '../controls.tsx';
 import { Dialog } from '../Dialog.tsx';
 import { Glyph } from '../glyph/Glyph.tsx';
@@ -39,6 +40,11 @@ export function ReportDialog({ send, system, loadLogs, capture, crash, onClose }
     send(input()).then(result => { setRef(result.ref); setPhase('sent'); }, () => setPhase('failed'));
   };
   const asText = [text.trim(), email.trim() && `Email: ${email.trim()}`, system && systemLine(system), crash && `Crash:\n${crash}`, logs && logText && `Logs:\n${logText}`].filter(Boolean).join('\n\n');
+  const issueHref = githubIssueUrl({
+    title: text.trim().split('\n')[0]?.slice(0, 120),
+    body: [text.trim(), system && `**System:** ${systemLine(system)}`].filter(Boolean).join('\n\n'),
+    labels: ['bug'],
+  });
 
   if (phase === 'sent') return <Dialog label="Report a bug" className="shortcuts report" onClose={onClose}>
     <div className="report-head is-plain"><IconButton icon={X} label="Close" onClick={onClose} /></div>
@@ -46,6 +52,7 @@ export function ReportDialog({ send, system, loadLogs, capture, crash, onClose }
       <span className="report-sent-glyph"><Glyph state="done" size={64} /></span>
       <div className="report-sent-copy"><h2 className="report-sent-title">Report sent</h2><p className="report-sent-sub">Thanks. That helps more than you'd think</p></div>
       <span className="report-ref mono">Ref {ref}</span>
+      <a className="report-view interactive" href={CHORT_REPO_URL} target="_blank" rel="noopener">Star chort on GitHub</a>
     </div>
     <div className="report-foot is-end"><Button variant="primary" className="report-primary" autoFocus onClick={onClose}>Done</Button></div>
   </Dialog>;
@@ -90,7 +97,7 @@ export function ReportDialog({ send, system, loadLogs, capture, crash, onClose }
       </div>
       : <div className="report-foot">
         <Lock size={14} strokeWidth={1.5} className="report-dim" aria-hidden />
-        <span className="report-note">Private</span>
+        <span className="report-note">Private · <a className="report-view interactive" href={issueHref} target="_blank" rel="noopener">or open on GitHub</a></span>
         <Button className="report-quiet" onClick={onClose}>Cancel</Button>
         <button type="button" className={`button button-primary interactive report-primary${sending ? ' is-sending' : ''}`} disabled={!text.trim()} onClick={submit}>
           {sending && <Glyph state="working" size={16} />}

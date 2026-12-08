@@ -1,5 +1,5 @@
 import { execFile, fork, type ChildProcess } from 'node:child_process';
-import { access, readFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { homedir } from 'node:os';
 import { searchDirs } from '../connect.ts';
@@ -9,12 +9,50 @@ import { identity } from './manifest.ts';
 import type { ApprovedBundle } from './runner.ts';
 import { digest } from './source.ts';
 
-type Session = { revision?:number; child?: ChildProcess; ready: Promise<string>; origin?: string; error: string | null; rootStamp: string; bundles: Map<string,ApprovedBundle> };
+type Session = { revision?:number; child?: ChildProcess; ready: Promise<string>; origin?: string; error: string | null; rootStamp: string; depsStamp?: string; toolRoot?: string; bundles: Map<string,ApprovedBundle> };
+async function readDepsStamp(dir: string) {
+  const parts = await Promise.all(['package.json', 'package-lock.json', 'node_modules/.package-lock.json'].map(async rel => {
+    const s = await stat(join(dir, rel)).catch(() => null);
+    return s?.isFile() ? `${rel}:${s.size}:${Math.trunc(s.mtimeMs)}` : '';
+  }));
+  return parts.join('|');
+}
 export function createRuntimes(parents: string[]) {
   const sessions = new Map<string,Session>();
+  const installs = new Map<string,Promise<void>>();
   const run = promisify(execFile);
   const key = (dir: string) => digest(dir).slice(0,24);
   const runner = import.meta.url.endsWith('.ts') ? './runner.ts' : './code-runner.mjs';
+  async function ensureInstalled(toolRoot: string) {
+    const hasVite = () => access(join(toolRoot,'node_modules/vite/package.json')).then(() => true, () => false);
+    if (await hasVite()) return;
+    const inflight = installs.get(toolRoot);
+    if (inflight) { await inflight; return; }
+    const job = (async () => {
+      const cacheDir = join(toolRoot, '.cache'), lockDir = join(cacheDir, 'npm-ci.lock');
+      await mkdir(cacheDir, { recursive: true });
+      const deadline = Date.now() + 120_000;
+      let locked = false;
+      while (!locked) {
+        try { await mkdir(lockDir); locked = true; }
+        catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+          const info = await stat(lockDir).catch(() => null);
+          if (info && Date.now() - info.mtimeMs > 180_000) { await rm(lockDir, { recursive: true, force: true }).catch(() => {}); continue; }
+          if (Date.now() > deadline) throw Error('Timed out waiting for concurrent npm install');
+          await new Promise(r => setTimeout(r, 250));
+          if (await hasVite()) return;
+        }
+      }
+      try {
+        if (!await hasVite()) {
+          await run('npm', ['ci','--include=dev','--ignore-scripts','--no-audit','--no-fund'], { cwd: toolRoot, timeout: 120000, env: { ...process.env, PATH: searchDirs(process.env,homedir()).join(delimiter) } });
+        }
+      } finally { await rm(lockDir, { recursive: true, force: true }).catch(() => {}); }
+    })();
+    installs.set(toolRoot, job);
+    try { await job; } finally { if (installs.get(toolRoot) === job) installs.delete(toolRoot); }
+  }
   async function launch(root: string, session: Session, dir: string, stamp: string) {
     if (await identity(root) !== session.rootStamp) throw Error('Trusted project directory was replaced');
     const version = await readFile(join(root,'node_modules/vite/package.json'),'utf8')
@@ -23,9 +61,9 @@ export function createRuntimes(parents: string[]) {
     const toolRoot = root === dir || version.startsWith('8.') ? root : dir;
     const toolStamp = toolRoot === root ? session.rootStamp : stamp;
     if (await identity(toolRoot) !== toolStamp) throw Error('Trusted tool directory was replaced');
-    if (!await access(join(toolRoot,'node_modules/vite/package.json')).then(() => true, () => false)) {
-      await run('npm', ['ci','--include=dev','--ignore-scripts','--no-audit','--no-fund'], { cwd: toolRoot, timeout: 120000, env: { ...process.env, PATH: searchDirs(process.env,homedir()).join(delimiter) } });
-    }
+    await ensureInstalled(toolRoot);
+    session.toolRoot = toolRoot;
+    session.depsStamp = await readDepsStamp(toolRoot);
     const child = fork(fileURLToPath(new URL(runner,import.meta.url)), [], {
       cwd: root, execArgv: runner.endsWith('.ts') ? ['--experimental-strip-types'] : [],
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore','ignore','pipe','ipc'],
@@ -64,7 +102,14 @@ export function createRuntimes(parents: string[]) {
     async start(root: string, dir: string, rootStamp: string, stamp: string) {
       const bundle = key(dir);
       let s = sessions.get(root);
-      if (s && s.rootStamp !== rootStamp) { await stop(root); s = undefined; }
+      if (s) {
+        const prev = s;
+        const stale = prev.rootStamp !== rootStamp || (prev.toolRoot && prev.depsStamp !== undefined && await readDepsStamp(prev.toolRoot) !== prev.depsStamp);
+        if (stale) {
+          if (sessions.get(root) === prev) await stop(root);
+          s = sessions.get(root);
+        }
+      }
       if (!s) {
         s = { ready: Promise.resolve(''), error: null, rootStamp, bundles: new Map([[bundle,{dir,stamp}]]) };
         sessions.set(root,s);

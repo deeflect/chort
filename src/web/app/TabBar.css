@@ -13,10 +13,18 @@
 .tab-home.is-active { background: var(--color-chip); box-shadow: var(--shadow-chip); }
 .tab-home.is-active .glyph { color: var(--color-fg); }
 
-.tabstrip { display: flex; align-items: center; gap: var(--spacing-1); flex: 1; min-width: 0; height: 100%; }
+.tabstrip-wrap { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; height: 100%; }
+.tabstrip {
+  display: flex; align-items: center; gap: var(--spacing-1); flex: 1; min-width: 0; height: 100%;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain;
+}
+.tabstrip::-webkit-scrollbar { display: none; }
+.tabstrip.is-fade-left { mask-image: linear-gradient(to right, transparent 0, #000 32px, #000 100%); } /* edge fade cues more tabs left */
+.tabstrip.is-fade-right { mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 32px), transparent 100%); } /* edge fade cues more tabs right */
+.tabstrip.is-fade-left.is-fade-right { mask-image: linear-gradient(to right, transparent 0, #000 32px, #000 calc(100% - 32px), transparent 100%); } /* edge fade on both ends */
 
 .tab {
-  display: flex; align-items: center; gap: var(--spacing-2); flex: 0 1 160px; min-width: 0; height: var(--container-row); /* off-scale: locked tab width */
+  display: flex; align-items: center; gap: var(--spacing-2); flex: 0 0 160px; min-width: 0; height: var(--container-row); /* off-scale: locked tab width */
   padding: 0 6px 0 var(--spacing-2); border-radius: var(--radius-md); color: var(--color-fg-2); /* off-scale: 6px trailing inset for the close button */
 }
 .tab-icon { display: flex; flex: none; color: var(--color-fg-3); }
@@ -30,15 +38,24 @@
 .tab.is-active { background: var(--color-chip); box-shadow: var(--shadow-chip); color: var(--color-fg); }
 .tab.is-active .tab-icon, .tab.is-active .tab-close { color: var(--color-fg-2); }
 
-.tab-overflow { position: relative; display: flex; flex: none; }
-.tab-overflow-mark {
-  position: absolute; top: var(--spacing-1); right: var(--spacing-1); width: var(--container-dot); height: var(--container-dot); border-radius: 3px; /* off-scale: 3px radius rounds the 6px dot */
-  background: var(--color-mark); pointer-events: none;
+.tab-scroll-btn { position: absolute; top: 50%; transform: translateY(-50%); z-index: var(--z-overlay); display: flex; align-items: center; }
+.tab-scroll-btn.is-left { left: 0; }
+.tab-scroll-btn.is-right { right: 0; }
+.tab-scroll-btn .icon-button {
+  width: var(--container-small); height: var(--container-small); border-radius: var(--radius-sm);
+  background: var(--color-raised); box-shadow: var(--shadow-line-strong); color: var(--color-fg-2);
 }
+
+.tab-scroll-rail { position: absolute; left: 0; right: 0; bottom: var(--line-width); height: 2px; pointer-events: none; } /* 2px horizontal scroll position cue */
+.tab-scroll-thumb {
+  position: absolute; top: 0; height: 100%; border-radius: var(--radius-pill);
+  background: var(--color-line-strong); transition: background-color var(--duration-fast) var(--ease);
+}
+.tabstrip-wrap:hover .tab-scroll-thumb { background: var(--color-fg-3); }
 
 /* Desktop shell (hiddenInset title bar): clear the traffic lights and drag the window by the empty bar. */
 .app.is-desktop { --window-controls: 70px; } /* 14px inset + 52px lights + 4px, so 18px to the glyph */
 /* Bare editor (no tab bar): an empty strip the tab bar's height keeps the traffic lights off the editor. */
 .app.is-desktop:not(:has(> .tabbar))::before { content: ''; flex: none; height: 40px; -webkit-app-region: drag; } /* tab bar height, matches the macOS title bar */
 .is-desktop .tabbar { -webkit-app-region: drag; }
-.is-desktop .tabbar :is(button, [role="tab"], input) { -webkit-app-region: no-drag; }
+.is-desktop .tabbar :is(button, [role="tab"], input), .is-desktop .tabstrip-wrap.is-overflow .tabstrip { -webkit-app-region: no-drag; }

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setupUpdates } from './updates.mjs';
-import { menuTemplate, readMenuState, rendererOwnsShortcut } from './menu.mjs';
+import { allowExternalOpen, menuTemplate, readMenuState, rendererOwnsShortcut } from './menu.mjs';
 import { acquireWorkspaceLock, releaseWorkspaceLock } from './lock.mjs';
 import { closeCore } from './close.mjs';
 import { createCoreLog } from './core-log.mjs';
@@ -45,6 +45,12 @@ else {
   app.on('activate', () => show());
   app.on('before-quit', event => { if (server) { event.preventDefault(); closeServer(() => app.quit()); } });
   app.whenReady().then(() => {
+    app.setAboutPanelOptions({
+      applicationName: 'chort',
+      applicationVersion: app.getVersion(),
+      credits: 'Made by Dee · deeflect.com\nAgents draw. You direct',
+      copyright: 'Copyright © 2026 Dee · AGPL-3.0',
+    });
     mkdirSync(workspace, { recursive: true });
     if (!claimWorkspace()) return;
     ipcHandlers();
@@ -229,8 +235,19 @@ function show() {
   });
   // Besides web links, only the two MCP install links Settings → Agents builds (src/core/agents.ts apps).
   const external = target => { if (/^(https?|mailto):|^cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?|^vscode:mcp\/install\?/.test(target)) void shell.openExternal(target); };
-  win.webContents.setWindowOpenHandler(({ url: target }) => { if (!appPage(target)) external(target); return { action: 'deny' }; });
+  const boardFrame = target => target === 'about:blank' || appPage(target) || /^http:\/\/127\.0\.0\.1:\d+\/__(?:board|element|component)\/[\w-]+(?:\?.*)?$/.test(target);
+  win.webContents.setWindowOpenHandler(({ url: target, referrer }) => {
+    if (allowExternalOpen(target, referrer?.url, appPage, win.webContents.getURL())) external(target);
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', event => { if (!appPage(event.url)) { event.preventDefault(); external(event.url); } });
+  win.webContents.on('will-frame-navigate', details => {
+    if (details.isMainFrame) return;
+    const parentUrl = details.frame?.parent?.url ?? '';
+    const isWrapper = details.frame?.parent === win.webContents.mainFrame;
+    const isBoard = appPage(parentUrl) && parentUrl.includes('/code-frame');
+    if ((isWrapper || isBoard) && !boardFrame(details.url)) details.preventDefault();
+  });
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => { if (isMainFrame && !isSameDocument) resetMenu(); });
   win.webContents.on('render-process-gone', resetMenu);
   win.webContents.on('before-input-event', (_, input) => {
@@ -265,7 +282,10 @@ function flushMenuCommands() {
 }
 
 function sendMenuCommand(id, file) {
-  if (['newFile', 'openFile', 'recent', 'workspace', 'settings', 'shortcuts', 'connectAgent', 'report'].includes(id)) {
+  if (id === 'about' && !url) { app.showAboutPanel(); return; }
+  if (id === 'githubIssues') { void shell.openExternal('https://github.com/deeflect/chort/issues'); return; }
+  if (id === 'starGithub') { void shell.openExternal('https://github.com/deeflect/chort'); return; }
+  if (['about', 'newFile', 'openFile', 'recent', 'workspace', 'settings', 'shortcuts', 'connectAgent', 'report'].includes(id)) {
     show();
     pendingMenuCommands.push([id, file]);
     flushMenuCommands();

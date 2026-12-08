@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Component, Maximize2, Minimize2, RotateCcw, SwatchBook, Timer } from 'lucide-react';
-import type { CodeMethods, SystemElement } from '../../../shared/code.ts';
-import { IconButton, PlainButton, SearchField, Segmented } from '../ui/controls.tsx';
+import { ChevronDown, ChevronRight, SwatchBook, Timer } from 'lucide-react';
+import type { Board, CodeMethods, SystemComponent, SystemElement, SystemUsage } from '../../../shared/code.ts';
+import { PlainButton, SearchField, Segmented } from '../ui/controls.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { FoundationsBand } from './FoundationsBand.tsx';
-import type { FoundationKey } from './Panels.tsx';
+import { SystemComponentCard } from './SystemComponentCard.tsx';
+import { SystemElementCard } from './SystemElementCard.tsx';
+import { groupSystemItems, type FoundationKey } from './SystemIndex.tsx';
 import type { ProjectState } from './useProject.ts';
 
 type Mount = CodeMethods['code/start']['result']['boards'][number];
-type FilterTab = 'all' | 'foundations' | 'elements';
+type FilterTab = 'all' | 'foundations' | 'elements' | 'components';
 
 const STATES = [
   { value: 'rest', label: 'Default' },
@@ -20,11 +22,17 @@ const STATES = [
 const SPEEDS = [1, 0.5, 0.25, 0.1] as const;
 
 export function SystemView({
+  file,
   state,
+  boards,
   elements,
-  mounts,
+  components,
+  elementMounts,
+  componentMounts,
+  usage,
   selectedId,
   onSelect,
+  onJumpBoard,
   register,
   send,
   interact,
@@ -34,15 +42,23 @@ export function SystemView({
   onSpeed,
   focusFoundation,
   onClearFoundation,
+  focusTarget,
+  onClearFocusTarget,
   scrollRef,
   onSoloChange,
 }: {
+  file: string;
   state: ProjectState;
+  boards: Board[];
   elements: SystemElement[];
-  mounts: Mount[];
+  components: SystemComponent[];
+  elementMounts: Mount[];
+  componentMounts: Mount[];
+  usage?: SystemUsage;
   selectedId: string | null;
   onSelect: (id: string) => void;
-  register: (id: string, el: HTMLIFrameElement | null) => void;
+  onJumpBoard: (boardId: string) => void;
+  register: (id: string, mountId: string, el: HTMLIFrameElement | null) => void;
   send: (id: string, type: string, detail?: object) => void;
   interact: boolean;
   onToggleInteract: () => void;
@@ -51,6 +67,8 @@ export function SystemView({
   onSpeed: (next: number) => void;
   focusFoundation: FoundationKey | null;
   onClearFoundation: () => void;
+  focusTarget?: { id: string; kind: 'element' | 'component' } | null;
+  onClearFocusTarget?: () => void;
   scrollRef?: (el: HTMLDivElement | null) => void;
   onSoloChange?: (id: string | null) => void;
 }) {
@@ -61,6 +79,7 @@ export function SystemView({
   const [soloId, setSoloId] = useState<string | null>(null);
   const [openFoundations, setOpenFoundations] = useState(true);
   const [openElements, setOpenElements] = useState(true);
+  const [openComponents, setOpenComponents] = useState(true);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -71,12 +90,34 @@ export function SystemView({
   const visibleElements = useMemo(() => {
     const base = soloId ? elements.filter((e) => e.id === soloId) : elements;
     if (!q) return base;
-    return base.filter((e) => e.name.toLowerCase().includes(q) || (e.source ?? e.module).toLowerCase().includes(q));
+    return base.filter(
+      (e) =>
+        e.name.toLowerCase().includes(q) ||
+        (e.group ?? '').toLowerCase().includes(q) ||
+        (e.source ?? e.module).toLowerCase().includes(q),
+    );
   }, [elements, soloId, q]);
+
+  const visibleComponents = useMemo(() => {
+    const base = soloId ? components.filter((c) => c.id === soloId) : components;
+    if (!q) return base;
+    return base.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        (c.group ?? '').toLowerCase().includes(q) ||
+        (c.source ?? c.module).toLowerCase().includes(q),
+    );
+  }, [components, soloId, q]);
+
+  const elementGroups = useMemo(() => groupSystemItems(visibleElements), [visibleElements]);
+  const componentGroups = useMemo(() => groupSystemItems(visibleComponents), [visibleComponents]);
+  const soloIsComponent = !!soloId && components.some((c) => c.id === soloId);
+  const soloIsElement = !!soloId && elements.some((e) => e.id === soloId);
 
   useEffect(() => {
     if (!focusFoundation) return;
-    setFilter((f) => (f === 'elements' ? 'all' : f));
+    setSoloId(null);
+    setFilter((f) => (f === 'elements' || f === 'components' ? 'all' : f));
     setOpenFoundations(true);
     requestAnimationFrame(() => {
       bodyRef.current?.querySelector(`#sys-${focusFoundation}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -84,10 +125,30 @@ export function SystemView({
     onClearFoundation();
   }, [focusFoundation, onClearFoundation]);
 
+  useEffect(() => {
+    if (!focusTarget) return;
+    setSoloId(null);
+    if (focusTarget.kind === 'element') {
+      setFilter((f) => (f === 'foundations' || f === 'components' ? 'all' : f));
+      setOpenElements(true);
+    } else {
+      setFilter((f) => (f === 'foundations' || f === 'elements' ? 'all' : f));
+      setOpenComponents(true);
+    }
+    requestAnimationFrame(() => {
+      const domId = focusTarget.kind === 'element' ? `sys-el-${focusTarget.id}` : `sys-cmp-${focusTarget.id}`;
+      bodyRef.current?.querySelector(`#${domId}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    onClearFocusTarget?.();
+  }, [focusTarget, onClearFocusTarget]);
+
   const applyGlobalState = (next: string) => {
     setGlobalState(next);
     setCardStates({});
     for (const el of elements) send(el.id, 'state', { state: next, scope: 'stage' });
+    for (const cmp of components) {
+      if (!cmp.states || !Object.keys(cmp.states).length) send(cmp.id, 'state', { state: next, scope: 'stage' });
+    }
   };
 
   const applyCardState = (id: string, next: string) => {
@@ -96,7 +157,8 @@ export function SystemView({
   };
 
   const showFoundations = (filter === 'all' || filter === 'foundations') && !soloId;
-  const showElements = filter === 'all' || filter === 'elements';
+  const showElements = (filter === 'all' || filter === 'elements') && !soloIsComponent;
+  const showComponents = (filter === 'components' || (filter === 'all' && components.length > 0)) && !soloIsElement;
 
   return (
     <main className="code-system" aria-label="Design system">
@@ -116,6 +178,7 @@ export function SystemView({
               { value: 'all', label: 'All' },
               { value: 'foundations', label: 'Foundations' },
               { value: 'elements', label: 'Elements' },
+              { value: 'components', label: 'Components' },
             ]}
           />
         </div>
@@ -179,93 +242,107 @@ export function SystemView({
                 <span>Elements</span>
                 <small className="mono">{elements.length}</small>
               </PlainButton>
-              {soloId && (
+              {soloIsElement && (
                 <PlainButton className="code-sys-back interactive" onClick={() => setSoloId(null)}>
                   All elements
                 </PlainButton>
               )}
             </div>
-            {openElements && (
-              <div className={`code-elements-grid${soloId ? ' is-solo' : ''}`}>
-                {visibleElements.map((el) => {
-                  const mount = mounts.find((m) => m.id === el.id);
-                  const selected = selectedId === el.id;
-                  const activeState = cardStates[el.id] ?? globalState;
-                  const stageHeight = soloId === el.id ? Math.max(360, el.height ?? 360) : (el.height ?? 192);
-                  return (
-                    <article
-                      key={el.id}
-                      id={`sys-el-${el.id}`}
-                      className={`code-element-card${selected ? ' is-selected' : ''}`}
-                      onPointerDown={() => onSelect(el.id)}
-                    >
-                      <header className="code-element-head">
-                        <div className="code-element-title">
-                          <Component size={13} strokeWidth={1.5} className="ins-icon" aria-hidden />
-                          <span>{el.name}</span>
-                        </div>
-                        <div className="code-element-controls">
-                          <div className="code-state-strip" role="group" aria-label={`${el.name} state`}>
-                            {STATES.map((s) => (
-                              <PlainButton
-                                key={s.value}
-                                className={`code-state-btn interactive${activeState === s.value ? ' is-active' : ''}`}
-                                aria-pressed={activeState === s.value}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onSelect(el.id);
-                                  applyCardState(el.id, s.value);
-                                }}
-                              >
-                                {s.label}
-                              </PlainButton>
-                            ))}
-                          </div>
-                          <Tooltip label="Replay">
-                            <IconButton
-                              icon={RotateCcw}
-                              size={12}
-                              label={`Replay ${el.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSelect(el.id);
-                                send(el.id, 'replay');
-                              }}
-                            />
-                          </Tooltip>
-                          <Tooltip label={soloId === el.id ? 'Exit solo' : 'Solo preview'}>
-                            <IconButton
-                              icon={soloId === el.id ? Minimize2 : Maximize2}
-                              size={12}
-                              label={soloId === el.id ? `Exit solo ${el.name}` : `Solo ${el.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSelect(el.id);
-                                setSoloId((prev) => (prev === el.id ? null : el.id));
-                              }}
-                            />
-                          </Tooltip>
-                        </div>
-                      </header>
-                      <div className={`code-element-stage${interact ? ' is-interactive' : ''}`} style={{ height: stageHeight }}>
-                        {mount ? (
-                          <iframe ref={(node) => register(el.id, node)} title={`${el.name} preview`} src={mount.frame} />
-                        ) : (
-                          <div className="code-frozen">
-                            <span>{state.status.running ? 'Loading…' : 'Start preview to inspect'}</span>
-                          </div>
-                        )}
+            {openElements &&
+              (visibleElements.length ? (
+                elementGroups.map(([groupName, items]) => (
+                  <div key={groupName ?? '_all'} className="code-sys-group">
+                    {groupName && (
+                      <div className="code-sys-subhead">
+                        <span>{groupName}</span>
+                        <small className="mono">{items.length}</small>
                       </div>
-                    </article>
-                  );
-                })}
-                {!visibleElements.length && (
-                  <p className="code-muted">
-                    {elements.length ? 'No matching elements' : 'Add system.elements in chort.json to preview components separately.'}
-                  </p>
-                )}
-              </div>
-            )}
+                    )}
+                    <div className={`code-elements-grid${soloId ? ' is-solo' : ''}`}>
+                      {items.map((el) => (
+                        <SystemElementCard
+                          key={el.id}
+                          element={el}
+                          mount={elementMounts.find((m) => m.id === el.id)}
+                          boards={boards}
+                          usedBy={usage?.items[el.id]?.usedBy ?? []}
+                          selected={selectedId === el.id}
+                          solo={soloId === el.id}
+                          running={state.status.running}
+                          interact={interact}
+                          activeState={cardStates[el.id] ?? globalState}
+                          onSelect={() => onSelect(el.id)}
+                          onJumpBoard={onJumpBoard}
+                          onCardState={(next) => applyCardState(el.id, next)}
+                          onToggleSolo={() => setSoloId((prev) => (prev === el.id ? null : el.id))}
+                          register={register}
+                          send={send}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="code-muted">
+                  {elements.length ? 'No matching elements' : 'Add system.elements in chort.json to preview atomic primitives.'}
+                </p>
+              ))}
+          </section>
+        )}
+
+        {showComponents && (
+          <section className="code-sys-section" aria-label="Components">
+            <div className="code-sys-heading-row">
+              <PlainButton className="code-sys-heading interactive" aria-expanded={openComponents} onClick={() => setOpenComponents((v) => !v)}>
+                {openComponents ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                <span>Components</span>
+                <small className="mono">{components.length}</small>
+              </PlainButton>
+              {soloIsComponent && (
+                <PlainButton className="code-sys-back interactive" onClick={() => setSoloId(null)}>
+                  All components
+                </PlainButton>
+              )}
+            </div>
+            {openComponents &&
+              (visibleComponents.length ? (
+                componentGroups.map(([groupName, items]) => (
+                  <div key={groupName ?? '_all'} className="code-sys-group">
+                    {groupName && (
+                      <div className="code-sys-subhead">
+                        <span>{groupName}</span>
+                        <small className="mono">{items.length}</small>
+                      </div>
+                    )}
+                    <div className="code-components-stack">
+                      {items.map((cmp) => (
+                        <SystemComponentCard
+                          key={cmp.id}
+                          file={file}
+                          component={cmp}
+                          mount={componentMounts.find((m) => m.id === cmp.id)}
+                          boards={boards}
+                          usedBy={usage?.items[cmp.id]?.usedBy ?? []}
+                          selected={selectedId === cmp.id}
+                          solo={soloId === cmp.id}
+                          running={state.status.running}
+                          interact={interact}
+                          globalState={globalState}
+                          onSelect={() => onSelect(cmp.id)}
+                          onJumpBoard={onJumpBoard}
+                          onToggleSolo={() => setSoloId((prev) => (prev === cmp.id ? null : cmp.id))}
+                          register={register}
+                          send={send}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="code-muted">
+                  {components.length ? 'No matching components' : 'Add system.components in chort.json for repeating chrome and responsive assemblies.'}
+                </p>
+              ))}
           </section>
         )}
       </div>

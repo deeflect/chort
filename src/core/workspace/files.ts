@@ -322,7 +322,7 @@ export function createFiles(deps: Deps) {
   return {
     async createCode(name: string, template: string) {
       if (!validName(name)) throw Error('Invalid file name');
-      const file = await claim('', name, undefined, CODE_SUFFIX);
+      const file = await claim('', name, i => `${name} ${i}`, CODE_SUFFIX);
       try {
         await cp(template, path(file), { recursive: true });
         await writeFile(join(path(file), '.gitignore'), 'node_modules/\ndist/\n.cache/\n');
