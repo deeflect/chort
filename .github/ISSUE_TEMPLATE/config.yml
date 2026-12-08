@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Guides & MCP setup
+    url: https://chort.design/guides
+    about: Setup walkthroughs for Claude Code, Codex, Antigravity, Cursor, and other MCP agents.
+  - name: Built by Dee (deeflect.com)
+    url: https://deeflect.com
+    about: Design-engineering working sessions and product work with chort's maker.
