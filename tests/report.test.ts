@@ -203,11 +203,16 @@ describe('MCP report_issue and GitHub issue URL', () => {
     }, 'Claude Code')).rejects.toThrow('confirmed: false first');
     expect(reportSend).not.toHaveBeenCalled();
 
+    expect(draft.next[0].args).toEqual({ title: 'Export fails on SVG', description: expect.any(String), destination: 'private', confirmed: true, draftId: draft.draftId });
     const sentRes = await registry.call('report_issue', { ...draft.next[0].args }, 'Claude Code');
     const sent = JSON.parse(sentRes.text.slice(sentRes.text.indexOf('\n') + 1));
     expect(sent).toMatchObject({ status: 'submitted', destination: 'private', ref: 'cafe42' });
     expect(reportSend).toHaveBeenCalledTimes(1);
 
+    // A GitHub draft is filed by the user opening githubUrl, so it names no follow-up call.
+    const ghDraft = JSON.parse((t => t.slice(t.indexOf('\n') + 1))((await registry.call('report_issue', { title: 'Grid snap', description: 'Toolbar toggle for grid snapping.' }, 'Codex')).text));
+    expect(ghDraft).toMatchObject({ status: 'confirmation_required', destination: 'github', githubUrl: expect.stringContaining('github.com') });
+    expect(ghDraft.next).toBeUndefined();
     const ghRes = await registry.call('report_issue', {
       title: 'Add grid snap toggle',
       description: 'Would love a quick toggle in the toolbar for grid snapping.',

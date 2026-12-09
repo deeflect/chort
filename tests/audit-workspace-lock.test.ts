@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -72,3 +72,17 @@ test('three processes racing over a stale lock: exactly one acquires and leaves 
     await rm(workspace, { recursive: true, force: true });
   }
 }, 30_000);
+
+test('force takes over a lock whose holder still looks alive', async () => {
+  const { acquireWorkspaceLock, releaseWorkspaceLock } = await import('../electron/lock.mjs');
+  const workspace = await mkdtemp(join(tmpdir(), 'chort-audit-lock-force-'));
+  const lock = join(workspace, '.chort-open');
+  try {
+    await writeFile(lock, `${process.ppid}\nchort Dev`);
+    expect(acquireWorkspaceLock(lock, process.pid, 'chort')).toEqual({ pid: process.ppid, name: 'chort Dev' });
+    expect(acquireWorkspaceLock(lock, process.pid, 'chort', { force: true })).toBeNull();
+    expect(await readFile(lock, 'utf8')).toBe(`${process.pid}\nchort`);
+    releaseWorkspaceLock(lock, process.pid);
+    expect(await readdir(workspace)).toEqual([]);
+  } finally { await rm(workspace, { recursive: true, force: true }); }
+});

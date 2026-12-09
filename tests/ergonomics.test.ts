@@ -51,7 +51,7 @@ async function setupTools() {
     check: vi.fn(async () => ({ issues: [] })),
     rect: vi.fn(async () => ({ x: 0, y: 0, width: 320, height: 180 })),
     measureContent: vi.fn(async (_id: string, axes: 'height' | 'width' | 'both') => axes === 'width' ? { width: 260, height: 180 } : axes === 'height' ? { width: 320, height: 640 } : { width: 260, height: 520 }),
-    capture: vi.fn(async () => ({ bytes: Uint8Array.from([137, 80, 78, 71]), mime: 'image/png' })),
+    capture: vi.fn(async () => ({ bytes: Uint8Array.from([137, 80, 78, 71]), mime: 'image/png', box: { x: 0, y: 0, width: 320, height: 180 } })),
     captureSheet: vi.fn(async () => ({ bytes: Uint8Array.from([137, 80, 78, 71]), mime: 'image/png', width: 680, height: 220 })),
     record: vi.fn(async (_n: string, format: string) => ({ bytes: Uint8Array.from([0]), mime: `video/${format}` })),
     close: vi.fn(async () => {}),
@@ -213,6 +213,51 @@ describe('fit_to_content & contact sheets', () => {
     } finally { await h.close(); }
   });
 
+  it('rejects a non-frame fitToContent before any commit, and turns a failed fit after the write into a warning', async () => {
+    const h = await setupTools();
+    try {
+      await h.call('open_file', { name: 'FitSafe' });
+      const boardId = json((await h.call('create_artboard', { name: 'Landing', styles: { width: '320px', height: '180px' } })).text).created[0].id as string;
+      const textId = json((await h.call('write_html', { targetNodeId: boardId, html: '<p>Hi</p>' })).text).created[0].id as string;
+      const entry = await h.open.get('FitSafe.chort');
+      const rev = entry.store.rev;
+      await expect(h.call('update_styles', { updates: [{ nodeIds: [boardId], styles: { color: 'red' } }, { nodeIds: [textId], fitToContent: 'height' }] })).rejects.toThrow(`fitToContent requires a frame node: ${textId}`);
+      expect(entry.store.rev).toBe(rev);
+
+      h.stage.measureContent.mockRejectedValueOnce(Error('Cancelled'));
+      const updated = json((await h.call('update_styles', { updates: [{ nodeIds: [boardId], styles: { color: 'blue' }, fitToContent: 'height' }] })).text);
+      expect(updated).toMatchObject({ updated: [boardId], warnings: ['fitToContent skipped: Cancelled'] });
+      expect(updated.fitted).toBeUndefined();
+      expect(Object.fromEntries(entry.store.snapshot().nodes[boardId].styles).color).toBe('blue');
+
+      h.stage.measureContent.mockRejectedValueOnce(Error('Cancelled'));
+      const wrote = json((await h.call('write_html', { targetNodeId: boardId, html: '<p>More</p>', fitToContent: 'height' })).text);
+      expect(wrote.created).toHaveLength(1);
+      expect(wrote.warnings).toContain('fitToContent skipped: Cancelled');
+    } finally { await h.close(); }
+  });
+
+  it('update_styles and set_text_content return scoped design-check warnings for what they touched', async () => {
+    const h = await setupTools();
+    try {
+      await h.call('open_file', { name: 'Warn' });
+      const boardId = json((await h.call('create_artboard', { name: 'Landing', styles: { width: '320px', height: '180px' } })).text).created[0].id as string;
+      const textId = json((await h.call('write_html', { targetNodeId: boardId, html: '<p>Hi</p>' })).text).created[0].id as string;
+      h.stage.check.mockImplementationOnce((async (_id: string, nodes?: string[]) => ({ issues: [{ rule: 'contrast', nodeId: textId, message: 'Low contrast', status: 'unchecked' }, { rule: 'spread', nodeId: textId, message: 'Many sizes' }].filter(issue => nodes?.includes(issue.nodeId)) })) as any);
+      const styled = json((await h.call('update_styles', { updates: [{ nodeIds: [textId], styles: { color: '#eee' } }] })).text);
+      expect(styled.warnings).toEqual([`[${textId}] Low contrast (unchecked)`]);
+      expect(h.stage.check).toHaveBeenLastCalledWith(boardId, [textId]);
+      h.stage.check.mockImplementationOnce((async () => ({ issues: [{ rule: 'tiny-text', nodeId: textId, message: 'Tiny text' }] })) as any);
+      expect(json((await h.call('set_text_content', { updates: [{ nodeId: textId, html: 'Hello' }] })).text).warnings).toEqual([`[${textId}] Tiny text`]);
+      const clean = json((await h.call('update_styles', { updates: [{ nodeIds: [textId], styles: { color: '#111' } }] })).text);
+      expect(clean.warnings).toBeUndefined();
+      // A component state delta does not render as the canvas stands, so it is not checked.
+      const checks = h.stage.check.mock.calls.length;
+      await h.call('update_styles', { updates: [{ nodeIds: [boardId], styles: { color: 'red' }, state: 'hover' }] }).catch(() => {});
+      expect(h.stage.check.mock.calls.length).toBe(checks);
+    } finally { await h.close(); }
+  });
+
   it('captures component state and token theme contact sheets via get_screenshot', async () => {
     const h = await setupTools();
     try {
@@ -318,8 +363,12 @@ describe('chort wait & CLI parity', () => {
 
       // chort wait wakes up on human comment (ignores agent commits)
       const since = new Date().toISOString();
+      const waitConnected = new Promise<void>(resolve => {
+        const onReq = (req: { url?: string }) => { if (req.url?.startsWith('/api')) { server.off('request', onReq); setTimeout(resolve, 50); } };
+        server.on('request', onReq);
+      });
       const waiting = runCli(['wait', 'WaitTest.chort', '--timeout', '5', '--json']);
-      await new Promise(r => setTimeout(r, 120));
+      await waitConnected;
       // Agent write should NOT wake wait:
       await h.call('rename_nodes', { updates: [{ nodeId: boardId, name: 'Hero v2' }] });
       const entry = await h.open.get('WaitTest.chort');
@@ -337,6 +386,65 @@ describe('chort wait & CLI parity', () => {
       expect(commentsOut[0].messages[0].text).toBe('Make CTA louder');
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
+      await h.close();
+    }
+  }, 15_000);
+
+  it('accepts fileId on get_guide, empty updates as no-ops, and hints maxLongEdge for maxDimension', async () => {
+    const h = await setupTools();
+    try {
+      await h.call('open_file', { name: 'NoopTest' });
+      expect((await h.call('get_guide', { fileId: 'NoopTest.chort', topic: 'media' })).text).toContain('Video layer');
+      const u = JSON.parse((await h.call('update_styles', { fileId: 'NoopTest.chort', updates: [] })).text.split('\n')[1]);
+      expect(u).toMatchObject({ updated: [] });
+      const r = JSON.parse((await h.call('rename_nodes', { fileId: 'NoopTest.chort', updates: [] })).text.split('\n')[1]);
+      expect(r).toMatchObject({ renamed: [] });
+      const i = JSON.parse((await h.call('set_image', { fileId: 'NoopTest.chort', updates: [] })).text.split('\n')[1]);
+      expect(i).toMatchObject({ updated: [] });
+      await expect(h.call('get_screenshot', { fileId: 'NoopTest.chort', nodeId: 'n1', maxDimension: 800 })).rejects.toThrow(/use "maxLongEdge"/);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('sorts files ahead of folders, validates set_notes cleanly, and encodes compare_url diffs as capped WebP', async () => {
+    const { PNG } = await import('pngjs');
+    const makePng = (w: number, h: number, r: number) => {
+      const png = new PNG({ width: w, height: h });
+      for (let i = 0; i < png.data.length; i += 4) { png.data[i] = r; png.data[i + 3] = 255; }
+      return new Uint8Array(PNG.sync.write(png));
+    };
+    const h = await setupTools();
+    try {
+      await h.call('open_file', { name: 'Design' });
+      const board = json((await h.call('create_artboard', { name: 'Landing', styles: { width: '1440px', height: '2400px' } })).text).created[0].id as string;
+      await h.call('manage_resources', { action: 'create_file', name: 'ClosedFile' });
+      await new Promise(r => setTimeout(r, 20));
+      await h.call('manage_resources', { action: 'create_folder', name: 'NewerFolder' });
+
+      const listed = json((await h.call('list_resources', {})).text).items as { id: string; type: string }[];
+      expect(listed.map(item => item.id)).toEqual(['Design.chort', 'ClosedFile.chort', 'NewerFolder']);
+
+      await expect(h.call('set_notes', { notes: [{ id: board, note: 'x'.repeat(4001) }] })).rejects.toThrow(/Note for .* exceeds 4,000 characters \(got 4001\)/);
+      await expect(h.call('set_notes', { notes: [{ id: 'brief', note: 'x'.repeat(16001) }] })).rejects.toThrow(/Brief exceeds 16,000 characters \(got 16001\)/);
+
+      const boardPng = makePng(20, 40, 255);
+      const livePng = makePng(20, 40, 0);
+      const stageWithEncode = {
+        ...h.stage,
+        capture: vi.fn(async () => ({ bytes: boardPng, mime: 'image/png', box: { x: 0, y: 0, width: 20, height: 40 } })),
+        encodeImage: vi.fn(async () => ({ data: 'UklGRg==', mimeType: 'image/webp', width: 10, height: 20 })),
+      };
+      const workers = { get: () => stageWithEncode, captureUrl: vi.fn(async () => ({ bytes: livePng, width: 20, height: 40 })) };
+      const turns = createTurns({ events: h.events, doc: f => h.open.current(f) });
+      try {
+        const reg = createToolRegistry({ files: h.files, open: h.open, focus: h.focus, turns, agents: h.agents, workers: workers as any, assets: h.assets, fonts: { info: async (family: string) => ({ family, source: 'catalogue', weights: [400], styles: ['normal'], files: [] }) } as any, exporter: h.exporter });
+        const res = await reg.call('compare_url', { fileId: 'Design.chort', nodeId: board, url: 'https://example.com' }, 'Codex');
+        expect(stageWithEncode.encodeImage).toHaveBeenCalledWith(expect.any(Uint8Array), 'webp', 1200);
+        expect(res.images).toEqual([{ data: 'UklGRg==', mimeType: 'image/webp' }]);
+        expect(json(res.text)).toMatchObject({ diffPct: 100, diffImageSize: { width: 10, height: 20 } });
+      } finally { turns.close(); }
+    } finally {
       await h.close();
     }
   });

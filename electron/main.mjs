@@ -66,8 +66,10 @@ function claimWorkspace() {
   const lock = join(workspace, '.chort-open');
   const held = acquireWorkspaceLock(lock, process.pid, app.getName());
   if (held) {
-    dialog.showMessageBoxSync({ type: 'warning', message: `${held.name} is already open`, detail: `Quit ${held.name} first; both use the files in ${workspace}.`, buttons: ['OK'] });
-    app.exit(0); return false;
+    // A reused PID can keep a dead app's lock looking live, so the person may take it over.
+    const choice = dialog.showMessageBoxSync({ type: 'warning', message: `${held.name} is already open`, detail: `Quit ${held.name} first; both use the files in ${workspace}. Open anyway only if ${held.name} is not running.`, buttons: ['Quit', 'Open anyway'], defaultId: 0, cancelId: 0 });
+    if (choice !== 1) { app.exit(0); return false; }
+    acquireWorkspaceLock(lock, process.pid, app.getName(), { force: true });
   }
   app.on('will-quit', () => releaseWorkspaceLock(lock, process.pid));
   return true;

@@ -28,8 +28,12 @@ export function createHistory(deps: { folder: string; now?: () => Date }) {
   async function saveIndex(snapshot: string) {
     await safeDir();
     const temp = join(dir, `index-${crypto.randomUUID()}.tmp`);
-    await writeFile(temp, snapshot);
-    await rename(temp, join(dir, 'index.json'));
+    try {
+      const handle = await open(temp, 'wx');
+      try { await handle.writeFile(snapshot); await handle.sync(); }
+      finally { await handle.close(); }
+      await rename(temp, join(dir, 'index.json'));
+    } catch (error) { await rm(temp, { force: true }).catch(() => {}); throw error; }
   }
   function scheduleIndex() {
     indexDirty = true;
@@ -67,8 +71,9 @@ export function createHistory(deps: { folder: string; now?: () => Date }) {
       indexDirty = false;
       try {
         await safeDir();
-        rows = JSON.parse(await safeRead(join(dir, 'index.json')));
-        if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || !/^[0-9a-f-]{36}$/.test(row.id) || !row.actor || !['human', 'agent'].includes(row.actor.kind) || typeof row.actor.id !== 'string' || typeof row.actor.name !== 'string' || typeof row.startedAt !== 'string' || typeof row.endedAt !== 'string' || typeof row.summary !== 'string' || !Number.isInteger(row.nodeCount) || row.nodeCount < 0 || typeof row.current !== 'boolean' || !Array.isArray(row.labels) || row.labels.some((label: { text?: unknown; count?: unknown }) => !label || typeof label.text !== 'string' || !Number.isInteger(label.count)) || !Array.isArray(row.nodes) || row.nodes.some((id: unknown) => typeof id !== 'string'))) throw Error('Invalid history index');
+        const parsed = JSON.parse(await safeRead(join(dir, 'index.json')));
+        if (!Array.isArray(parsed) || parsed.some(row => !row || typeof row !== 'object' || !/^[0-9a-f-]{36}$/.test(row.id) || !row.actor || !['human', 'agent'].includes(row.actor.kind) || typeof row.actor.id !== 'string' || typeof row.actor.name !== 'string' || typeof row.startedAt !== 'string' || typeof row.endedAt !== 'string' || typeof row.summary !== 'string' || !Number.isInteger(row.nodeCount) || row.nodeCount < 0 || typeof row.current !== 'boolean' || !Array.isArray(row.labels) || row.labels.some((label: { text?: unknown; count?: unknown }) => !label || typeof label.text !== 'string' || !Number.isInteger(label.count)) || !Array.isArray(row.nodes) || row.nodes.some((id: unknown) => typeof id !== 'string'))) throw Error('Invalid history index');
+        rows = parsed;
         await cleanOrphans();
       }
       catch (error) { ignoreEnoent(error); }

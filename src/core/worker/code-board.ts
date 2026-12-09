@@ -5,8 +5,14 @@ import type { Board, Steps } from '../code/manifest.ts';
 type Finding = { rule: string; detail: string; heuristic?: boolean };
 function inspectBoard(): Finding[] {
   const results: Finding[] = [];
-  const add = (rule: string, node: Element, heuristic = false) => {
-    if (results.length < 200) results.push({ rule, detail: node.closest('[data-chort-src]')?.getAttribute('data-chort-src') ?? node.tagName.toLowerCase(), heuristic });
+  const seenKeys = new Map<string, number>();
+  const label = (node: Element) => node.closest('[data-chort-src]')?.getAttribute('data-chort-src') ?? node.tagName.toLowerCase();
+  const add = (rule: string, node: Element, heuristic = false, note?: string) => {
+    const src = label(node);
+    const key = rule + '\0' + src;
+    if (seenKeys.has(key)) return;
+    seenKeys.set(key, results.length);
+    if (results.length < 200) results.push({ rule, detail: note ? `${src} (${note})` : src, heuristic });
   };
   const root = document.documentElement;
   if (root.scrollWidth > root.clientWidth + 1) add('horizontal-overflow', root);
@@ -44,37 +50,220 @@ function inspectBoard(): Finding[] {
     }
   }
   probe.remove();
+  // Low-alpha tints (bg-primary/10) lose RGB precision to 8-bit premultiplied canvas readback; widen tolerance as alpha drops.
+  const onToken = (rgba: [number, number, number, number]) => {
+    const tol = Math.min(20, Math.ceil(4 / Math.max(rgba[3], 0.1)));
+    return !tokenRgbs.length || tokenRgbs.some(([r, g, b]) => Math.abs(rgba[0]-r) <= tol && Math.abs(rgba[1]-g) <= tol && Math.abs(rgba[2]-b) <= tol);
+  };
   const luminance = (r: number, g: number, b: number) => {
     const ch = [r, g, b].map(c => c / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-    return ch[0]*0.2126 + ch[1]*0.7152 + ch[2]*0.722;
+    return ch[0]*0.2126 + ch[1]*0.7152 + ch[2]*0.0722;
   };
   const blend = (fg: [number, number, number, number], bg: [number, number, number]): [number, number, number] => {
     const a = fg[3];
     return [fg[0]*a + bg[0]*(1-a), fg[1]*a + bg[1]*(1-a), fg[2]*a + bg[2]*(1-a)];
   };
-  for (const el of document.querySelectorAll<HTMLElement>('#root *')) {
+  const hasVisibleBox = (st: CSSStyleDeclaration) => {
+    const bg = toRgba(st.backgroundColor);
+    const hasBg = !!(bg && bg[3] >= 0.05) || (st.backgroundImage && st.backgroundImage !== 'none');
+    const hasBorder = (parseFloat(st.borderTopWidth) > 0 || parseFloat(st.borderLeftWidth) > 0) && (toRgba(st.borderTopColor)?.[3] ?? 0) >= 0.05;
+    return hasBg || hasBorder;
+  };
+  const isNormalFlow = (st: CSSStyleDeclaration) =>
+    (st.position === 'static' || st.position === 'relative') && st.transform === 'none' && st.display !== 'inline' && st.display !== 'contents';
+  const hasNegMargin = (st: CSSStyleDeclaration) =>
+    parseFloat(st.marginTop) < -0.5 || parseFloat(st.marginRight) < -0.5 || parseFloat(st.marginBottom) < -0.5 || parseFloat(st.marginLeft) < -0.5;
+  const isPill = (r: number, rect: DOMRect) => r >= Math.min(rect.width, rect.height) / 2 - 2;
+
+  const rootEl = document.getElementById('root');
+  const all = [...document.querySelectorAll<HTMLElement>('#root *')];
+  const rectMap = new WeakMap<Element, DOMRect>();
+  const styleMap = new WeakMap<Element, CSSStyleDeclaration>();
+  const getBox = (el: Element) => {
+    let r = rectMap.get(el);
+    if (!r) { r = el.getBoundingClientRect(); rectMap.set(el, r); }
+    return r;
+  };
+  const getSt = (el: Element) => {
+    let s = styleMap.get(el);
+    if (!s) { s = getComputedStyle(el); styleMap.set(el, s); }
+    return s;
+  };
+  const isHiddenTree = (el: Element) => {
+    for (let p: Element | null = el; p && p !== document.body; p = p.parentElement) {
+      if (p.hasAttribute('inert')) return true;
+      const ps = getSt(p);
+      if (ps.visibility === 'hidden' || parseFloat(ps.opacity || '1') < 0.05) return true;
+    }
+    return false;
+  };
+
+  for (const el of all) {
     if (!el.getClientRects().length) continue;
-    const style = getComputedStyle(el);
-    if (el.clientWidth > 2 && el.clientHeight > 2 && el.scrollWidth > el.clientWidth + 2 &&
-        ['hidden','clip'].includes(style.overflowX) && style.textOverflow !== 'ellipsis' &&
-        !el.matches('svg,img,video,canvas,picture') && !el.closest('[aria-hidden="true"]') && el.innerText?.trim()) {
+    const style = getSt(el);
+    if (isHiddenTree(el)) continue;
+    const box = getBox(el);
+    const hiddenAria = !!el.closest('[aria-hidden="true"]');
+
+    // Broken visible images fail hard.
+    if (el.tagName === 'IMG' && !hiddenAria && (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth === 0) {
+      add('broken-image', el);
+    }
+
+    // Horizontal or vertical text clipping inside overflow:hidden/clip (exempts ellipsis & line-clamp).
+    const isMedia = el.matches('svg,img,video,canvas,picture');
+    const lineClamped = parseInt(style.webkitLineClamp || '', 10) > 0;
+    const clipX = el.clientWidth > 2 && el.scrollWidth > el.clientWidth + 2 && ['hidden','clip'].includes(style.overflowX) && style.textOverflow !== 'ellipsis';
+    const clipY = el.clientHeight > 2 && el.scrollHeight > el.clientHeight + 2 && ['hidden','clip'].includes(style.overflowY) && !lineClamped;
+    if ((clipX || clipY) && !isMedia && !hiddenAria && el.innerText?.trim()) {
       add('clipped-content', el, true);
     }
+
+    // Normal-flow child escaping a bounded parent card/container.
+    const parent = el.parentElement;
+    if (parent && parent !== rootEl && parent !== document.body && !hiddenAria && box.width > 2 && box.height > 2 &&
+        (style.position === 'static' || style.position === 'relative') && style.transform === 'none' && !hasNegMargin(style)) {
+      const ps = getSt(parent);
+      const pr = getBox(parent);
+      const scrollX = /(auto|scroll)/.test(ps.overflowX);
+      const scrollY = /(auto|scroll)/.test(ps.overflowY);
+      const clipParent = ['hidden','clip'].includes(ps.overflowX) || ['hidden','clip'].includes(ps.overflowY);
+      const bounded = clipParent || hasVisibleBox(ps) || ps.display.includes('flex') || ps.display.includes('grid');
+      if (bounded && pr.width > 2 && pr.height > 2 && !(isMedia && clipParent)) {
+        const overX = !scrollX ? Math.max(box.right - pr.right, pr.left - box.left) : 0;
+        const overY = !scrollY && (clipParent || hasVisibleBox(ps)) ? Math.max(box.bottom - pr.bottom, pr.top - box.top) : 0;
+        const over = Math.max(overX, overY);
+        if (over > 1.5 && !(clipX || clipY)) {
+          add('container-overflow', el, true, `escapes parent by ${Math.round(over)}px`);
+        }
+      }
+    }
+
+    // Concentric nested corner radius: inner radius should not exceed outerRadius - inset.
+    if (parent && parent !== rootEl && parent !== document.body && !hiddenAria && box.width > 8 && box.height > 8 && hasVisibleBox(style)) {
+      const ps = getSt(parent);
+      const pr = getBox(parent);
+      const outerR = parseFloat(ps.borderTopLeftRadius);
+      const innerR = parseFloat(style.borderTopLeftRadius);
+      if (outerR >= 8 && innerR >= 4 && hasVisibleBox(ps) && !isPill(outerR, pr) && !isPill(innerR, box)) {
+        const dx = box.left - pr.left, dy = box.top - pr.top;
+        if (dx >= 2 && dx <= 32 && dy >= 2 && dy <= 32) {
+          const inset = Math.min(dx, dy);
+          if (inset < outerR && innerR > outerR - inset + 3) {
+            add('concentric-radius', el, true, `inner ${Math.round(innerR)}px > outer ${Math.round(outerR)}px - ${Math.round(inset)}px inset`);
+          }
+        }
+      }
+    }
+
+    // Accessible name & minimum interactive target size.
     if (el.matches('button,a[href],input:not([type=hidden]),select,textarea,[role=button]')) {
       const labelled = el.getAttribute('aria-labelledby')?.split(/\s+/).map(id => document.getElementById(id)?.textContent).join('').trim();
       const labels = (el as HTMLInputElement).labels;
       if (!(labelled || el.getAttribute('aria-label')?.trim() || el.textContent?.trim() || el.title || el.getAttribute('alt') || (labels && [...labels].some(l => l.textContent?.trim())))) add('accessible-name',el);
     }
+    if (!hiddenAria && style.display !== 'inline' && el.matches('button,input:not([type=hidden]):not([type=checkbox]):not([type=radio]),select,[role=button],[role=switch],[role=tab]') && box.width > 2 && box.height > 2 && (box.width < 24 || box.height < 24)) {
+      add('cramped-target', el, true, `${Math.round(box.width)}x${Math.round(box.height)}px < 24px`);
+    }
+
+    // Off-token background and border colors (text color checked below; deduplicated per element).
+    let flaggedOffToken = false;
+    if (tokenRgbs.length && !hiddenAria) {
+      const bgRgba = (!style.backgroundImage || style.backgroundImage === 'none') ? toRgba(style.backgroundColor) : null;
+      if (bgRgba && bgRgba[3] >= 0.05 && !onToken(bgRgba)) { add('off-token-color', el, true); flaggedOffToken = true; }
+      else if (parseFloat(style.borderTopWidth) > 0) {
+        const bdRgba = toRgba(style.borderTopColor);
+        if (bdRgba && bdRgba[3] >= 0.05 && !onToken(bdRgba)) { add('off-token-color', el, true); flaggedOffToken = true; }
+      }
+    }
+
+    // Container-level checks: sibling overlap, single-line flex row vertical alignment, and multi-row column lanes.
+    const kids = [...el.children].filter((c): c is HTMLElement => {
+      if (c.closest('[aria-hidden="true"]') || !c.getClientRects().length) return false;
+      const cs = getSt(c);
+      if (cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05) return false;
+      const cr = getBox(c);
+      return cr.width > 4 && cr.height > 4;
+    });
+    if (kids.length >= 2 && kids.length <= 40) {
+      // Sibling collision in normal flow (exempts positioned elements and negative-margin stacks).
+      const flowKids = kids.filter(c => { const cs = getSt(c); return isNormalFlow(cs) && !hasNegMargin(cs); });
+      const overlapped = new Set<Element>();
+      for (let i = 0; i < flowKids.length; i++) {
+        const a = getBox(flowKids[i]);
+        for (let j = i + 1; j < flowKids.length; j++) {
+          if (overlapped.has(flowKids[j])) continue;
+          const b = getBox(flowKids[j]);
+          const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (ox >= 4 && oy >= 4) {
+            overlapped.add(flowKids[j]);
+            add('sibling-overlap', flowKids[j], true, `overlaps sibling by ${Math.round(ox)}x${Math.round(oy)}px`);
+          }
+        }
+      }
+      // Single-line horizontal flex row with misaligned vertical centers (e.g. missing items-center).
+      if ((style.display === 'flex' || style.display === 'inline-flex') && style.flexDirection === 'row' &&
+          style.flexWrap === 'nowrap' && box.height <= 72 &&
+          !['center', 'baseline', 'flex-end', 'end'].includes(style.alignItems)) {
+        const rowItems = flowKids.filter(c => { const r = getBox(c); return r.height >= 10 && r.height <= 48; });
+        if (rowItems.length >= 2) {
+          const rects = rowItems.map(getBox);
+          const sameLine = Math.max(...rects.map(r => r.top)) < Math.min(...rects.map(r => r.bottom));
+          if (sameLine) {
+            const centers = rects.map(r => r.top + r.height / 2);
+            const drift = Math.max(...centers) - Math.min(...centers);
+            if (drift >= 2 && drift <= 10) {
+              add('row-alignment', el, true, `items off-center by ${drift.toFixed(1)}px`);
+            }
+          }
+        }
+      }
+      // Multi-row column lane drift (1-8px off median edge across >=3 stacked rows).
+      if (kids.length >= 3) {
+        const rowRects = kids.map(getBox);
+        const stacked = rowRects.every((r, idx) => idx === 0 || r.top >= rowRects[idx - 1].bottom - 1);
+        if (stacked) {
+          const cellsByRow = kids.map(row => [...row.children].filter((c): c is HTMLElement => c.getClientRects().length > 0 && getBox(c).width > 2));
+          const colCount = cellsByRow[0].length;
+          if (colCount >= 2 && cellsByRow.every(cells => cells.length === colCount)) {
+            for (let col = 0; col < colCount; col++) {
+              const colCells = cellsByRow.map(r => r[col]);
+              const lefts = colCells.map(c => getBox(c).left);
+              const rights = colCells.map(c => getBox(c).right);
+              const leftPinned = Math.max(...lefts) - Math.min(...lefts) < 1.5;
+              const rightPinned = Math.max(...rights) - Math.min(...rights) < 1.5;
+              for (const edge of ['left', 'right'] as const) {
+                if (edge === 'left' && rightPinned) continue;
+                if (edge === 'right' && leftPinned) continue;
+                const cells = colCells.filter(cell => {
+                  if (edge !== 'right') return true;
+                  return !cell.textContent?.trim() || !/^(?:start|left)$/.test(getSt(cell).textAlign);
+                });
+                if (cells.length < 3) continue;
+                const coords = cells.map(c => edge === 'left' ? getBox(c).left : getBox(c).right);
+                const expected = coords.slice().sort((a, b) => a - b)[Math.floor(coords.length / 2)];
+                cells.forEach((cell, idx) => {
+                  const delta = Math.abs(coords[idx] - expected);
+                  if (delta >= 1 && delta <= 8) add('lane-misalignment', cell, true, `col ${col + 1} ${edge} off by ${delta.toFixed(1)}px`);
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
     if (![...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim())) continue;
     const fgRgba = toRgba(style.color);
     if (!fgRgba || fgRgba[3] < 0.05 || parseFloat(style.fontSize) <= 0) continue;
-    if (tokenRgbs.length && !tokenRgbs.some(([r, g, b]) => Math.abs(fgRgba[0]-r) <= 4 && Math.abs(fgRgba[1]-g) <= 4 && Math.abs(fgRgba[2]-b) <= 4)) {
+    if (!flaggedOffToken && !onToken(fgRgba)) {
       add('off-token-color', el, true);
     }
     let opacity = 1, hasImageBg = false;
     const layers: [number, number, number, number][] = [];
     for (let p: Element | null = el; p; p = p.parentElement) {
-      const ps = getComputedStyle(p);
+      const ps = getSt(p);
       opacity *= parseFloat(ps.opacity || '1');
       if (ps.backgroundImage && ps.backgroundImage !== 'none') { hasImageBg = true; break; }
       const bg = toRgba(ps.backgroundColor);
@@ -101,7 +290,7 @@ export async function withReviewBrowser<T>(fn: (browser: Browser) => Promise<T>)
   finally { await browser.close(); }
 }
 
-export async function reviewBoard(url: URL, viewport: Board['viewports'][number], steps: Steps, format?: 'png' | 'webp', sharedBrowser?: Browser, withThumb = true, fullPage = false) {
+export async function reviewBoard(url: URL, viewport: Board['viewports'][number], steps: Steps, format?: 'png' | 'webp', sharedBrowser?: Browser, withThumb = true, fullPage = false, maxLongEdge?: number) {
   const browser = sharedBrowser ?? await launchBrowser();
   const errors: string[] = [];
   const pendingResponses: Promise<void>[] = [];
@@ -136,6 +325,54 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
       await ready();
       const findings = format ? [] : await page.evaluate(inspectBoard);
       if (!format) {
+        if (steps.length === 0) {
+          // Probe up to 8 visible interactive controls for hover-induced layout jumps (ignores GPU transforms).
+          const handles = await page.$$('#root button, #root a[href], #root [role="button"], #root [role="tab"]');
+          const seenSrc = new Set<string>();
+          let probed = 0;
+          for (const handle of handles) {
+            if (probed >= 8) break;
+            try {
+              const before = await handle.evaluate(el => {
+                if (!(el instanceof HTMLElement) || !el.getClientRects().length || el.closest('[aria-hidden="true"]')) return null;
+                const r = el.getBoundingClientRect();
+                if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) return null;
+                const src = el.closest('[data-chort-src]')?.getAttribute('data-chort-src') ?? el.tagName.toLowerCase();
+                const isFlowSib = (c: Element): c is HTMLElement => {
+                  if (c === el || !(c instanceof HTMLElement) || !c.getClientRects().length || c.closest('[aria-hidden="true"]')) return false;
+                  const cs = getComputedStyle(c);
+                  return (cs.position === 'static' || cs.position === 'relative') && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') >= 0.05;
+                };
+                const sibs = [...(el.parentElement?.children ?? [])].filter(isFlowSib)
+                  .slice(0, 12).map(c => { const sr = c.getBoundingClientRect(); return [sr.left, sr.top, sr.width, sr.height]; });
+                return { src, ow: el.offsetWidth, oh: el.offsetHeight, sibs };
+              });
+              if (!before || seenSrc.has(before.src + ':' + before.ow)) continue;
+              seenSrc.add(before.src + ':' + before.ow);
+              probed++;
+              await handle.hover();
+              const shift = await handle.evaluate((el, prev) => new Promise<number>(resolve => requestAnimationFrame(() => {
+                if (!(el instanceof HTMLElement)) { resolve(0); return; }
+                let maxDelta = Math.max(Math.abs(el.offsetWidth - prev.ow), Math.abs(el.offsetHeight - prev.oh));
+                const sibs = [...(el.parentElement?.children ?? [])].filter(c => {
+                  if (c === el || !(c instanceof HTMLElement) || !c.getClientRects().length || c.closest('[aria-hidden="true"]')) return false;
+                  const cs = getComputedStyle(c);
+                  return (cs.position === 'static' || cs.position === 'relative') && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') >= 0.05;
+                }).slice(0, 12);
+                for (let i = 0; i < Math.min(sibs.length, prev.sibs.length); i++) {
+                  const sr = sibs[i].getBoundingClientRect();
+                  const p = prev.sibs[i];
+                  maxDelta = Math.max(maxDelta, Math.abs(sr.left - p[0]), Math.abs(sr.top - p[1]), Math.abs(sr.width - p[2]), Math.abs(sr.height - p[3]));
+                }
+                resolve(maxDelta);
+              })), before);
+              if (shift >= 1) findings.push({ rule: 'hover-layout-shift', detail: `${before.src} (shifted layout by ${shift.toFixed(1)}px on hover)`, heuristic: true });
+              await page.mouse.move(0, 0).catch(() => {});
+              await page.evaluate(() => new Promise<void>(r => requestAnimationFrame(() => r()))).catch(() => {});
+            } catch { /* element detached or unhoverable */ }
+          }
+          for (const handle of handles) await handle.dispose().catch(() => {});
+        }
         await page.keyboard.press('Tab');
         const invisible = await page.evaluate(() => {
           const el = document.activeElement;
@@ -151,15 +388,19 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
       }
       const fullHeight = Math.min(8000, Math.max(viewport.height, Math.ceil(scrollHeight)));
       const shotOpts = format === 'webp' ? { type: 'webp' as const, quality: 80 } : { type: format as 'png' };
+      const tall = fullPage && fullHeight > viewport.height + 4, shotHeight = tall ? fullHeight : viewport.height;
+      const scale = maxLongEdge && Math.max(viewport.width, shotHeight) > maxLongEdge ? maxLongEdge / Math.max(viewport.width, shotHeight) : 1;
+      // Puppeteer drops clip.scale when it intersects the clip with the viewport, so always capture beyond it.
       const bytes = format
-        ? fullPage && fullHeight > viewport.height + 4
-          ? await page.screenshot({ ...shotOpts, clip: { x: 0, y: 0, width: viewport.width, height: fullHeight }, captureBeyondViewport: true })
+        ? tall || scale < 1
+          ? await page.screenshot({ ...shotOpts, clip: { x: 0, y: 0, width: viewport.width, height: shotHeight, scale }, captureBeyondViewport: true })
           : await page.screenshot(shotOpts)
         : undefined;
-      const thumbnail = format && withThumb && steps.length === 0 ? format === 'webp' && !fullPage ? bytes : await page.screenshot({ type: 'webp', quality: 80 }) : undefined;
+      // Thumbnails stay full-resolution, so a downscaled capture is never reused for them.
+      const thumbnail = format && withThumb && steps.length === 0 ? format === 'webp' && !fullPage && scale === 1 ? bytes : await page.screenshot({ type: 'webp', quality: 80 }) : undefined;
       let boardThumbnail = thumbnail;
       if (thumbnail && fullHeight > viewport.height + 4) {
-        boardThumbnail = fullPage && format === 'webp' ? bytes : await page.screenshot({
+        boardThumbnail = fullPage && format === 'webp' && scale === 1 ? bytes : await page.screenshot({
           type: 'webp',
           quality: 80,
           clip: { x: 0, y: 0, width: viewport.width, height: fullHeight },

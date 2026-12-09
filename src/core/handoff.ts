@@ -54,7 +54,7 @@ export async function writeHandoff(assets: CheckedAssets, fileDir: string, name:
   return folder;
 }
 
-function buildByParent(doc: Doc): Map<string, Node[]> {
+export function buildByParent(doc: Doc): Map<string, Node[]> {
   const byParent = new Map<string, Node[]>();
   for (const node of ordered(Object.values(doc.nodes))) {
     let list = byParent.get(node.parent);
@@ -80,7 +80,7 @@ const SHADCN_PORT_RULES = [
   '- Run the project linter (`@shadcn/lint` when configured) before the screenshot check.',
 ];
 
-async function inspectBoard(
+export async function inspectBoard(
   doc: Doc,
   byParent: Map<string, Node[]>,
   nodeId: string,

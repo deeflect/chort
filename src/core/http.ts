@@ -47,7 +47,7 @@ export function guard(req: { headers: Record<string, string | string[] | undefin
   return origin === undefined || (typeof origin === 'string' && [`http://127.0.0.1:${port}`, `http://localhost:${port}`, browserOrigin].includes(origin));
 }
 
-export function createHttp(deps: { port: number; frameOrigins?: () => string[]; root?: string; vite?: ViteDevServer; api?: Api; browserOrigin?: string; thumb?: (file: string, board?: string) => Promise<Bytes>; asset?: (file: string, hash: string, ext?: string) => Promise<AssetResult>; upload?: (file: string, bytes: Uint8Array, mime: string) => Promise<unknown>; font?: (name: string) => Promise<Bytes>; mcp?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void> }): Promise<Server> {
+export function createHttp(deps: { port: number; frameOrigins?: () => string[]; root?: string; vite?: ViteDevServer; api?: Api; browserOrigin?: string; thumb?: (file: string, board?: string) => Promise<Bytes>; portRef?: (file: string, id: string) => Promise<Bytes>; asset?: (file: string, hash: string, ext?: string) => Promise<AssetResult>; upload?: (file: string, bytes: Uint8Array, mime: string) => Promise<unknown>; font?: (name: string) => Promise<Bytes>; mcp?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void> }): Promise<Server> {
   const server = createServer((req, res) => {
     if (!guard(req, (server.address() as AddressInfo)?.port ?? deps.port, deps.browserOrigin)) { res.writeHead(403); res.end('Forbidden'); return; }
     res.setHeader('x-content-type-options', 'nosniff');
@@ -82,7 +82,7 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
         } catch (error) { res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: (error as Error).message })); }
       })(); return;
     }
-    if (req.method === 'GET' && (req.url?.startsWith('/api/thumb?') || req.url?.startsWith('/files/') || req.url?.startsWith('/fonts/'))) {
+    if (req.method === 'GET' && (req.url?.startsWith('/api/thumb?') || req.url?.startsWith('/api/port-ref?') || req.url?.startsWith('/files/') || req.url?.startsWith('/fonts/'))) {
       void (async () => {
         try {
           const url = new URL(req.url!, `http://127.0.0.1:${deps.port}`);
@@ -95,6 +95,7 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
           }
           let result: Bytes | undefined;
           if (url.pathname === '/api/thumb') result = await deps.thumb?.(url.searchParams.get('file') ?? '', url.searchParams.get('board') ?? undefined);
+          else if (url.pathname === '/api/port-ref') result = await deps.portRef?.(url.searchParams.get('file') ?? '', url.searchParams.get('id') ?? '');
           else if (url.pathname.startsWith('/fonts/')) result = await deps.font?.(decodeURIComponent(url.pathname.slice(7)));
           if (!result) throw Error('Not found');
           const bytes = Buffer.from(result.bytes);

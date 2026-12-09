@@ -81,12 +81,21 @@ export async function createApplication(options: { workspace: string; port: numb
   const agents = createAgents({ events, state, root, now: options.now ? () => new Date(options.now!()) : undefined, turn: id => { const turn = turns.forActor(id); return turn ? { file: turn.file } : null; } });
   const parents = [fixedPort, options.browserPort].filter(Boolean).flatMap(p => ['http://127.0.0.1:'+p,'http://localhost:'+p]);
   if (options.browserOrigin) parents.push(options.browserOrigin);
-  const code: ReturnType<typeof createCode> = createCode({ files, state, parents, template: join(root,'templates/code'), emitFiles: () => events.emit('files', {}), emitComment: event => events.emit('codeComment', event) });
-  const rawApi = createApi({ code, events, root: workspace, assets, port: fixedPort, version, system, files, open, agents, fonts, exporter, importer: createImporter({ files, open, workers, assets }), sanitize: async (file, items) => {
+  const sanitize = async (file: string, items: { id: string; text?: string; svg?: string }[]) => {
     const worker = workers.get(file);
     if (!worker) return Object.fromEntries(items.map(item => [item.id, item.text !== undefined ? { text: item.text } : { svg: item.svg }]));
     return (await open.get(file)).store.run(() => worker.sanitizeMarkupBatch(items));
-  }, captureDoc: (file, doc, nodeId, scale) => workers.captureDoc(file, doc, nodeId, scale) });
+  };
+  const importer = createImporter({ files, open, workers, assets });
+  const fontSource = (family: string) => fonts.info(family).then(info => (info as { source?: string })?.source, () => undefined);
+  const code: ReturnType<typeof createCode> = createCode({
+    files, state, parents, template: join(root,'templates/code'),
+    open: () => open, assets, exporter, sanitize, fontSource, importer,
+    emitFiles: () => events.emit('files', {}),
+    emitComment: event => events.emit('codeComment', event),
+    emitEdit: event => events.emit('codeEdit', event),
+  });
+  const rawApi = createApi({ code, events, root: workspace, assets, port: fixedPort, version, system, files, open, agents, fonts, exporter, importer, sanitize, captureDoc: (file, doc, nodeId, scale) => workers.captureDoc(file, doc, nodeId, scale) });
   const api: typeof rawApi = async (method, args, signal) => {
     const result = await rawApi(method, args, signal);
     if (method === 'info.get' && result.body && typeof result.body === 'object') {
@@ -105,6 +114,15 @@ export async function createApplication(options: { workspace: string; port: numb
       const path = join(await realpath(files.path(file)), '.cache', name);
       if (await realpath(path) !== path) throw Error('Unsafe thumbnail');
       return { bytes: await readFile(path), mime: 'image/webp' };
+    },
+    portRef: async (id: string, portId: string) => {
+      const file = await files.resolveFileId(id);
+      if (!isCodePath(file)) throw Error('Code projects only');
+      await files.info(file);
+      const safeId = boardIdSchema.parse(portId);
+      const path = join(await realpath(files.path(file)), '.chort-port', safeId, 'screenshot.png');
+      if (await realpath(path) !== path) throw Error('Unsafe port reference');
+      return { bytes: await readFile(path), mime: 'image/png' };
     },
     asset: async (id: string, hash: string, ext?: string) => { const file = await files.resolveFileId(id); if (isCodePath(file)) throw Error('Canvas assets only'); await files.located(file); const { path, mime } = await assets.resolve(files.path(file), hash, ext); return { path, mime }; },
     upload: async (id: string, bytes: Uint8Array, mime: string) => { const file = await files.resolveFileId(id); if (isCodePath(file)) throw Error('Canvas assets only'); await files.info(file); return open.exclusive(file, () => assets.ingestBytes(bytes, files.path(file), mime)); },

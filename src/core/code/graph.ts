@@ -2,7 +2,7 @@ import type ts from 'typescript';
 import { createRequire } from 'node:module';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, posix } from 'node:path';
-import type { Manifest, SystemItemUsage, SystemUsage, UnregisteredRepeat } from '../../shared/code.ts';
+import type { LayerViolation, Manifest, SystemItemUsage, SystemUsage, UnregisteredRepeat } from '../../shared/code.ts';
 import { localFile } from './manifest.ts';
 import { sourceFiles } from './source.ts';
 
@@ -217,7 +217,52 @@ export async function analyzeSystemUsage(root: string, manifest: Manifest): Prom
     }
   }
 
-  return { items, unregisteredRepeats, unusedItems };
+  // Enforce 3-tier dependency DAG (ui -> tokens/motion only; components -> ui; sections -> ui/components; boards -> never other boards).
+  const tierOf = (file: string): 'ui' | 'components' | 'sections' | 'boards' | null => {
+    if (/(?:^|\/)ui\/.+\.[jt]sx?$/.test(file)) return 'ui';
+    if (/(?:^|\/)components\/.+\.[jt]sx?$/.test(file)) return 'components';
+    if (/(?:^|\/)sections\/.+\.[jt]sx?$/.test(file)) return 'sections';
+    if (/(?:^|\/)boards\/.+\.[jt]sx?$/.test(file)) return 'boards';
+    return null;
+  };
+  const layerViolations: LayerViolation[] = [];
+  for (const [file, deps] of importsOf) {
+    const fromTier = tierOf(file);
+    if (!fromTier) continue;
+    for (const target of deps) {
+      const toTier = tierOf(target);
+      if (!toTier) continue;
+      if (fromTier === 'boards' && toTier === 'boards') {
+        layerViolations.push({ file, target, rule: 'cross-board-import' });
+      } else if (
+        (fromTier === 'ui' && (toTier === 'components' || toTier === 'sections' || toTier === 'boards')) ||
+        (fromTier === 'components' && (toTier === 'sections' || toTier === 'boards')) ||
+        (fromTier === 'sections' && toTier === 'boards')
+      ) {
+        layerViolations.push({ file, target, rule: 'layer-violation' });
+      }
+    }
+  }
+
+  // Dead modules in standalone bundles: TSX files under ui/, components/, sections/ not registered and never reached by any board.
+  const orphanModules: string[] = [];
+  if (!manifest.linkedRoot && manifest.boards.length > 0) {
+    const allReachable = new Set<string>();
+    for (const deps of boardDeps.values()) for (const f of deps) allReachable.add(f);
+    for (const file of files) {
+      if (!/^(?:ui|components|sections)\/.+\.[jt]sx$/.test(file)) continue;
+      if (registeredFiles.has(file) || allReachable.has(file)) continue;
+      orphanModules.push(file);
+    }
+  }
+
+  return {
+    items,
+    unregisteredRepeats,
+    unusedItems,
+    ...(layerViolations.length ? { layerViolations } : {}),
+    ...(orphanModules.length ? { orphanModules } : {}),
+  };
 }
 
 export function systemUsageAnalyzer() {

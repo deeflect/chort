@@ -1,7 +1,7 @@
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { manifestSchema, sourcePath, type Manifest } from '../../shared/code.ts';
-export { id, sourcePath, viewport, stepsSchema, type Manifest, type Board, type SystemElement, type SystemComponent, type SystemUsage, type Steps } from '../../shared/code.ts';
+export { id, originSchema, sourcePath, viewport, stepsSchema, type Manifest, type Board, type Origin, type PromoteMode, type PromoteResult, type SystemElement, type SystemComponent, type SystemUsage, type Steps } from '../../shared/code.ts';
 
 export async function readManifest(path: string): Promise<Manifest> {
   if (!(await lstat(path)).isFile() || (await stat(path)).size > 1024 * 1024) throw Error('Invalid chort.json');

@@ -93,8 +93,8 @@ function style(node: Node, tokens: [string, string][] = [], reset = false, inclu
   return classAttr + attr + ref;
 }
 
-// `sizes` receives each rendered node's JSX length; `place` may swap children for placeholder strings; `offset` renders the node's children from that index as a fragment.
-export type JsxOptions = { includeNodeIds?: boolean; includeRootPositioning?: boolean; resetStyles?: boolean; format?: 'inline-styles' | 'tailwind'; tokenMap?: Map<string, string>; pretty?: boolean; offset?: number; sizes?: Map<string, number>; place?: (parent: Node, children: Node[], from: number) => (Node | string)[] };
+// `includeTokens: false` leaves the doc tokens off the root (a handoff ships them in tokens.css); `sizes` receives each rendered node's JSX length; `place` may swap children for placeholder strings; `offset` renders the node's children from that index as a fragment.
+export type JsxOptions = { includeNodeIds?: boolean; includeTokens?: boolean; includeRootPositioning?: boolean; resetStyles?: boolean; format?: 'inline-styles' | 'tailwind'; tokenMap?: Map<string, string>; pretty?: boolean; offset?: number; sizes?: Map<string, number>; place?: (parent: Node, children: Node[], from: number) => (Node | string)[] };
 const GENERIC_LAYER_NAME = /^(?:Frame|Text|Image|Video|SVG|Div|Container|Group|Layer)$/i;
 export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { text?: string; svg?: string }>, options: JsxOptions = {}): string {
   const node = doc.nodes[nodeId];
@@ -145,7 +145,7 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
     // A shader frame exports a static gradient fallback (when it has no fill of its own) and its params as data-shader.
     const shaded = base.type === 'frame' && base.shader ? { ...base, styles: base.styles.some(([name]) => ['background', 'background-color', 'background-image'].includes(name)) ? base.styles : [['background', shaderFallback(base.shader)] as [string, string], ...base.styles] } : base;
     const data = `${group && !tailwind ? ` data-c="${item.id}"` : ''}${own.data ? ` data-n="${item.id}"` : ''}${scope === item.id && item.state ? ` data-state="${item.state}"` : ''}${item.theme ? ` data-theme="${item.theme}"` : ''}`;
-    const rootTokens: [string, string][] = isRoot
+    const rootTokens: [string, string][] = isRoot && options.includeTokens !== false
       ? Object.entries(doc.tokens)
           .map(([name, value]): [string, string] => [tokenMap?.get(name) ?? name, rewriteTokens(value)])
           .filter(([mapped, value]) => !isSelfAlias(mapped, value))

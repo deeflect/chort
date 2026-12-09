@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, writeFile, rename } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, writeFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { workspaceMetadataDir } from './metadata.ts';
 
@@ -21,7 +21,15 @@ export function createWorkspaceState(root: string, dir = workspaceMetadataDir(ro
         const raw = JSON.parse(await readFile(path, 'utf8')) as WorkspaceState;
         if (!raw || typeof raw !== 'object' || !raw.opened || !raw.agents) throw Error('Invalid workspace state');
         state = raw;
-      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return state;
+        if (!(error instanceof SyntaxError) && (error as Error).message !== 'Invalid workspace state') throw error;
+        // A torn or hand-broken file keeps the empty default, so code trust fails closed; the bad copy stays for inspection.
+        state = { opened: Object.create(null), agents: Object.create(null) };
+        const aside = `${path}.corrupt-${Date.now()}`;
+        await rename(path, aside).catch(() => {});
+        console.warn(`chort reset unreadable workspace state ${path} (moved to ${aside}):`, (error as Error).message);
+      }
       return state;
     },
     get: () => state,
@@ -33,8 +41,12 @@ export function createWorkspaceState(root: string, dir = workspaceMetadataDir(ro
         try { await writeFile(join(dir, '.gitignore'), '*\n', { flag: 'wx' }); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
         const temp = join(dir, `state-${crypto.randomUUID()}.tmp`);
-        await writeFile(temp, JSON.stringify(next, null, 2) + '\n');
-        await rename(temp, path);
+        try {
+          const handle = await open(temp, 'wx');
+          try { await handle.writeFile(JSON.stringify(next, null, 2) + '\n'); await handle.sync(); }
+          finally { await handle.close(); }
+          await rename(temp, path);
+        } catch (error) { await unlink(temp).catch(() => {}); throw error; }
         state = next;
       });
       return pending;

@@ -1,16 +1,23 @@
 import { access, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import type { createAssets } from '../assets.ts';
+import type { ExportFormat } from '../export.ts';
+import type { createImporter } from '../import.ts';
 import type { createFiles } from '../workspace/files.ts';
+import type { createOpenDocuments } from '../workspace/open.ts';
 import type { createWorkspaceState } from '../workspace/state.ts';
-import { isCodePath } from '../../shared/document-path.ts';
+import { isCodePath, stripDocumentSuffix } from '../../shared/document-path.ts';
+import { FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard, type LayoutRect } from '../../shared/layout.ts';
+import { firstPage } from '../../shared/pages.ts';
 import { reviewBoard, withReviewBrowser } from '../worker/code-board.ts';
 import { createRuntimes } from './runtime.ts';
 import { identity, id as boardIdSchema, localFile, readManifest, stepsSchema, viewport } from './manifest.ts';
 import { comments, privateDir, selection } from './comments.ts';
 import { digest, editStyle, editText, editToken, parseAnchor, readTokens, replaceFile } from './source.ts';
-import { lintManifest, projectChecks, projectRevision } from './check.ts';
+import { lintManifest, lintProjectArchitecture, lintSystemGraph, projectChecks, projectRevision, sortLintIssues } from './check.ts';
 import { systemUsageAnalyzer } from './graph.ts';
+import { portRefsForManifest, promoteToCode, updateOrigin } from './promote.ts';
 
 import type { Events } from '../events.ts';
 
@@ -30,7 +37,26 @@ export function webpSize(buf: Buffer): { width: number; height: number } | null 
   return null;
 }
 
-type Deps = { files: ReturnType<typeof createFiles>; state: ReturnType<typeof createWorkspaceState>; template: string; parents: string[]; emitFiles?: () => void; emitComment?: (event: Events['codeComment']) => void; runtime?: ReturnType<typeof createRuntimes>; reviewBoard?: typeof reviewBoard; thumbDelay?: number };
+type Sanitizer = (file: string, items: { id: string; text?: string; svg?: string }[]) => Promise<Record<string, { text?: string; svg?: string }>>;
+type Exporter = { render: (file: string, nodeId: string, format: ExportFormat, scale: number) => Promise<{ bytes: Uint8Array; mime: string }> };
+type Deps = {
+  files: ReturnType<typeof createFiles>;
+  state: ReturnType<typeof createWorkspaceState>;
+  template: string;
+  parents: string[];
+  open?: () => ReturnType<typeof createOpenDocuments>;
+  assets?: ReturnType<typeof createAssets>;
+  exporter?: Exporter;
+  sanitize?: Sanitizer;
+  fontSource?: (family: string) => Promise<string | undefined>;
+  importer?: ReturnType<typeof createImporter>;
+  emitFiles?: () => void;
+  emitComment?: (event: Events['codeComment']) => void;
+  emitEdit?: (event: Events['codeEdit']) => void;
+  runtime?: ReturnType<typeof createRuntimes>;
+  reviewBoard?: typeof reviewBoard;
+  thumbDelay?: number;
+};
 export function createCode(deps: Deps) {
   const runtime = deps.runtime ?? createRuntimes(deps.parents), checks = projectChecks(), usage = systemUsageAnalyzer();
   const runReview = deps.reviewBoard ?? reviewBoard;
@@ -146,6 +172,33 @@ export function createCode(deps: Deps) {
   async function dispatch(action: string, a: Record<string,unknown>) {
     const str = (k: string) => z.string().min(1).parse(a[k]);
     if (action === 'create') return deps.files.createCode(str('name'),deps.template);
+    if (action === 'promote') {
+      if (!deps.open || !deps.assets) throw Error('Canvas promotion unavailable');
+      const parsed = z.object({
+        sourceFile: z.string().min(1),
+        nodeIds: z.array(z.string().min(1)).optional(),
+        target: z.object({
+          file: z.string().min(1),
+          mode: z.enum(['board', 'element', 'component', 'pin']).optional(),
+          targetBoardId: z.string().min(1).optional(),
+        }).optional(),
+        name: z.string().optional(),
+        includeTokens: z.boolean().optional(),
+      }).parse(a);
+      return promoteToCode({
+        files: deps.files,
+        open: deps.open(),
+        state: deps.state,
+        assets: deps.assets,
+        template: deps.template,
+        exporter: deps.exporter,
+        sanitize: deps.sanitize,
+        fontSource: deps.fontSource,
+        emitFiles: deps.emitFiles,
+        emitComment: deps.emitComment,
+        scheduleThumb,
+      }, parsed);
+    }
     if (action === 'boards' && a.file === undefined) return (await deps.files.list()).filter(f => f.kind === 'code');
     const file = str('file');
     if (!isCodePath(file)) throw Error('Expected a .chort-code project');
@@ -186,13 +239,17 @@ export function createCode(deps: Deps) {
         return lock.packages && typeof lock.packages === 'object' ? Object.keys(lock.packages).filter(Boolean).length : null;
       }).catch(() => null);
       const systemUsage = await readUsage();
-      return { file, trusted, manifest, ...(systemUsage && { systemUsage }), folder:dir, packages, thumb: (await deps.files.info(file)).thumb, ...await boardThumbs(dir, file, manifest.boards) };
+      const portRefs = await portRefsForManifest(dir, file, manifest);
+      return { file, trusted, manifest, ...(systemUsage && { systemUsage }), ...(Object.keys(portRefs).length ? { portRefs } : {}), folder:dir, packages, thumb: (await deps.files.info(file)).thumb, ...await boardThumbs(dir, file, manifest.boards) };
     }
     if (action === 'boards' || action === 'layout') {
       const systemUsage = await readUsage();
-      return { file, trusted, boards: manifest.boards.map((b,row) => ({ ...b, row, columns: b.viewports })), ...(manifest.system && { system: manifest.system }), ...(systemUsage && { systemUsage }), ...await boardThumbs(dir, file, manifest.boards) };
+      const portRefs = action === 'layout' ? await portRefsForManifest(dir, file, manifest) : undefined;
+      // compact (MCP list_boards) drops UI-only thumbnails and the columns alias of viewports.
+      const compact = action === 'boards' && a.compact === true;
+      return { file, trusted, boards: manifest.boards.map((b,row) => compact ? { ...b, row } : { ...b, row, columns: b.viewports }), ...(manifest.system && { system: manifest.system }), ...(systemUsage && { systemUsage }), ...(portRefs && Object.keys(portRefs).length ? { portRefs } : {}), ...(!compact && await boardThumbs(dir, file, manifest.boards)) };
     }
-    if (!trusted) throw Error('Trust this Code project first');
+    if (!trusted) throw Error('Trust this Code project first (run "chort code trust <file>" or click Trust in the chort window)');
     if (action === 'link') {
       const root = await realpath(str('root'));
       const linked = { alias: manifest.linkedRoot ?? 'repo', root, identity: await identity(root) };
@@ -226,7 +283,17 @@ export function createCode(deps: Deps) {
     const board = manifest.boards.find(b => b.id === a.boardId);
     const systemElement = !board ? manifest.system?.elements?.find(e => e.id === a.boardId) : undefined;
     const systemComponent = !board && !systemElement ? manifest.system?.components?.find(c => c.id === a.boardId) : undefined;
-    if (a.boardId !== undefined && !board && !systemElement && !systemComponent) throw Error('Unknown board');
+    if (a.boardId !== undefined && !board && !systemElement && !systemComponent) {
+      const ids = [...manifest.boards, ...manifest.system?.elements ?? [], ...manifest.system?.components ?? []].map(x => x.id);
+      throw Error(`Unknown board "${String(a.boardId)}". Available: ${ids.join(', ') || 'none'}`);
+    }
+    const unknownState = (kind: string, states?: Record<string, unknown>) => Error(`Unknown ${kind} state "${String(a.state)}". Available: ${Object.keys(states ?? {}).join(', ') || 'none'}`);
+    const edited = (kind: 'token' | 'text' | 'style', res: { conflict: boolean }) => {
+      if (res.conflict) return res;
+      scheduleThumb(file);
+      deps.emitEdit?.({ file, kind, at: new Date().toISOString() });
+      return res;
+    };
     if (['comments','comment','reply','delete-comment','resolve'].includes(action)) {
       const result = await comments(dir,action,a);
       if ((action === 'comment' || action === 'reply') && result && !Array.isArray(result)) {
@@ -237,24 +304,18 @@ export function createCode(deps: Deps) {
     }
     if (action === 'tokens') return readTokens(root);
     if (action === 'token') {
-      const res = await editToken(root,str('name'),str('value'),z.string().optional().parse(a.hash));
-      if (!res.conflict) scheduleThumb(file);
-      return res;
+      return edited('token', await editToken(root,str('name'),str('value'),z.string().optional().parse(a.hash)));
     }
     if (action === 'text') {
-      const res = await editText(root,str('source'),str('hash'),z.string().max(16000).parse(a.text));
-      if (!res.conflict) scheduleThumb(file);
-      return res;
+      return edited('text', await editText(root,str('source'),str('hash'),z.string().max(16000).parse(a.text)));
     }
     if (action === 'style') {
-      const res = await editStyle(root,str('source'),{
+      return edited('style', await editStyle(root,str('source'),{
         prop: z.string().optional().parse(a.prop),
         value: z.string().optional().parse(a.value),
         hash: z.string().optional().parse(a.hash),
         revert: z.string().max(4000).optional().parse(a.revert),
-      });
-      if (!res.conflict) scheduleThumb(file);
-      return res;
+      }));
     }
     if (action === 'selection') {
       if (a.source !== undefined) {
@@ -263,11 +324,91 @@ export function createCode(deps: Deps) {
         picks.set(stamp,pick);
       }
       const pick = picks.get(stamp);
-      return pick ? { ...pick, hash: digest(await readFile(await localFile(root,parseAnchor(pick.source).file))) } : null;
+      if (!pick) return null;
+      try { return { ...pick, hash: digest(await readFile(await localFile(root,parseAnchor(pick.source).file))) }; }
+      catch (e) {
+        // The picked file was deleted or renamed: drop the stale pick instead of leaking its absolute path.
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        picks.delete(stamp);
+        return null;
+      }
     }
-    if (!['start','capture','check'].includes(action)) throw Error('Unknown Code Canvas action');
+    if (action === 'origin') {
+      if (!deps.open || !deps.assets) throw Error('Origin actions unavailable');
+      const parsed = z.object({ id: boardIdSchema, action: z.enum(['refresh', 'clear-seeded', 'unlink']) }).parse(a);
+      return updateOrigin({
+        files: deps.files,
+        open: deps.open(),
+        state: deps.state,
+        assets: deps.assets,
+        template: deps.template,
+        exporter: deps.exporter,
+        sanitize: deps.sanitize,
+        fontSource: deps.fontSource,
+        emitFiles: deps.emitFiles,
+        emitComment: deps.emitComment,
+        scheduleThumb,
+      }, { file, ...parsed });
+    }
+    if (!['start','capture','check','to-canvas'].includes(action)) throw Error('Unknown Code Canvas action');
     let { origin, bundle } = await runtime.start(root,dir,rootStamp,stamp);
     const boardUrl = (id: string, kind: 'board' | 'element' | 'component' = 'board') => new URL(`/__${kind}/${id}?bundle=${bundle}`,origin);
+    if (action === 'to-canvas') {
+      if (!deps.importer || !deps.open) throw Error('Snapshot to Canvas unavailable');
+      if (!board) throw Error('Expected boardId');
+      const createdHere = !(typeof a.targetFile === 'string' && a.targetFile);
+      const safeBoardLabel = board.name.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim() || board.id;
+      const defaultCanvasName = typeof a.name === 'string' && a.name.trim()
+        ? a.name.trim()
+        : `${stripDocumentSuffix(file.split('/').pop() ?? 'Canvas')} · ${safeBoardLabel}`;
+      const targetFile = createdHere
+        ? (await deps.files.create(defaultCanvasName)).file
+        : await deps.files.resolveFileId(a.targetFile as string);
+      if (isCodePath(targetFile)) throw Error('Target must be a Canvas (.chort) file');
+      try {
+        const openDoc = await deps.open().get(targetFile);
+        const doc = openDoc.store.snapshot();
+        const page = firstPage(doc);
+        if (!page) throw Error('Target Canvas file has no page');
+        const width = board.viewports[0]?.width ?? 1280;
+        const height = board.viewports[0]?.height ?? 800;
+        const shot = await deps.importer.snapshot(targetFile, boardUrl(board.id, 'board').href, width, page.id);
+        let placedPos: { x: number; y: number } | undefined;
+        if (!createdHere) {
+          const existing: LayoutRect[] = Object.values(doc.nodes)
+            .filter(n => n.parent === page.id)
+            .map(n => {
+              const px = (k: string, fb: number) => {
+                const v = [...n.styles].reverse().find(([p]) => p === k)?.[1];
+                return v && /^-?\d+(\.\d+)?px$/.test(v.trim()) ? Number.parseFloat(v) : fb;
+              };
+              return { x: px('left', 0), y: px('top', 0), width: px('width', FALLBACK_BOARD_WIDTH), height: px('height', FALLBACK_BOARD_HEIGHT) };
+            });
+          if (existing.length) placedPos = placeNextBoard(existing, { width, height });
+        }
+        const nodes = shot.nodes.map((n, idx) => {
+          if (idx !== 0) return n;
+          const styles = placedPos
+            ? [...n.styles.filter(([k]) => k !== 'left' && k !== 'top'), ['left', `${placedPos.x}px`] as [string, string], ['top', `${placedPos.y}px`] as [string, string]]
+            : n.styles;
+          return { ...n, name: board.name, styles };
+        });
+        const human = { kind: 'human' as const, id: 'local', name: 'You' };
+        const committed = await openDoc.store.commit(human, crypto.randomUUID(), { name: 'insertNodes', args: { parent: page.id, nodes } });
+        const createdIds = committed.patches
+          .filter(p => p.op === 'add' && p.path[0] === 'nodes' && p.path.length === 2)
+          .map(p => String(p.path[1]));
+        deps.emitFiles?.();
+        return { file: targetFile, nodeIds: createdIds, warnings: shot.warnings };
+      } catch (err) {
+        if (createdHere) {
+          await deps.open().unload(targetFile).catch(() => {});
+          await rm(deps.files.path(targetFile), { recursive: true, force: true }).catch(() => {});
+          deps.emitFiles?.();
+        }
+        throw err;
+      }
+    }
     if (action === 'start') {
       await pruneBoardThumbs(dir, new Set(manifest.boards.map(b => b.id)));
       if (manifest.boards.length) {
@@ -297,7 +438,7 @@ export function createCode(deps: Deps) {
       withThumb = true,
       fullPage = false,
     ) => {
-      const attempt = () => runReview(boardUrl(id, kind), view, steps, format, sharedBrowser, withThumb, fullPage);
+      const attempt = () => runReview(boardUrl(id, kind), view, steps, format, sharedBrowser, withThumb, fullPage, maxLongEdge);
       let res: Awaited<ReturnType<typeof reviewBoard>>;
       try { res = await attempt(); }
       catch (e) {
@@ -320,6 +461,7 @@ export function createCode(deps: Deps) {
     };
     const rev = await projectRevision(root);
     const fullPage = z.boolean().optional().parse(a.fullPage) ?? false;
+    const maxLongEdge = z.number().int().min(64).max(2400).optional().parse(a.maxLongEdge);
     const inspect = async (
       b: typeof manifest.boards[number],
       format?: 'png' | 'webp',
@@ -327,7 +469,7 @@ export function createCode(deps: Deps) {
       baseView = b.viewports[0],
     ) => {
       const view = viewport.parse({ ...baseView, ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) });
-      if (a.state && !Object.hasOwn(b.states ?? {}, str('state'))) throw Error('Unknown board state');
+      if (a.state && !Object.hasOwn(b.states ?? {}, str('state'))) throw unknownState('board', b.states);
       const steps = stepsSchema.parse(a.steps ?? (a.state ? b.states![str('state')] : []));
       const isDefaultView = view.width === b.viewports[0].width && view.height === b.viewports[0].height;
       const withThumb = Boolean(format) && isDefaultView && !fullPage && steps.length === 0;
@@ -341,7 +483,7 @@ export function createCode(deps: Deps) {
       sharedBrowser?: Parameters<typeof reviewBoard>[4],
     ) => {
       const view = viewport.parse({ ...baseView, ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) });
-      if (a.state && !Object.hasOwn(item.states ?? {}, str('state'))) throw Error(`Unknown ${kind} state`);
+      if (a.state && !Object.hasOwn(item.states ?? {}, str('state'))) throw unknownState(kind, item.states);
       const steps = stepsSchema.parse(a.steps ?? (a.state ? item.states![str('state')] : []));
       return { ...await reviewWithRetry(item.id, kind, view, steps, format, sharedBrowser, false, fullPage), viewport: view, steps, withThumb: false };
     };
@@ -370,9 +512,18 @@ export function createCode(deps: Deps) {
       const path = await writeCacheFile(dir, `${prefix}${suffix}.${format}`, bytes!);
       return { path, rev, boardId: targetId, viewport: shotView, steps, mime: 'image/'+format, ...(fullPage && { fullPage: true }), ...(a.inline === true && { data: Buffer.from(bytes!).toString('base64') }) };
     }
-    const project = await checks(root,rev);
-    const lint = [...project.lint, ...lintManifest(manifest)];
+    const { diagnostics, lint: rawLint, sources } = await checks(root, rev);
+    const allEntries = [...manifest.boards, ...(manifest.system?.elements ?? []), ...(manifest.system?.components ?? [])];
+    const seededEntries = allEntries.filter(item => item.origin?.seeded);
+    const seededModules = new Set(seededEntries.map(item => item.module));
+    const seeded = seededEntries.map(item => item.id);
     const systemUsage = await usage(root, manifest, rev).catch(() => undefined);
+    const lint = sortLintIssues([
+      ...rawLint.filter(item => !seededModules.has(item.file)),
+      ...lintManifest(manifest),
+      ...lintSystemGraph(systemUsage, seeded),
+      ...lintProjectArchitecture(sources, manifest, seededModules),
+    ]);
     const boards: { boardId: string; errors: string[]; findings: Awaited<ReturnType<typeof reviewBoard>>['findings'] }[] = [];
     const elements: { elementId: string; errors: string[]; findings: Awaited<ReturnType<typeof reviewBoard>>['findings'] }[] = [];
     const components: { componentId: string; errors: string[]; findings: Awaited<ReturnType<typeof reviewBoard>>['findings'] }[] = [];
@@ -418,20 +569,28 @@ export function createCode(deps: Deps) {
         components.push({ componentId: cmp.id, errors: allErrors, findings: allFindings });
       }
     });
-    const ok = !project.diagnostics && !lint.length
+    const ok = !diagnostics && !lint.length
       && boards.every(b => !b.errors.length && b.findings.every(f => f.heuristic))
       && elements.every(e => !e.errors.length && e.findings.every(f => f.heuristic))
       && components.every(c => !c.errors.length && c.findings.every(f => f.heuristic));
-    const coverage = systemUsage ? { unregisteredRepeats: systemUsage.unregisteredRepeats, unusedItems: systemUsage.unusedItems } : undefined;
+    const coverage = systemUsage
+      ? {
+          unregisteredRepeats: systemUsage.unregisteredRepeats,
+          unusedItems: systemUsage.unusedItems,
+          ...(systemUsage.layerViolations?.length ? { layerViolations: systemUsage.layerViolations } : {}),
+          ...(systemUsage.orphanModules?.length ? { orphanModules: systemUsage.orphanModules } : {}),
+        }
+      : undefined;
     return {
-      ok, rev, ...project, lint, boards,
+      ok, rev, diagnostics, lint, boards,
       ...(elements.length ? { elements } : {}),
       ...(components.length ? { components } : {}),
       ...(coverage ? { coverage } : {}),
+      ...(seeded.length ? { seeded } : {}),
     };
   }
   return { runtime, async call(action: string, a: Record<string,unknown>): Promise<unknown> {
-    const key = String(a.file ?? '') + (action === 'capture' || action === 'check' ? ':review' : '');
+    const key = String(a.file ?? (a.target as { file?: string } | undefined)?.file ?? '') + (action === 'capture' || action === 'check' ? ':review' : '');
     const work = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(() => dispatch(action,a));
     pending.set(key,work);
     try { return await work; } finally { if (pending.get(key) === work) pending.delete(key); }

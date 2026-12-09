@@ -11,18 +11,29 @@ export const stepsSchema = z.array(z.union([
   z.strictObject({ key: z.string().min(1).max(40) }), z.strictObject({ at: z.int().min(0).max(10000) }),
 ])).max(32);
 const boardLink = z.object({ to: id, label: z.string().min(1).max(60).optional() });
+export const originSchema = z.object({
+  file: z.string().min(1).max(1024),
+  nodeId: z.string().min(1).max(128),
+  nodeName: z.string().min(1).max(200).optional(),
+  rev: z.int().nonnegative(),
+  portId: id.optional(),
+  seeded: z.boolean().optional(),
+});
+export type Origin = z.infer<typeof originSchema>;
 const board = z.object({
   id, name: z.string().min(1), module: sourcePath, export: z.string().regex(/^[A-Za-z_$][\w$]*$/),
   group: z.string().optional(), variant: z.string().optional(),
   parent: id.optional(), via: z.string().min(1).max(60).optional(),
   links: z.array(boardLink).max(16).optional(),
   viewports: z.array(viewport).min(1).max(24), states: z.record(id, stepsSchema).optional(),
+  origin: originSchema.optional(),
 });
 const systemElement = z.object({
   id, name: z.string().min(1), group: z.string().min(1).max(60).optional(),
   module: sourcePath, export: z.string().regex(/^[A-Za-z_$][\w$]*$/),
   source: sourcePath.optional(), height: z.int().min(80).max(1200).optional(),
   states: z.record(id, stepsSchema).optional(),
+  origin: originSchema.optional(),
 });
 const systemComponent = z.object({
   id, name: z.string().min(1), group: z.string().min(1).max(60).optional(),
@@ -31,6 +42,7 @@ const systemComponent = z.object({
   widths: z.array(z.int().min(320).max(3840)).min(1).max(6).optional(),
   height: z.int().min(80).max(1600).optional(),
   states: z.record(id, stepsSchema).optional(),
+  origin: originSchema.optional(),
 });
 const systemSchema = z.object({
   elements: z.array(systemElement).max(128).optional(),
@@ -63,10 +75,17 @@ export type UnregisteredRepeat = {
   usedBy: string[];
   suggestedKind: 'element' | 'component';
 };
+export type LayerViolation = {
+  file: string;
+  target: string;
+  rule: 'layer-violation' | 'cross-board-import';
+};
 export type SystemUsage = {
   items: Record<string, SystemItemUsage>;
   unregisteredRepeats: UnregisteredRepeat[];
   unusedItems: string[];
+  layerViolations?: LayerViolation[];
+  orphanModules?: string[];
 };
 
 type Project = { file: string };
@@ -77,7 +96,7 @@ export type Thread = Target & { id: string; offset: { x: number; y: number }; st
 type Inspect = Project & { boardId?: string; width?: number; height?: number; state?: string; steps?: Steps };
 type Call<P,R> = { params: P; result: R };
 type ThumbSize = { width: number; height: number };
-type Layout = Project & { trusted: boolean; boards: (Board & { row: number; columns: View[] })[]; system?: Manifest['system']; systemUsage?: SystemUsage; boardThumbs?: Record<string, string>; boardThumbSizes?: Record<string, ThumbSize> };
+type Layout = Project & { trusted: boolean; boards: (Board & { row: number; columns: View[] })[]; system?: Manifest['system']; systemUsage?: SystemUsage; boardThumbs?: Record<string, string>; boardThumbSizes?: Record<string, ThumbSize>; portRefs?: Record<string, string> };
 export type Status = { revision?: number; running: boolean; origin: string | null; error: string | null };
 export type CodeToken = { name: string; value: string; group: 'Colors' | 'Radius' | 'Type' | 'Spacing' | 'Motion' | 'Other'; uses: number };
 export type OutlineNode = { source: string; tag: string; label: string; depth: number; instanceHint: number };
@@ -85,9 +104,21 @@ export type FrameRect = { x: number; y: number; width: number; height: number };
 export type FramePick = { content?: {value:string; expression:string | null}; editable?: boolean; hash?: string; offset?: {x:number;y:number}; source: string; instanceHint: number; rect: FrameRect; styles: Record<string,string>; tokens: Record<string,string> };
 type PatchResult = { conflict: true } | { conflict: false; hash: string; uses?: number; revert?: string };
 type MountInfo = { id: string; url: string; mountId: string; frame: string };
+export type PromoteMode = 'board' | 'element' | 'component' | 'pin';
+export type PromoteResult = {
+  file: string;
+  created: boolean;
+  items: { id: string; kind: PromoteMode; module?: string; portId: string; threadId?: string }[];
+  tokensAdded: number;
+  assetsCopied: number;
+  warnings: string[];
+};
 export type CodeMethods = {
   'code/create': Call<{ name: string },FileInfo>;
-  'code/open': Call<Project,Project & { trusted: boolean; manifest: Manifest; systemUsage?: SystemUsage; thumb: string | null; boardThumbs?: Record<string, string>; boardThumbSizes?: Record<string, ThumbSize>; folder: string; packages: number | null }>;
+  'code/open': Call<Project,Project & { trusted: boolean; manifest: Manifest; systemUsage?: SystemUsage; thumb: string | null; boardThumbs?: Record<string, string>; boardThumbSizes?: Record<string, ThumbSize>; portRefs?: Record<string, string>; folder: string; packages: number | null }>;
+  'code/promote': Call<{ sourceFile: string; nodeIds?: string[]; target?: { file: string; mode?: PromoteMode; targetBoardId?: string }; name?: string; includeTokens?: boolean },PromoteResult>;
+  'code/origin': Call<Project & { id: string; action: 'refresh' | 'clear-seeded' | 'unlink' },{ ok: true; origin?: Origin }>;
+  'code/to-canvas': Call<Project & { boardId: string; targetFile?: string; name?: string },{ file: string; nodeIds: string[]; warnings: string[] }>;
   'code/trust': Call<Project & { trusted?: boolean },{ trusted: boolean }>;
   'code/link': Call<Project & { root: string },{ linkedRoot: string; root: string }>;
   'code/boards': Call<Partial<Project>,Layout | FileInfo[]>;
@@ -107,5 +138,5 @@ export type CodeMethods = {
   'code/tokens': Call<Project,{ hash: string; tokens: CodeToken[] }>;
   'code/token': Call<Project & { name: string; value: string; hash?: string },PatchResult>;
   'code/capture': Call<Inspect & { boardId: string; format?: 'png' | 'webp'; fullPage?: boolean; inline?: boolean },{ boardId: string; path: string; rev: string; viewport: View; steps: Steps; mime: string; fullPage?: boolean; data?: string }>;
-  'code/check': Call<Inspect,{ ok: boolean; rev: string; diagnostics: string; lint: { file: string; line: number; rule: string }[]; boards: { boardId: string; errors: string[]; findings: { rule: string; detail: string; heuristic?: boolean }[] }[]; elements?: { elementId: string; errors: string[]; findings: { rule: string; detail: string; heuristic?: boolean }[] }[]; components?: { componentId: string; errors: string[]; findings: { rule: string; detail: string; heuristic?: boolean }[] }[]; coverage?: { unregisteredRepeats: UnregisteredRepeat[]; unusedItems: string[] } }>;
+  'code/check': Call<Inspect,{ ok: boolean; rev: string; diagnostics: string; lint: { file: string; line: number; rule: string; message?: string }[]; boards: { boardId: string; errors: string[]; findings: { rule: string; detail: string; heuristic?: boolean }[] }[]; elements?: { elementId: string; errors: string[]; findings: { rule: string; detail: string; heuristic?: boolean }[] }[]; components?: { componentId: string; errors: string[]; findings: { rule: string; detail: string; heuristic?: boolean }[] }[]; coverage?: { unregisteredRepeats: UnregisteredRepeat[]; unusedItems: string[]; layerViolations?: LayerViolation[]; orphanModules?: string[] }; seeded?: string[] }>;
 };

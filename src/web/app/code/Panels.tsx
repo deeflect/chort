@@ -213,9 +213,14 @@ export function LeftPanel({
         <PlainButton aria-pressed={systemOpen} className="code-row interactive" onClick={openSystem}>
           <SwatchBook size={14} strokeWidth={1.5} />
           <span>System</span>
-          {(elements.length + components.length > 0 || state.theme.tokens.length > 0) && (
-            <small>{elements.length + components.length || state.theme.tokens.length}</small>
-          )}
+          {(() => {
+            const u = state.project?.systemUsage;
+            const issues = (u?.unregisteredRepeats.length ?? 0) + (u?.unusedItems.length ?? 0) + (u?.layerViolations?.length ?? 0) + (u?.orphanModules?.length ?? 0) + (state.report && !state.report.ok ? state.report.lint.length : 0);
+            if (issues > 0) return <span className="code-system-issue-dot" title={`${issues} system/lint issues`} aria-label={`${issues} system issues`} />;
+            return (elements.length + components.length > 0 || state.theme.tokens.length > 0) ? (
+              <small>{elements.length + components.length || state.theme.tokens.length}</small>
+            ) : null;
+          })()}
         </PlainButton>
       </div>
       {systemOpen ? (

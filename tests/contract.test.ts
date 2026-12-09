@@ -38,7 +38,7 @@ async function setup() {
     textValues: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, 'Title']))),
     check: vi.fn(async () => ({ issues: [] })), rect: vi.fn(async () => ({ x: 0, y: 0, width: 200, height: 50 })),
     measureContent: vi.fn(async () => ({ width: 200, height: 120 })),
-    capture: vi.fn(async () => ({ bytes: Uint8Array.from([137, 80, 78, 71]), mime: 'image/png' })),
+    capture: vi.fn(async () => ({ bytes: Uint8Array.from([137, 80, 78, 71]), mime: 'image/png', box: { x: 0, y: 0, width: 200, height: 50 } })),
     captureSheet: vi.fn(async () => ({ bytes: Uint8Array.from([137, 80, 78, 71]), mime: 'image/png', width: 420, height: 140 })),
     record: vi.fn(async (_n: string, format: string) => ({ bytes: Uint8Array.from([0]), mime: `video/${format}` })),
     close: vi.fn(async () => {}),
@@ -264,7 +264,7 @@ test('oversized text, SVG and notes return exact, bounded JSX chunks', async () 
     expect(offset).toBe(first.total);
     const doc = f.entry.store.snapshot();
     const markup = { [nodeId]: node.type === 'svg' ? { svg: node.svg } : { text: node.text } };
-    const expected = `Example.chort\n${getJsx(doc, nodeId, markup, options)}${node.note ? `\n\n${JSON.stringify({ notes: [{ id: nodeId, name: node.name, note: node.note }] })}` : ''}`;
+    const expected = `Example.chort\n${getJsx(doc, nodeId, markup, { ...options, includeTokens: false })}${node.note ? `\n\n${JSON.stringify({ notes: [{ id: nodeId, name: node.name, note: node.note }] })}` : ''}`;
     expect(assembled).toBe(expected);
     expect(assembled).toContain(node.type === 'svg' ? 'dangerouslySetInnerHTML' : 'className');
     await f.close();
@@ -279,7 +279,7 @@ test('JSX chunk continuation preserves child offset and export flags', async () 
   let assembled = first.text, args = first.next?.[0].args;
   while (args) { expect(args).toMatchObject({ nodeId: 'n2', offset: 2, format: 'tailwind', includeNodeIds: false, includeRootPositioning: true }); const result = await f.call('get_jsx', args); expect(result.text.length).toBeLessThanOrEqual(READ_BUDGET); const page = body(result.text); assembled += page.text; args = page.next?.[0].args; }
   const child = Object.values(f.entry.store.snapshot().nodes).find(node => node.name === 'Long child')!;
-  expect(assembled).toBe(`Example.chort\n${getJsx(f.entry.store.snapshot(), 'n2', { [child.id]: { text: child.text } }, options)}`);
+  expect(assembled).toBe(`Example.chort\n${getJsx(f.entry.store.snapshot(), 'n2', { [child.id]: { text: child.text } }, { ...options, includeTokens: false })}`);
   await f.close();
 });
 

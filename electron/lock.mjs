@@ -12,8 +12,8 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) 
 const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const GATE_STALE_MS = 5_000;
 
-// Returns null once `lock` holds `pid`, or the live holder that keeps it.
-export function acquireWorkspaceLock(lock, pid, name) {
+// Returns null once `lock` holds `pid`, or the live holder that keeps it; `force` takes it from a live holder too.
+export function acquireWorkspaceLock(lock, pid, name, { force = false } = {}) {
   // mkdir() is atomic on every filesystem (including exFAT) and serializes both fresh claims and stale-lock recovery.
   const gate = `${lock}.claim`;
   for (let attempt = 0; attempt < 600; attempt++) {
@@ -29,7 +29,7 @@ export function acquireWorkspaceLock(lock, pid, name) {
   try {
     try {
       const held = parseWorkspaceLock(readFileSync(lock, 'utf8'));
-      if (held && held.pid !== pid && alive(held.pid)) return held;
+      if (!force && held && held.pid !== pid && alive(held.pid)) return held;
     } catch (error) { if (error?.code !== 'ENOENT') throw error; }
     writeFileSync(temp, `${pid}\n${name}`);
     renameSync(temp, lock);

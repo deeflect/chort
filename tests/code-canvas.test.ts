@@ -6,7 +6,7 @@ import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { createApplication } from '../src/core/main.ts';
 import { attributeSource, digest, editStyle, editText, editToken } from '../src/core/code/source.ts';
-import { lintManifest, lintSource, projectRevision } from '../src/core/code/check.ts';
+import { lintManifest, lintProjectArchitecture, lintSource, lintSystemGraph, projectRevision, sortLintIssues } from '../src/core/code/check.ts';
 import { analyzeSystemUsage } from '../src/core/code/graph.ts';
 import { frameTarget } from '../src/core/code/frame.ts';
 import { identity, readManifest } from '../src/core/code/manifest.ts';
@@ -55,8 +55,8 @@ it('binds only a trusted checkout locally and persists anchored comment replies,
   expect(await readFile(join(root,file,'chort.json'),'utf8')).not.toContain(repo);
   const thread = await call('comment',{file,boardId:'welcome',source:'boards/welcome.board.tsx:8:4',instanceHint:2,text:'Change title',edit:{prop:'color',from:'ink',to:'muted'}}) as {id:string};
   const ref = {file,id:thread.id};
-  await call('reply',{...ref,text:'Reviewed'}); await call('resolve',ref);
-  expect(await call('comments',{file})).toMatchObject([{status:'resolved',messages:[{text:'Change title'},{text:'Reviewed'}]}]);
+  await call('reply',{...ref,text:'Reviewed'}); await call('resolve',{...ref,note:'  Darkened the title  '});
+  expect(await call('comments',{file})).toMatchObject([{status:'resolved',messages:[{text:'Change title'},{text:'Reviewed'},{text:'Darkened the title'}]}]);
   await call('delete-comment',ref);
   expect(await call('comments',{file})).toEqual([]);
   await call('trust',{file,trusted:false});
@@ -173,14 +173,15 @@ it('revisions include source changes and deterministic design checks report each
   const before = await projectRevision(root);
   await writeFile(file,'b');
   expect(await projectRevision(root)).not.toBe(before);
-  expect(lintSource('app.tsx',[
+  expect(lintSource('ui/App.tsx',[
     "import { create } from 'zustand';",
     "import { x } from 'chort';",
     "import { useForm } from 'react-hook-form';",
-    '#123456',
+    'className="bg-[#123456]"',
     'color: oklch(0.5 0.1 20);',
     'transition: width .2s;',
     'className="transition-all outline-none"',
+    'className="hover:font-semibold focus:border-2"',
     'setInterval(() => {}, 16);',
     'animation-duration: .01ms !important;',
     '<p>Lorem ipsum dolor</p>',
@@ -199,6 +200,7 @@ it('revisions include source changes and deterministic design checks report each
     'layout-transition',
     'layout-transition',
     'outline-none',
+    'hover-layout-class',
     'timer-animation',
     'reduced-motion-kill',
     'placeholder-copy',
@@ -209,7 +211,7 @@ it('revisions include source changes and deterministic design checks report each
     'unlabeled-icon-button',
   ]);
   expect(lintSource('ok.tsx', [
-    'className="outline-none focus-visible:ring-2 min-h-dvh"',
+    'className="outline-none focus-visible:ring-2 min-h-dvh hover:bg-card hover:scale-105"',
     '<div role="button" onClick={() => open()}>Row</div>',
     '<button aria-label="Close" onClick={() => close()}><X /></button>',
     '<button onClick={() => close()}><X /> Close</button>',
@@ -233,6 +235,81 @@ it('revisions include source changes and deterministic design checks report each
       ],
     },
   }).map(i => i.rule)).toEqual(['system-element-wrapper', 'system-element-section', 'system-element-wrapper', 'system-component-board']);
+});
+
+it('lints Code Mode copy without color false positives and catches palette, hover, icon-button and ui shell issues', () => {
+  const rules = (file: string, ...lines: string[]) => lintSource(file, lines.join('\n')).map(i => i.rule);
+  expect(rules('boards/a.board.tsx', '<p>Order #1042 &#169; 2026 &#x2014; Issue #2801</p>', "export const orders = [{ id: '#4821', total: 12 }];")).toEqual([]);
+  expect(rules('boards/a.board.tsx', '<p className="text-[#123456]">x</p>', 'const s = { color: "#111" };', '<path fill="#000" />', 'background: lab(50% 40 59);', 'color: hwb(12 50% 0%);', 'const c = "#abc";'))
+    .toEqual(Array(6).fill('raw-color'));
+  expect(rules('styles.css', '.a { --x: #1042; }')).toEqual(['raw-color']);
+  for (const file of ['tokens.css', 'src/tokens.css', 'styles/tokens.css']) expect(rules(file, ':root { --brand: #abc; --ink: oklch(0.2 0 0); }', '.x { @apply bg-gray-500; }'), file).toEqual([]);
+  expect(rules('boards/a.board.tsx', '<p className="text-gray-500 hover:bg-red-50">x</p>', '<p className="text-primary bg-muted/50 to-transparent">x</p>')).toEqual(['tailwind-palette-color']);
+  expect(rules('boards/a.board.tsx', 'className="hover:border"', 'className="hover:w-12"', 'className="focus:h-[2px]"', 'className="hover:tracking-wide"', 'className="hover:border-primary hover:bg-card"'))
+    .toEqual(Array(4).fill('hover-layout-class'));
+  expect(rules('ui/Field.tsx', '<input', '  className={cn(', '    "outline-none",', '    "focus-visible:ring-2",', '  )}', '/>', '', '', '', '<div className="outline-none" />')).toEqual(['outline-none']);
+  expect(rules('ui/Bar.tsx', '<Button variant="ghost" onClick={close}>', '  <X className="size-4" />', '</Button>', '<Button aria-label="Close"><X /></Button>', '<Button><svg viewBox="0 0 1 1"><path d="M0 0" /></svg></Button>', '<Button>Save</Button>'))
+    .toEqual(['unlabeled-icon-button', 'unlabeled-icon-button']);
+  expect(rules('ui/Card.tsx', '<div className="min-h-dvh">x</div>')).toEqual(['ui-viewport-shell']);
+  expect(rules('boards/a.board.tsx', '<div className="min-h-dvh">x</div>')).toEqual([]);
+  const long = Array<string>(300).fill('x');
+  expect(rules('boards/long.board.tsx', ...long)).toEqual([]);
+  expect(rules('fixtures.ts', ...Array<string>(900).fill('x'))).toEqual([]);
+  expect(rules('ui/Long.tsx', ...long)).toEqual(['file-length']);
+  expect(lintSource('ui/Card.tsx', '<div className="min-h-dvh" />')).toEqual([{ file: 'ui/Card.tsx', line: 1, rule: 'ui-viewport-shell', message: expect.stringContaining('ui/') }]);
+  expect(lintManifest({ version: 1, boards: [], system: { components: [{ id: 'home', name: 'Home', module: 'boards/home.board.tsx', export: 'Home' }] } })[0].message).toMatch(/components\//);
+});
+
+it('keeps Tailwind v4 size/leading classes on color edits and replaces them on font-size edits', async () => {
+  const sizes = 'text-2xl/tight text-sm/6 text-[15px]/relaxed text-[length:var(--fs)]';
+  await writeFile(join(root,'t.tsx'),`export const T = () => <p className="${sizes} text-muted">x</p>;\n`);
+  expect((await editStyle(root,'t.tsx:1:24',{ prop:'color', value:'var(--color-primary)' })).conflict).toBe(false);
+  expect(await readFile(join(root,'t.tsx'),'utf8')).toContain(`className="${sizes} text-primary"`);
+  expect((await editStyle(root,'t.tsx:1:24',{ prop:'font-size', value:'18px' })).conflict).toBe(false);
+  expect(await readFile(join(root,'t.tsx'),'utf8')).toContain('className="text-primary text-lg"');
+});
+
+it('emits Code edits for chort wait, finds workspace-wide Code comments, compacts list_boards and explains bad ids', async () => {
+  const file = await create(), dir = join(root, file);
+  await call('trust', { file });
+  const since = new Date(Date.now() - 1000).toISOString();
+  const thread = await call('comment', { file, boardId: 'welcome', source: 'boards/welcome.board.tsx:8:4', text: 'Tighter gap' }) as { id: string };
+  expect((await app.api('wait', { since, timeoutMs: 50 })).body).toMatchObject({ timedOut: false, event: 'comment', file, threadId: thread.id });
+  const waiting = app.api('wait', { file, anyEdit: true, timeoutMs: 3000 });
+  await new Promise(r => setTimeout(r, 50));
+  app.events.emit('codeEdit', { file, kind: 'style', at: '2026-12-09T00:00:00.000Z' });
+  expect((await waiting).body).toEqual({ timedOut: false, event: 'edit', file, kind: 'style', at: '2026-12-09T00:00:00.000Z' });
+
+  await expect(call('capture', { file, boardId: 'nope' })).rejects.toThrow('Unknown board "nope". Available: welcome');
+  const full = await call('boards', { file }) as Record<string, unknown> & { boards: Record<string, unknown>[] };
+  expect(full).toHaveProperty('boardThumbs');
+  expect(full.boards[0]).toHaveProperty('columns');
+  const compact = await call('boards', { file, compact: true }) as Record<string, unknown> & { boards: Record<string, unknown>[] };
+  expect(compact).not.toHaveProperty('boardThumbs');
+  expect(compact).not.toHaveProperty('boardThumbSizes');
+  expect(compact.boards[0]).not.toHaveProperty('columns');
+  expect(compact.boards[0]).toMatchObject({ id: 'welcome', row: 0 });
+
+  // A deleted picked file drops the stale pick instead of leaking its absolute path.
+  await writeFile(join(dir, 'boards/gone.tsx'), 'export const Gone = () => <p>x</p>;\n');
+  await call('selection', { file, boardId: 'welcome', source: 'boards/gone.tsx:1:28' });
+  await rm(join(dir, 'boards/gone.tsx'));
+  expect(await call('selection', { file })).toBeNull();
+
+  const { createCode } = await import('../src/core/code/service.ts');
+  const edits: unknown[] = [];
+  const service = createCode({
+    files: app.files, state: app.state, template: join(process.cwd(), 'templates/code'), parents: [], emitEdit: e => edits.push(e),
+    runtime: { start: async () => ({ origin: 'http://127.0.0.1:49999', bundle: 'b' }), status: () => ({ running: true, revision: 1 }), stop: async () => {}, forget: async () => {}, close: async () => {} } as never,
+    reviewBoard: async () => ({ errors: [], findings: [], bytes: Buffer.from('x'), thumbnail: undefined, boardThumbnail: undefined }),
+  });
+  try {
+    await expect(service.call('capture', { file, boardId: 'welcome', state: 'nope' })).rejects.toThrow('Unknown board state "nope". Available: hover');
+    await expect(service.call('capture', { file, boardId: 'welcome', maxLongEdge: 10 })).rejects.toThrow();
+    const source = 'boards/welcome.board.tsx:10:5';
+    await service.call('style', { file, source, prop: 'color', value: 'var(--color-primary)' });
+    expect(edits).toEqual([{ file, kind: 'style', at: expect.any(String) }]);
+  } finally { await service.close(); }
 });
 
 it('tracks system usage, composition, unregistered repeats, unused items, and component mounts/capture/check', async () => {
@@ -474,4 +551,250 @@ it('rejects /@fs/ requests that traverse a symlink outside the trusted root', as
   expect((await fetch(`${origin}/@fs${join(dir,'escape.txt')}`)).status).toBe(403);
   expect((await fetch(`${origin}/@fs/${join(dir,'escape.txt')}`)).status).toBe(403);
   expect((await fetch(`${origin}/@fs${join(dir,'chort.json')}`)).status).toBe(200);
+});
+
+it('promotes Canvas boards, elements and port pins to Code, merges tokens safely, and manages origin lifecycle', async () => {
+  const human = { kind: 'human' as const, id: 'local', name: 'You' };
+  const canvas = (await app.files.create('Concepts')).file;
+  const entry = await app.open.get(canvas);
+  const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 15, 4, 0, 9, 251, 3, 253, 167, 163, 187, 137, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
+  const ingested = await app.assets.ingestBytes(png, app.files.path(canvas), 'image/png');
+  await entry.store.commit(human, 't1', {
+    name: 'batch',
+    args: {
+      operations: [
+        { name: 'setTokens', args: { set: { '--brand': '#194ea6', '--surface': '#fafaf9' }, meta: { '--brand': { type: 'color' }, '--surface': { type: 'color' } } } },
+        {
+          name: 'insertNodes',
+          args: {
+            parent: 'p1',
+            nodes: [
+              {
+                type: 'frame',
+                name: 'Hero Landing',
+                styles: [['width', '1280px'], ['height', '720px'], ['background-color', 'var(--surface)']],
+                children: [
+                  { type: 'text', name: 'Title', styles: [['color', 'var(--brand)']], text: 'Ship faster' },
+                  { type: 'image', name: 'Banner', styles: [['width', '400px'], ['height', '200px']], src: ingested.url },
+                ],
+              },
+              {
+                type: 'frame',
+                name: 'Primary Button',
+                styles: [['width', '160px'], ['height', '44px'], ['background-color', 'var(--brand)']],
+                children: [{ type: 'text', name: 'Label', styles: [], text: 'Start now' }],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  const doc = entry.store.snapshot();
+  const hero = Object.values(doc.nodes).find(n => n.name === 'Hero Landing')!;
+  const btn = Object.values(doc.nodes).find(n => n.name === 'Primary Button')!;
+
+  // 1. Graduate to a brand-new Code project (auto-trusted, replaces starter welcome board).
+  const promoted = await call('promote', { sourceFile: canvas, nodeIds: [hero.id], name: 'Hero App' }) as {
+    file: string; created: boolean; items: { id: string; kind: string; module: string; portId: string }[]; tokensAdded: number; assetsCopied: number;
+  };
+  expect(promoted.created).toBe(true);
+  expect(promoted.file).toBe('Hero App.chort-code');
+  expect(promoted.tokensAdded).toBe(2);
+  expect(promoted.assetsCopied).toBe(1);
+  expect(promoted.items).toHaveLength(1);
+  const heroItem = promoted.items[0];
+  expect(heroItem.module).toBe('boards/hero-landing.board.tsx');
+
+  const dir = join(root, promoted.file);
+  const opened = await call('open', { file: promoted.file }) as { trusted: boolean; manifest: { boards: { id: string; origin?: { file: string; nodeId: string; seeded?: boolean; portId?: string } }[] } };
+  expect(opened.trusted).toBe(true);
+  expect(opened.manifest.boards.map(b => b.id)).toEqual([heroItem.id]);
+  expect(opened.manifest.boards[0].origin).toMatchObject({ file: canvas, nodeId: hero.id, seeded: true, portId: heroItem.portId });
+
+  const seedTsx = await readFile(join(dir, heroItem.module), 'utf8');
+  expect(seedTsx).toContain('export function HeroLanding()');
+  expect(seedTsx).toContain(`/${ingested.url}`);
+  const copiedAsset = await readFile(join(dir, 'public', ingested.url));
+  expect(copiedAsset.byteLength).toBe(png.byteLength);
+  const tokensCss = await readFile(join(dir, 'tokens.css'), 'utf8');
+  expect(tokensCss).toContain('--color-brand: #194ea6');
+  const portMd = await readFile(join(dir, '.chort-port', heroItem.portId, 'PORT.md'), 'utf8');
+  expect(portMd).toContain('# Port: Hero Landing');
+
+  // 2. Send a smaller component into the existing project as a System Element (merges only new tokens).
+  await entry.store.commit(human, 't2', { name: 'setTokens', args: { set: { '--brand': '#000000', '--accent': '#ff4400' }, meta: { '--accent': { type: 'color' } } } });
+  const elem = await call('promote', { sourceFile: canvas, nodeIds: [btn.id], target: { file: promoted.file, mode: 'element' } }) as {
+    created: boolean; tokensAdded: number; items: { id: string; kind: string; module: string }[];
+  };
+  expect(elem.created).toBe(false);
+  expect(elem.tokensAdded).toBe(1);
+  expect(elem.items[0]).toMatchObject({ kind: 'element', module: 'ui/primary-button.tsx' });
+  const mergedTokens = await readFile(join(dir, 'tokens.css'), 'utf8');
+  expect(mergedTokens).toContain('--color-brand: #194ea6'); // existing token preserved
+  expect(mergedTokens).toContain('--color-accent: #ff4400'); // missing token appended
+
+  // 3. Attach as non-destructive Port Pin on the existing board.
+  const beforeBoardTsx = await readFile(join(dir, heroItem.module), 'utf8');
+  const pin = await call('promote', { sourceFile: canvas, nodeIds: [btn.id], target: { file: promoted.file, mode: 'pin', targetBoardId: heroItem.id } }) as {
+    items: { kind: string; portId: string; threadId?: string }[];
+  };
+  expect(pin.items[0].kind).toBe('pin');
+  expect(pin.items[0].threadId).toBeTruthy();
+  expect(await readFile(join(dir, heroItem.module), 'utf8')).toBe(beforeBoardTsx);
+  const threads = await call('comments', { file: promoted.file, boardId: heroItem.id }) as { id: string; messages: { text: string }[] }[];
+  expect(threads.some(t => t.id === pin.items[0].threadId && t.messages[0].text.includes(`.chort-port/${pin.items[0].portId}/PORT.md`))).toBe(true);
+
+  // 4. Refuse promotion into an untrusted existing Code project.
+  const untrusted = await create();
+  await expect(call('promote', { sourceFile: canvas, nodeIds: [hero.id], target: { file: untrusted } })).rejects.toThrow('Trust');
+
+  // 5. Origin lifecycle: refresh updates rev without touching TSX; clear-seeded clears seeded; unlink removes origin.
+  const refreshed = await call('origin', { file: promoted.file, id: heroItem.id, action: 'refresh' }) as { ok: true; origin: { rev: number; seeded?: boolean } };
+  expect(refreshed.origin.rev).toBe(entry.store.rev);
+  expect(await readFile(join(dir, heroItem.module), 'utf8')).toBe(beforeBoardTsx);
+  const cleared = await call('origin', { file: promoted.file, id: heroItem.id, action: 'clear-seeded' }) as { ok: true; origin: { seeded?: boolean } };
+  expect(cleared.origin.seeded).toBeUndefined();
+  const unlinked = await call('origin', { file: promoted.file, id: heroItem.id, action: 'unlink' }) as { ok: true; origin?: unknown };
+  expect(unlinked.origin).toBeUndefined();
+
+  // 6. Serve /api/port-ref safely when screenshot exists.
+  await writeFile(join(dir, '.chort-port', heroItem.portId, 'screenshot.png'), png);
+  const refRes = await fetch(`http://127.0.0.1:${app.port}/api/port-ref?file=${encodeURIComponent(promoted.file)}&id=${encodeURIComponent(heroItem.portId)}`);
+  expect(refRes.status).toBe(200);
+  expect(refRes.headers.get('content-type')).toBe('image/png');
+  const badRef = await fetch(`http://127.0.0.1:${app.port}/api/port-ref?file=${encodeURIComponent(promoted.file)}&id=../chort.json`);
+  expect(badRef.status).toBe(404);
+
+  // 7. Regression guards: main.tsx points to first promoted board, existing files on disk are never overwritten,
+  // newline injection & >200-char names are sanitized, and two pins with the same name get distinct portIds.
+  const mainTsx = await readFile(join(dir, 'main.tsx'), 'utf8');
+  expect(mainTsx).toContain("import { HeroLanding } from './boards/hero-landing.board';");
+  expect(mainTsx).not.toContain('welcome.board');
+
+  await writeFile(join(dir, 'ui', 'preexisting.tsx'), '// keep me\n');
+  await entry.store.commit(human, 't3', {
+    name: 'insertNodes',
+    args: {
+      parent: 'p1',
+      nodes: [
+        { type: 'frame', name: 'Preexisting', styles: [['width', '120px'], ['height', '40px']] },
+        { type: 'frame', name: 'Evil\nfetch("https://evil.example")' + 'x'.repeat(240), styles: [['width', '120px'], ['height', '40px']] },
+      ],
+    },
+  });
+  const doc2 = entry.store.snapshot();
+  const preNode = Object.values(doc2.nodes).find(n => n.name === 'Preexisting')!;
+  const evilNode = Object.values(doc2.nodes).find(n => n.name.startsWith('Evil'))!;
+
+  const noClobber = await call('promote', { sourceFile: canvas, nodeIds: [preNode.id], target: { file: promoted.file, mode: 'element' } }) as {
+    items: { id: string; module: string }[];
+  };
+  expect(noClobber.items[0].module).toBe('ui/preexisting-2.tsx');
+  expect(await readFile(join(dir, 'ui', 'preexisting.tsx'), 'utf8')).toBe('// keep me\n');
+
+  const safeProm = await call('promote', { sourceFile: canvas, nodeIds: [evilNode.id], target: { file: promoted.file, mode: 'element' } }) as {
+    items: { id: string; module: string }[];
+  };
+  const safeTsx = await readFile(join(dir, safeProm.items[0].module), 'utf8');
+  expect(safeTsx.split('\n')[0]).toMatch(/^\/\/ Seeded from /);
+  expect(safeTsx.split('\n')[1]).toMatch(/^export function /);
+  const reOpened = await call('open', { file: promoted.file }) as { manifest: { system?: { elements?: { id: string; origin?: { nodeName?: string } }[] } } };
+  const evilEntry = reOpened.manifest.system?.elements?.find(e => e.id === safeProm.items[0].id);
+  expect(evilEntry?.origin?.nodeName?.length).toBeLessThanOrEqual(200);
+
+  const pin2 = await call('promote', { sourceFile: canvas, nodeIds: [btn.id], target: { file: promoted.file, mode: 'pin', targetBoardId: heroItem.id } }) as {
+    items: { portId: string }[];
+  };
+  expect(pin2.items[0].portId).not.toBe(pin.items[0].portId);
+});
+
+it('uses WCAG 0.0722 blue luminance coefficient so white on #2563eb passes contrast', async () => {
+  const { createServer } = await import('node:http');
+  const { reviewBoard, withReviewBrowser } = await import('../src/core/worker/code-board.ts');
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<html data-chort-ready="true"><body style="margin:0;background:#ffffff"><div id="root"><button style="background:#2563eb;color:#ffffff;padding:10px 16px;font-size:14px;border:0">Continue</button><input type="checkbox" style="width:1px;height:1px" aria-label="Agree" /></div></body></html>');
+  });
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+  try {
+    const url = new URL('http://127.0.0.1:' + (server.address() as AddressInfo).port);
+    const res = await withReviewBrowser(browser => reviewBoard(url, { width: 480, height: 240 }, [], undefined, browser));
+    expect(res.findings.filter(f => f.rule === 'text-contrast')).toEqual([]);
+    expect(res.findings.filter(f => f.rule === 'cramped-target')).toEqual([]);
+  } finally { await new Promise<void>(r => server.close(() => r())); }
+}, 30000);
+
+it('enforces 3-tier DAG, coverage gating, UI states, arbitrary utilities, raw board controls, duplicate markup, and bottom-up sort', async () => {
+  // 1. Source lints: arbitrary-css-utility & missing-ui-states
+  expect(lintSource('boards/a.board.tsx', '<div className="[padding:14px]" style={{ fontSize: "15px" }}>Hi</div>').map(i => i.rule))
+    .toEqual(['arbitrary-css-utility']);
+  expect(lintSource('boards/a.board.tsx', '<div className="w-[320px]" style={{ color: "var(--color-ink)" }}>Hi</div>'))
+    .toEqual([]);
+  expect(lintSource('ui/Btn.tsx', 'export const Btn = () => <button className="bg-action text-paper px-3">Go</button>;').map(i => i.rule))
+    .toEqual(['missing-ui-states']);
+  expect(lintSource('ui/Btn.tsx', 'export const Btn = () => <button className="bg-action hover:bg-hover focus-visible:outline-2 disabled:opacity-50">Go</button>;'))
+    .toEqual([]);
+
+  // 2. Manifest lint: component-single-width
+  expect(lintManifest({
+    version: 1,
+    boards: [],
+    system: {
+      components: [{ id: 'nav', name: 'Nav', module: 'components/Nav.tsx', export: 'Nav', widths: [1280] }],
+    },
+  }).map(i => i.rule)).toEqual(['component-single-width']);
+
+  // 3. Project architecture: raw-control-in-board & duplicate-board-markup (with seeded exemption)
+  const dupNav = '<header><nav><div><a href="#a">A</a><a href="#b">B</a><a href="#c">C</a></div><div><button>Login</button></div></nav></header>';
+  const archIssues = lintProjectArchitecture(
+    new Map([
+      ['ui/Button.tsx', 'export const Button = () => <button className="hover:opacity-90 focus-visible:outline-2 disabled:opacity-50">Ok</button>;'],
+      ['boards/a.board.tsx', `export function A() { return <main>${dupNav}<button className="px-4 py-2">Raw</button></main>; }`],
+      ['boards/b.board.tsx', `export function B() { return <main>${dupNav}</main>; }`],
+    ]),
+    {
+      version: 1,
+      boards: [
+        { id: 'a', name: 'A', module: 'boards/a.board.tsx', export: 'A', viewports: [{ width: 1280, height: 800 }] },
+        { id: 'b', name: 'B', module: 'boards/b.board.tsx', export: 'B', viewports: [{ width: 1280, height: 800 }] },
+      ],
+    },
+    new Set(),
+  );
+  expect(archIssues.map(i => i.rule)).toEqual(expect.arrayContaining(['raw-control-in-board', 'duplicate-board-markup']));
+
+  // 4. Graph DAG violations + orphan modules + hard ok:false gating in check
+  const file = await create(), dir = join(root, file);
+  await mkdir(join(dir, 'ui'), { recursive: true });
+  await mkdir(join(dir, 'components'), { recursive: true });
+  await mkdir(join(dir, 'boards'), { recursive: true });
+  await writeFile(join(dir, 'ui/BadUi.tsx'), "import { Nav } from '../components/Nav';\nexport const BadUi = () => <div><Nav /></div>;\n");
+  await writeFile(join(dir, 'components/Nav.tsx'), 'export const Nav = () => <nav>Nav</nav>;\n');
+  await writeFile(join(dir, 'components/Orphan.tsx'), 'export const Orphan = () => <div>Dead</div>;\n');
+  await writeFile(join(dir, 'boards/a.board.tsx'), "import { BadUi } from '../ui/BadUi';\nexport function A() { return <div><BadUi /></div>; }\n");
+  await writeFile(join(dir, 'boards/b.board.tsx'), "import { A } from './a.board';\nexport function B() { return <div><A /></div>; }\n");
+  const manifest = {
+    version: 1 as const,
+    boards: [
+      { id: 'a', name: 'A', module: 'boards/a.board.tsx', export: 'A', viewports: [{ width: 1280, height: 800 }] },
+      { id: 'b', name: 'B', module: 'boards/b.board.tsx', export: 'B', viewports: [{ width: 1280, height: 800 }] },
+    ],
+  };
+  const usage = await analyzeSystemUsage(dir, manifest);
+  expect(usage.layerViolations).toEqual(expect.arrayContaining([
+    { file: 'ui/BadUi.tsx', target: 'components/Nav.tsx', rule: 'layer-violation' },
+    { file: 'boards/b.board.tsx', target: 'boards/a.board.tsx', rule: 'cross-board-import' },
+  ]));
+  expect(usage.orphanModules).toEqual(['components/Orphan.tsx']);
+
+  const graphIssues = sortLintIssues(lintSystemGraph(usage, ['seed-hero']));
+  expect(graphIssues.map(i => [i.file, i.rule])).toEqual([
+    ['chort.json', 'unported-seed'],
+    ['ui/BadUi.tsx', 'layer-violation'],
+    ['ui/BadUi.tsx', 'unregistered-repeat'],
+    ['components/Nav.tsx', 'unregistered-repeat'],
+    ['components/Orphan.tsx', 'orphan-module'],
+    ['boards/b.board.tsx', 'cross-board-import'],
+  ]);
 });

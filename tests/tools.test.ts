@@ -36,7 +36,7 @@ async function setup() {
     fontFamilies: vi.fn(async () => ['Inter']), imageJpeg: vi.fn(async () => ({ data: 'AA==', width: 2, height: 1 })), combinedPdf: vi.fn(async () => Uint8Array.from([37,80,68,70])),
     textValues: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, 'Red & Blue']))),
     check: vi.fn(async (_id: string, _nodes?: string[]) => ({ issues: [] })), rect: vi.fn(async () => ({ x: 0, y: 0, width: 200, height: 50 })),
-    capture: vi.fn(async (_nodeId: string, _format: string, _scale: number) => ({ bytes: Uint8Array.from([1, 2, 3]), mime: 'image/webp' })), record: vi.fn(async (_nodeId: string, format: string, _scale: number, _seconds: number) => ({ bytes: Uint8Array.from([0, 0, 0, 0]), mime: `video/${format}` })),
+    capture: vi.fn(async (_nodeId: string, _format: string, _scale: number, _options?: unknown): Promise<{ bytes: Uint8Array; mime: string; box?: { x: number; y: number; width: number; height: number } }> => ({ bytes: Uint8Array.from([1, 2, 3]), mime: 'image/webp', box: { x: 0, y: 0, width: 200, height: 50 } })), record: vi.fn(async (_nodeId: string, format: string, _scale: number, _seconds: number) => ({ bytes: Uint8Array.from([0, 0, 0, 0]), mime: `video/${format}` })),
     close: vi.fn(async () => {}),
   };
   const snapshot = vi.fn(async (url: string, width: number) => ({ html: `<div>${url}</div>`, title: 'Example', width, height: 700, warnings: ['capped'] }));
@@ -189,7 +189,9 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
     const coreList = await send({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} }, '2025-11-25', '?profile=core');
     expect(coreList.status).toBe(200);
     const coreNames = coreList.result.result.tools.map((t: { name: string }) => t.name);
-    expect(coreNames).toHaveLength(37);
+    expect(coreNames).toHaveLength(41);
+    // Tools named by truncation `next`, the skill or HANDOFF.md stay in the core profile.
+    expect(coreNames).toEqual(expect.arrayContaining(['get_selection', 'get_children', 'archive_nodes', 'compare_url']));
     expect(coreNames).toEqual(expect.arrayContaining(['write_html', 'export_handoff', 'set_notes', 'import_tokens', 'list_comment_threads', 'get_comment_thread', 'set_comment_thread_status', 'create_component', 'create_instance', 'manage_states', 'get_tokens', 'create_page', 'update_pages', 'list_resources', 'manage_resources', 'search_icons']));
     expect(coreNames).not.toContain('snapshot_url');
     const modernMeta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'Claude Code', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} };
@@ -197,15 +199,22 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
     expect(modern.status, JSON.stringify(modern.result)).toBe(200);
     expect(modern.result.result.tools).toHaveLength(50);
     const tools = modern.result.result.tools as { name: string; annotations: Record<string, boolean> }[];
-    for (const { annotations } of tools) expect(annotations).toEqual({ readOnlyHint: expect.any(Boolean), destructiveHint: expect.any(Boolean), idempotentHint: expect.any(Boolean), openWorldHint: expect.any(Boolean) });
+    // Only hints that differ from the MCP defaults (readOnly false, destructive true, idempotent false, openWorld true) go on the wire.
     const hints = Object.fromEntries(tools.map(t => [t.name, t.annotations]));
-    expect(hints.get_screenshot).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
-    expect(hints.write_html).toEqual({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
-    for (const name of ['open_file', 'export', 'export_handoff']) expect(hints[name]).toMatchObject({ readOnlyHint: false, idempotentHint: false });
-    expect(hints.finish_working_on_nodes).toMatchObject({ readOnlyHint: false, idempotentHint: true });
-    expect(hints.update_styles).toMatchObject({ idempotentHint: true, openWorldHint: true });
-    expect(hints.compare_url).toMatchObject({ readOnlyHint: true, openWorldHint: true });
-    for (const name of ['import_paper', 'get_font_family_info', 'export_handoff']) expect(hints[name].openWorldHint).toBe(true);
+    expect(hints.get_screenshot).toEqual({ readOnlyHint: true, openWorldHint: false });
+    expect(hints.write_html).toEqual({});
+    expect(hints.export).toEqual({ destructiveHint: false, openWorldHint: false });
+    expect(hints.export_handoff).toEqual({ destructiveHint: false });
+    expect(hints.open_file).toEqual({ destructiveHint: false, openWorldHint: false });
+    expect(hints.finish_working_on_nodes).toEqual({ destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(hints.update_styles).toEqual({ destructiveHint: false, idempotentHint: true });
+    expect(hints.delete_nodes).toEqual({ openWorldHint: false });
+    expect(hints.compare_url).toEqual({ readOnlyHint: true });
+    for (const name of ['import_paper', 'get_font_family_info', 'export_handoff']) expect(hints[name].openWorldHint).toBeUndefined();
+    // Published schemas drop validation-only noise; the registry still enforces it on call.
+    const wire = JSON.stringify(tools);
+    for (const noise of ['"$schema"', '"additionalProperties":false', '"maxLength"', '"minLength"', '"maxItems"', '9007199254740991']) expect(wire).not.toContain(noise);
+    await expect(h.registry.call('get_children', { nodeId: 'x'.repeat(101) }, 'Codex')).rejects.toThrow();
     expect(Buffer.byteLength(JSON.stringify(tools.map(({ annotations, ...schema }) => schema)))).toBeLessThan(29_500);
     await h.registry.call('open_file', { name: 'Transport' }, 'Codex');
     const modernCall = await send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_basic_info', arguments: { fileId: 'Transport.chort' }, _meta: modernMeta } }, '2026-07-28');
@@ -279,6 +288,32 @@ test('snapshot_url commits one artboard beside the others, with the snapshot war
   h.turns.close(); await h.open.close();
 });
 
+test('snapshot_url digest needs no open file and never starts a write turn', async () => {
+  const h = await setup();
+  const begin = vi.spyOn(h.turns, 'begin');
+  try {
+    const digested = await h.registry.call('snapshot_url', { url: 'http://localhost:9/page', mode: 'digest' }, 'Codex');
+    expect(digested.text.split('\n')[0]).toBe('workspace');
+    expect(JSON.parse(digested.text.split('\n').slice(1).join('\n'))).toMatchObject({ viewport: 1440 });
+    expect(h.open.list()).toEqual([]);
+    expect(begin).not.toHaveBeenCalled();
+  } finally { h.turns.close(); await h.open.close(); }
+});
+
+test('open_file records what the agent saw, so the next read reports only later human changes', async () => {
+  const h = await setup();
+  try {
+    await h.registry.call('open_file', { name: 'Seen' }, 'Codex');
+    const entry = await h.open.get('Seen.chort'), human = { kind: 'human' as const, id: 'local', name: 'You' };
+    const page = Object.keys(entry.store.snapshot().pages)[0];
+    const rev = entry.store.rev;
+    await entry.store.commit(human, 'h', { name: 'insertNodes', args: { parent: page, nodes: [{ type: 'frame', name: 'Human Board', styles: [] }] } });
+    const info = JSON.parse((await h.registry.call('get_basic_info', { fileId: 'Seen.chort' }, 'Codex')).text.split('\n').slice(1).join('\n'));
+    expect(info.humanChanges).toMatchObject({ sinceRev: rev });
+    expect(info.humanChanges.summary).toContain('Human Board');
+  } finally { h.turns.close(); await h.open.close(); }
+});
+
 test('screenshot reports the clipped region dimensions', async () => {
   const h = await setup();
   try {
@@ -287,7 +322,7 @@ test('screenshot reports the clipped region dimensions', async () => {
     const board = (JSON.parse(created.text.split('\n').slice(1).join('\n')) as { created: { id: string }[] }).created[0].id;
     const image = await h.registry.call('get_screenshot', { fileId: 'Crop.chort', nodeId: board, region: { x: 190, y: 40, width: 50, height: 50 } }, 'Codex');
     expect(image.text).toBe(`Crop.chort: ${board} 10×10px`);
-    h.stage.capture.mockResolvedValueOnce({ bytes: Uint8Array.from([1]), mime: 'image/png', fallback: ['mesh'] } as any);
+    h.stage.capture.mockResolvedValueOnce({ bytes: Uint8Array.from([1]), mime: 'image/png', box: { x: 0, y: 0, width: 200, height: 50 }, fallback: ['mesh'] } as any);
     expect((await h.registry.call('get_screenshot', { fileId: 'Crop.chort', nodeId: board }, 'Codex')).text).toContain('flat gradient in this screenshot (WebGL unavailable or shader failed): mesh. The editor may look different.');
   } finally { h.turns.close(); await h.open.close(); }
 });
@@ -505,7 +540,8 @@ test('selection and fill-image message cases', async () => {
     await expect(h.registry.call('get_fill_image', { fileId, nodeId: 'missing' }, 'Codex')).rejects.toThrow(new Error(missing + '.'));
     const hint = ' (no fileId passed; pass fileId if targeting another file).';
     await expect(h.registry.call('get_fill_image', { nodeId: 'missing' }, 'Codex')).rejects.toThrow(new Error(missing + hint));
-    await expect(h.registry.call('set_comment_thread_status', { commentThreadId: 'c999', status: 'open' }, 'Codex')).rejects.toThrow(new Error('Unknown id: c999\nSearched in "Reads.chort"' + hint));
+    const missingComment = 'Unknown comment thread: c999. Comments on deleted or replaced nodes are removed automatically; call list_comment_threads to see open threads.\nSearched in "Reads.chort"';
+    await expect(h.registry.call('set_comment_thread_status', { commentThreadId: 'c999', status: 'open' }, 'Codex')).rejects.toThrow(new Error(missingComment + hint));
     await expect(h.registry.call('set_text_content', { updates: [{ nodeId: board, html: 'Title' }] }, 'Codex')).rejects.toThrow(/Not a text node: .*Find a child text ID with get_children or get_tree_summary, or use write_html with mode: "replace"/);
     expect((await h.registry.call('get_fill_image', { fileId, nodeId: board }, 'Codex')).text).toContain('No image fill');
     const svg = (await (await h.open.get(fileId)).store.commit({ kind: 'human', id: 'local', name: 'You' }, 's', { name: 'insertNodes', args: { parent: board, nodes: [{ type: 'svg', name: 'Icon', styles: [], svg: '<svg></svg>' }] } })).created[0];
@@ -737,7 +773,7 @@ test('bind adopts canvas values as tokens in one undo step, and spread stays out
   h.stage.check.mockImplementationOnce(async () => ({ issues: [{ rule: 'spread', nodeId: next, message: 'Card uses 9 font sizes' }, { rule: 'off-token', nodeId: next, message: 'Text spacing off-token' }] }) as any);
   const written = body((await h.registry.call('write_html', { fileId, targetNodeId: card, html: '<p>Hi</p>' }, 'Codex')).text);
   expect(written.created[0].id).toBe(next);
-  expect(written.warnings).toEqual(['Text spacing off-token']);
+  expect(written.warnings).toEqual([`[${next}] Text spacing off-token`]);
   h.turns.close(); await h.open.close();
 });
 
@@ -764,7 +800,7 @@ test('write_html checks only what it wrote: a new section keeps its warning, a s
   // Stands in for the bridge: it reports issues only on the nodes it is given.
   h.stage.check.mockImplementationOnce(async (_id: string, nodes?: string[]) => ({ issues: [{ rule: 'contrast', nodeId: next, message: 'New text low contrast' }, { rule: 'contrast', nodeId: other, message: 'Other low contrast' }].filter(issue => !nodes || nodes.includes(issue.nodeId)) }) as any);
   const written = JSON.parse((await h.registry.call('write_html', { fileId, targetNodeId: board, html: '<p>Hi</p>' }, 'Codex')).text.split('\n').slice(1).join('\n'));
-  expect(written.warnings).toEqual(['New text low contrast']);
+  expect(written.warnings).toEqual([`[${next}] New text low contrast`]);
   expect(h.stage.check).toHaveBeenLastCalledWith(board, expect.arrayContaining([next]));
   expect(h.stage.check.mock.lastCall![1]).not.toContain(other);
   h.turns.close(); await h.open.close();
@@ -779,9 +815,10 @@ test('check_design and get_tokens stay inside the read budget and name the call 
   const issues = Array.from({ length: 600 }, (_, i) => ({ rule: i % 3 ? 'off-token' : 'contrast', nodeId: board, message: `Issue ${i} ${'x'.repeat(60)}` }));
   h.stage.check.mockImplementation(async () => ({ issues }) as any);
   const seen: string[] = [];
-  let args: Record<string, unknown> | undefined = { fileId, nodeId: board };
+  let args: Record<string, unknown> | undefined = { fileId, nodeId: board, widths: [375, 1440] };
   while (args) {
     const result = await h.registry.call('check_design', args, 'Codex');
+    expect(h.stage.check).toHaveBeenLastCalledWith(board, undefined, [375, 1440]); // every page keeps the widths
     expect(result.text.length).toBeLessThan(25_000);
     const page = read(result);
     expect(page.total).toBe(600);
@@ -896,14 +933,15 @@ test('get_computed_styles defaults to curated design set, supports properties an
     await h.registry.call('open_file', { name: 'Styles' }, 'Codex');
     const fileId = 'Styles.chort';
     const board = JSON.parse((await h.registry.call('create_artboard', { fileId, styles: { width: '100px', height: '100px' } }, 'Codex')).text.split('\n').slice(1).join('\n')).created[0].id as string;
-    h.stage.computed.mockResolvedValue({ [board]: { box: { x: 0, y: 0, width: 100, height: 100 }, styles: { color: 'rgb(0, 0, 0)', 'font-size': '16px', 'webkit-tap-highlight-color': 'rgba(0, 0, 0, 0)', 'accent-color': 'auto' } } });
+    h.stage.computed.mockResolvedValue({ [board]: { box: { x: 0, y: 0, width: 100, height: 100 }, styles: { color: 'rgb(0, 0, 0)', 'font-size': '16px', 'webkit-tap-highlight-color': 'rgba(0, 0, 0, 0)', 'accent-color': 'auto', top: 'auto', 'min-width': '0px', 'max-width': 'none', opacity: '1', 'box-shadow': 'none', overflow: 'visible', 'border-radius': '8px' } } });
     const parse = (r: { text: string }) => JSON.parse(r.text.slice(r.text.indexOf('\n') + 1));
     const curated = parse(await h.registry.call('get_computed_styles', { fileId, nodeIds: [board] }, 'Codex'));
-    expect(Object.keys(curated[board].styles).sort()).toEqual(['color', 'font-size']);
+    expect(Object.keys(curated[board].styles).sort()).toEqual(['border-radius', 'color', 'font-size']); // initial values drop out by default
     const picked = parse(await h.registry.call('get_computed_styles', { fileId, nodeIds: [board], properties: ['fontSize', 'accent-color'] }, 'Codex'));
     expect(Object.keys(picked[board].styles).sort()).toEqual(['accent-color', 'font-size']);
     const full = parse(await h.registry.call('get_computed_styles', { fileId, nodeIds: [board], all: true }, 'Codex'));
-    expect(Object.keys(full[board].styles)).toContain('webkit-tap-highlight-color');
+    expect(Object.keys(full[board].styles)).toEqual(expect.arrayContaining(['webkit-tap-highlight-color', 'opacity', 'top']));
+    expect(parse(await h.registry.call('get_computed_styles', { fileId, nodeIds: [board], properties: ['opacity'] }, 'Codex'))[board].styles).toEqual({ opacity: '1' });
   } finally { h.turns.close(); await h.open.close(); }
 });
 
@@ -913,11 +951,21 @@ test('get_screenshot defaults to webp, passes maxLongEdge/maxAspect, and warns w
     await h.registry.call('open_file', { name: 'Shot' }, 'Codex');
     const fileId = 'Shot.chort';
     const board = JSON.parse((await h.registry.call('create_artboard', { fileId, styles: { width: '1440px', height: '4000px' } }, 'Codex')).text.split('\n').slice(1).join('\n')).created[0].id as string;
-    h.stage.rect.mockResolvedValueOnce({ x: 0, y: 0, width: 1440, height: 4000 });
+    const box = { x: 0, y: 0, width: 1440, height: 4000 };
+    h.stage.capture.mockResolvedValueOnce({ bytes: Uint8Array.from([1]), mime: 'image/webp', box });
+    const rects = h.stage.rect.mock.calls.length;
     const tall = await h.registry.call('get_screenshot', { fileId, nodeId: board, maxLongEdge: 1200, maxAspect: 4 }, 'Codex');
     expect(h.stage.capture).toHaveBeenLastCalledWith(board, 'webp', 1, { maxLongEdge: 1200, maxAspect: 4, region: undefined });
+    expect(h.stage.rect.mock.calls.length).toBe(rects); // the capture's own box sizes the reply
     expect(tall.text).toContain('downscaled to 30%');
     expect(tall.text).toContain('region');
+    // No region or maxAspect: a board over 2:1 that would shrink below 40% shows its top at 2:1 and names the slices below.
+    h.stage.rect.mockResolvedValueOnce(box);
+    h.stage.capture.mockResolvedValueOnce({ bytes: Uint8Array.from([1]), mime: 'image/webp', box });
+    const auto = await h.registry.call('get_screenshot', { fileId, nodeId: board }, 'Codex');
+    expect(h.stage.capture).toHaveBeenLastCalledWith(board, 'webp', 1, { maxLongEdge: 1200, maxAspect: 2, region: undefined });
+    expect(auto.text.split('\n')[0]).toBe(`${fileId}: ${board} 600×1200px (top 2880 of 4000px; next shows the rest)`);
+    expect(JSON.parse(auto.text.split('\n')[1]).next).toEqual([{ tool: 'get_screenshot', args: { fileId, nodeId: board, region: { x: 0, y: 2880, width: 1440, height: 1120 } } }]);
   } finally { h.turns.close(); await h.open.close(); }
 });
 
@@ -1036,8 +1084,9 @@ test('export_handoff includes System page note across pages and supports tailwin
     const rtShadcn = JSON.parse((await h.registry.call('export_handoff', { fileId, nodeId: board, format: 'shadcn' }, 'Codex')).text.split('\n').slice(1).join('\n'));
     const rtShadcnJsx = await readFile(join(rtShadcn.path, 'board.jsx'), 'utf8');
     const rtShadcnCss = await readFile(join(rtShadcn.path, 'tokens.css'), 'utf8');
-    expect(rtShadcnJsx).toContain('[--background:oklch(1_0_0)]');
-    expect(rtShadcnJsx).not.toContain('[--background:var(--background)]');
+    // Tokens ship once in tokens.css; board.jsx only refers to them.
+    expect(rtShadcnJsx).not.toContain('[--background:');
+    expect(rtShadcnCss).toContain('--background: oklch(1 0 0);');
     expect(rtShadcnCss).not.toContain('--background: var(--background)');
     const rtTailwind = JSON.parse((await h.registry.call('export_handoff', { fileId, nodeId: board, format: 'tailwind' }, 'Codex')).text.split('\n').slice(1).join('\n'));
     const rtTailwindCss = await readFile(join(rtTailwind.path, 'tokens.css'), 'utf8');
@@ -1083,9 +1132,16 @@ test('Wave 4 MCP tools: brief, humanChanges diff, import_tokens, import_paper, m
     const entry = await h.open.get(fileId);
     const human = { kind: 'human' as const, id: 'local', name: 'You' };
     await entry.store.commit(human, crypto.randomUUID(), { name: 'renameNodes', args: { ids: [board], name: 'Hero Board' } });
-    const info = JSON.parse((await h.registry.call('get_basic_info', { fileId }, 'Codex')).text.split('\n').slice(1).join('\n'));
-    expect(info.brief).toBe('Calm editorial finance app.');
+    const read = async (args: Record<string, unknown>, sessionId?: string) => JSON.parse((await h.registry.call('get_basic_info', { fileId, ...args }, 'Codex', undefined, sessionId)).text.split('\n').slice(1).join('\n'));
+    const info = await read({});
+    // This agent wrote the brief and has read the file since, so it is not resent; a new session and a changed brief get it.
+    expect(info.brief).toBeUndefined();
     expect(info.humanChanges?.summary).toContain('Hero Board');
+    expect((await read({}, 'fresh')).brief).toBe('Calm editorial finance app.');
+    expect((await read({ cursor: 'pages:0' }, 'fresh-page')).brief).toBeUndefined();
+    await entry.store.commit(human, crypto.randomUUID(), { name: 'setBrief', args: { brief: 'Bold retail app.' } });
+    const changed = await read({});
+    expect(changed).toMatchObject({ brief: 'Bold retail app.', humanChanges: { briefChanged: true } });
     const imported = JSON.parse((await h.registry.call('import_tokens', { fileId, css: '@theme { --color-brand: #0F62FE; --radius-md: 8px; }' }, 'Codex')).text.split('\n').slice(1).join('\n'));
     expect(imported.imported).toBe(2);
     const paper = JSON.parse((await h.registry.call('import_paper', { fileId, content: '<div layer-name="Imported" style={{ width: "300px" }}><p>Hi</p></div>' }, 'Codex')).text.split('\n').slice(1).join('\n'));

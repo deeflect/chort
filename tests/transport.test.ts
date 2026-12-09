@@ -18,6 +18,7 @@ import { createImporter } from '../src/core/import.ts';
 import { createAssets } from '../src/core/assets.ts';
 import { createWorkerManager } from '../src/core/worker/bridge.ts';
 import { emptyDoc } from '../src/core/doc/migrate.ts';
+import type { Doc } from '../src/shared/types.ts';
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
@@ -276,6 +277,27 @@ describe('worker warm-up', () => {
     await expect(stage.close()).resolves.toBeUndefined();
     expect(workers.get('Disconnected.chort')).toBeUndefined();
     await workers.close();
+  });
+
+  it('remounts the staged doc, not the last published one, when a recycle lands between apply and commit', async () => {
+    const mounted: Doc[] = [];
+    const launch = async () => {
+      const browser = { connected: true, close: async () => { browser.connected = false; }, newPage: async () => ({
+        isClosed: () => !browser.connected, browser: () => browser, goto: async () => {}, waitForFunction: async () => true, close: async () => {},
+        evaluate: async (fn: (...args: any[]) => unknown, ...args: any[]) => { if (String(fn).includes('.mount(')) mounted.push(args[0]); return String(fn).includes('data-artboard-id') ? [] : undefined; },
+      }) };
+      return browser;
+    };
+    const workers = createWorkerManager({ baseUrl: 'http://127.0.0.1:1', launch: launch as any });
+    const published = emptyDoc(), staged = structuredClone(published);
+    staged.tokens['--staged'] = '1';
+    const stage = workers.open('Staged.chort', published);
+    try {
+      await stage.apply(staged, [{ op: 'add', path: ['tokens', '--staged'], value: '1' }], new AbortController().signal);
+      await workers.recycle();
+      await stage.measure([]);
+      expect(mounted.at(-1)).toEqual(staged);
+    } finally { await workers.close(); }
   });
 
   it('closes a partially initialized page and retries initialization', async () => {

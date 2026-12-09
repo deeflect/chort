@@ -5,9 +5,21 @@ import { rect } from './measure.ts';
 import { systemIssues } from '../../shared/system.ts';
 import { isSystemFontFamily } from '../../shared/font-family.ts';
 
+let paint: CanvasRenderingContext2D | null | undefined;
 function color(value: string): [number, number, number, number] | null {
   const match = value.match(/^rgba?\((\d+)[, ]+(\d+)[, ]+(\d+)(?:[, /]+([\d.]+))?\)$/);
-  return match ? [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])] : null;
+  if (match) return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+  // Chromium keeps oklch(), lab(), color() and friends in computed styles; one sRGB canvas pixel resolves them.
+  if (paint === undefined) { const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1; paint = canvas.getContext('2d', { willReadFrequently: true }); }
+  if (!paint) return null;
+  paint.fillStyle = '#010203';
+  const sentinel = paint.fillStyle;
+  paint.fillStyle = value;
+  if (paint.fillStyle === sentinel) return null;
+  paint.clearRect(0, 0, 1, 1);
+  paint.fillRect(0, 0, 1, 1);
+  const [r, g, b, a] = paint.getImageData(0, 0, 1, 1).data;
+  return [r, g, b, a / 255];
 }
 function luminance(rgb: number[]): number {
   const [r, g, b] = rgb.map(n => { const v = n / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; });
@@ -168,7 +180,9 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
       const overflow = currentEl ? getComputedStyle(currentEl).overflow : '';
       // Media cropped inside a clipping ancestor is intentional; stop walking since the clip also prevents artboard escape.
       if (isMedia && current.id !== board.id && /hidden|clip/.test(overflow)) break;
-      if (current.id === board.id || /hidden|clip|scroll|auto/.test(overflow)) ancestors.push(current);
+      // A scroller brings its content into view, so nothing from it outward bounds the node.
+      if (current.id !== board.id && /scroll|auto/.test(overflow)) break;
+      if (current.id === board.id || /hidden|clip/.test(overflow)) ancestors.push(current);
       current = renderer.doc.nodes[current.parent];
     }
     for (const boundary of ancestors) {
@@ -176,7 +190,7 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
       if (outer && (box.x < outer.x - .5 || box.y < outer.y - .5 || box.x + box.width > outer.x + outer.width + .5 || box.y + box.height > outer.y + outer.height + .5)) { issues.push({ rule: 'overflow', nodeId: node.id, message: `${node.name} leaves ${boundary.name}; resize or wrap it, or let ${boundary.name} grow` }); break; }
     }
     if (node.type === 'text') {
-      if (element.scrollWidth > element.clientWidth + 1) issues.push({ rule: 'overflow', nodeId: node.id, message: `${node.name} text exceeds its box; widen it or let it wrap` });
+      if (css.textOverflow !== 'ellipsis' && element.scrollWidth > element.clientWidth + 1) issues.push({ rule: 'overflow', nodeId: node.id, message: `${node.name} text exceeds its box; widen it or let it wrap` });
       const size = Number.parseFloat(css.fontSize);
       if (size < 12) issues.push({ rule: 'tiny-text', nodeId: node.id, message: `${node.name} is ${size}px; use 12px or more` });
       const bg = background(element);
@@ -218,9 +232,18 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
     const rows = members.filter(node => node.parent === id && node.type === 'frame').sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
     if (rows.length < 3) continue;
     const children = rows.map(row => members.filter(node => node.parent === row.id).sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
-    if (children.some(row => row.length < 2)) continue;
-    for (let index = 0; index < Math.min(...children.map(row => row.length)); index++) {
+    // Lanes need like rows stacked top to bottom: the same cell count, with the same cell type in each column.
+    const boxes = rows.map(row => rect(renderer, row.id));
+    if (boxes.some((box, index) => !box || index > 0 && box.y < boxes[index - 1]!.y + boxes[index - 1]!.height - 1)) continue;
+    if (children[0].length < 2 || children.some(row => row.length !== children[0].length || row.some((cell, index) => cell.type !== children[0][index].type))) continue;
+    for (let index = 0; index < children[0].length; index++) {
+      const maybeColumn = children.map(row => rect(renderer, row[index].id));
+      if (maybeColumn.some(b => !b)) continue;
+      const column = maybeColumn as NonNullable<typeof maybeColumn[number]>[];
+      const pinned = (coords: number[]) => Math.max(...coords) - Math.min(...coords) < 1.5;
       for (const edge of ['x', 'right'] as const) {
+        // A column pinned on one edge is aligned there; the other edge follows its content.
+        if (pinned(edge === 'x' ? column.map(box => box.x + box.width) : column.map(box => box.x))) continue;
         // Left-aligned text ends wherever its last glyph does, so its right edge is no lane.
         const cells = children.map(row => row[index]).filter(node => { const el = edge === 'right' && node.type === 'text' ? renderer.element(node.id) : null; return !el || !/^(?:start|left)$/.test(getComputedStyle(el).textAlign); });
         const coords = cells.map(cell => { const b = rect(renderer, cell.id)!; return edge === 'x' ? b.x : b.x + b.width; });

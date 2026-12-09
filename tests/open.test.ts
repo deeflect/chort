@@ -37,6 +37,30 @@ describe('open documents', () => {
       expect((await files.list()).find(item => item.file === file)?.pages).toBe(2);
     } finally { await open.close(); await rm(root, { recursive: true, force: true }); }
   });
+  it('opens a file whose history index is empty or torn, keeping doc.json and the checkpoint snapshots', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const raw of ['', '[{', '{"rows":1}']) {
+      const root = await mkdtemp(join(tmpdir(), 'chort-open-torn-history-'));
+      const events = createEvents(), state = createWorkspaceState(root); await state.load();
+      const files = createFiles({ root, events, state });
+      let open = createOpenDocuments({ files, events, state });
+      try {
+        const file = (await files.create('Board')).file;
+        const turn = crypto.randomUUID();
+        await (await open.get(file)).store.commit({ kind: 'human', id: 'local', name: 'You' }, turn, { name: 'addPage', args: { name: 'Kept' } });
+        await open.close();
+        const folder = files.path(file);
+        await writeFile(join(folder, '.history', 'index.json'), raw);
+        open = createOpenDocuments({ files, events, state });
+        const entry = await open.get(file);
+        expect(Object.values(entry.store.snapshot().pages).map(page => page.name)).toContain('Kept');
+        expect(entry.history.list()).toEqual([]);
+        expect(await readFile(join(folder, '.history', `${turn}.json`), 'utf8')).toBeTruthy();
+      } finally { await open.close(); await rm(root, { recursive: true, force: true }); }
+    }
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
   it('forgets the counts of a renamed file, so a new file at its old path with the same mtime and size is recounted', async () => {
     const root = await mkdtemp(join(tmpdir(), 'chort-list-forget-'));
     const events = createEvents(), state = createWorkspaceState(root); await state.load();

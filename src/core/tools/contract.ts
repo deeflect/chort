@@ -107,6 +107,7 @@ const aliases: Record<string, string[]> = {
   commentId: ['commentThreadId'],
   threadId: ['commentThreadId'],
   maxDepth: ['depth'],
+  maxDimension: ['maxLongEdge'],
   max: ['limit'],
   count: ['limit'],
   skip: ['offset'],

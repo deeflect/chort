@@ -459,7 +459,7 @@ describe('parity document migration and ordering', () => {
     expect(Object.keys(store.snapshot().comments)).toEqual([keep]);
     expect(store.snapshot().comments[keep]).toEqual(before.comments[keep]);
     expect(store.snapshot().nodes).toEqual(before.nodes);
-    await expect(store.commit(human, 'h', parseOperation('deleteComment', { id: 'c999' }, human))).rejects.toThrow('Unknown id: c999');
+    await expect(store.commit(human, 'h', parseOperation('deleteComment', { id: 'c999' }, human))).rejects.toThrow('Unknown comment thread: c999');
     expect(() => parseOperation('deleteComment', { id: drop, extra: 1 }, human)).toThrow();
     await store.undo();
     expect(semantic(store.snapshot())).toEqual(semantic(before));

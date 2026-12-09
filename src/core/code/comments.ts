@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { id, sourcePath } from './manifest.ts';
 import { parseAnchor, replaceFile } from './source.ts';
 
-export async function privateDir(dir: string, name: '.cache') {
+export async function privateDir(dir: string, name: '.cache' | '.chort-port') {
   const path = join(dir, name);
   await mkdir(path).catch(error => { if (error.code !== 'EEXIST') throw error; });
   if (!(await lstat(path)).isDirectory()) throw Error('Unsafe project metadata');
@@ -36,7 +36,10 @@ export async function comments(dir: string, action: string, args: Record<string,
     const index = threads.findIndex(t => t.id === args.id);
     if (index < 0) throw Error('Unknown comment thread');
     item = threads[index];
-    if (action === 'resolve') item.status = args.resolved === false ? 'open' : 'resolved';
+    if (action === 'resolve') {
+      item.status = args.resolved === false ? 'open' : 'resolved';
+      if (typeof args.note === 'string' && args.note.trim()) item.messages.push({ text: z.string().trim().max(16000).parse(args.note), at: new Date().toISOString() });
+    }
     else if (action === 'reply') item.messages.push(message());
     else if (action === 'delete-comment') threads.splice(index,1);
     else throw Error('Unknown comment action');

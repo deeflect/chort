@@ -70,16 +70,29 @@ export function createFiles(deps: Deps) {
     }
     return created;
   };
-  async function walk(base: string, prefix: string, files: string[], folders: string[]) {
+  async function walk(base: string, prefix: string, files: string[], folders: string[]): Promise<{ hasBundle: boolean; hasRegularFile: boolean }> {
+    let hasBundle = false, hasRegularFile = false;
     for (const entry of await readdir(base, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      if (entry.name.startsWith('.')) continue;
+      if (!entry.isDirectory()) { if (entry.isFile()) hasRegularFile = true; continue; }
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const full = join(base, entry.name);
       await contained(full);
       if (entry.name === 'node_modules' && (await exists(join(full, '.package-lock.json')) || await exists(join(full, '.pnpm')) || await exists(join(full, '.yarn-integrity')))) continue;
-      if (await isBundle(full, entry.name)) files.push(relative);
-      else { if (relative !== 'archive') folders.push(relative); await walk(full, relative, files, folders); }
+      if (await isBundle(full, entry.name)) { files.push(relative); hasBundle = true; }
+      else {
+        const subFolders: string[] = [];
+        const sub = await walk(full, relative, files, subFolders);
+        if (sub.hasBundle) hasBundle = true;
+        if (sub.hasRegularFile) hasRegularFile = true;
+        // Skip asset/media-only folders (regular files, zero bundles in subtree) so they do not crowd workspace listings.
+        if (sub.hasBundle || !sub.hasRegularFile) {
+          if (relative !== 'archive') folders.push(relative);
+          folders.push(...subFolders);
+        }
+      }
     }
+    return { hasBundle, hasRegularFile };
   }
   // Page and board counts per file, reused while its inode, mtime and size are unchanged, so a relist does not parse every document.
   const counts = new Map<string, { key: string; pages: number; artboards: number }>();
@@ -183,8 +196,8 @@ export function createFiles(deps: Deps) {
     const modifiedAt = new Date(Math.max(stats.mtimeMs, thumbMtime)).toISOString();
     return { ...(isCodePath(file) && { kind: 'code' as const }), file, name: nameOf(file), parent: parentOf(file), archived: archiveOf(file), modifiedAt, openedAt: deps.state.get().opened[file] ?? null, pages: count.pages, artboards: count.artboards, thumb, ...(legacyFile && { legacyFile }) };
   }
-  async function list(): Promise<FileInfo[]> {
-    const entries: string[] = [], folders: string[] = [];
+  async function list(folders: string[] = []): Promise<FileInfo[]> {
+    const entries: string[] = [];
     await walk(root, '', entries, folders);
     // A file renamed, moved or deleted, here or outside the app, drops its counts at the next list.
     const present = new Set(entries);
@@ -197,9 +210,8 @@ export function createFiles(deps: Deps) {
     return files.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
   }
   async function listResources() {
-    const files = await list();
-    const paths: string[] = [], folders: string[] = [];
-    await walk(root, '', paths, folders);
+    const folders: string[] = [];
+    const files = await list(folders);
     const folderItems = await Promise.all(folders.map(async id => ({ type: 'folder' as const, id, name: basename(id), parentId: parentOf(id), archived: archiveOf(id), open: false, active: false, modifiedAt: (await stat(folderPath(id))).mtime.toISOString() })));
     return [...files.map(item => ({ type: 'file' as const, id: item.file, name: item.name, parentId: item.parent, archived: item.archived, open: !!item.openedAt, active: false, modifiedAt: item.modifiedAt })), ...folderItems];
   }

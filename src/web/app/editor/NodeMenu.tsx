@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, BringToFront, Brush, ChevronsDownUp, ClipboardList, ClipboardPaste, ClipboardPlus, Code, Columns2, Copy, CopyPlus, CornerDownRight, CornerLeftUp, Eye, EyeOff, Frame, Group, Image, Layers, Lock, LockOpen, PaintBucket, Pencil, SendToBack, Spline, SquareSplitHorizontal, Trash2, Ungroup, type LucideIcon } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, BringToFront, Brush, ChevronsDownUp, ClipboardList, ClipboardPaste, ClipboardPlus, Code, Code2, Columns2, Copy, CopyPlus, CornerDownRight, CornerLeftUp, Eye, EyeOff, Frame, Group, Image, Layers, Lock, LockOpen, PaintBucket, Pencil, SendToBack, Spline, SquareSplitHorizontal, Trash2, Ungroup, type LucideIcon } from 'lucide-react';
 import type { NewNode, Operation } from '../../../shared/ops.ts';
 import { FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard, type LayoutRect } from '../../../shared/layout.ts';
 import type { Doc, Node, Style } from '../../../shared/types.ts';
@@ -222,8 +222,14 @@ export function NodeMenu({ anchor, ids, onClose, kind = 'layer', stack = [] }: {
   const hide: MenuItem = { label: hidden ? 'Show' : 'Hide', icon: hidden ? Eye : EyeOff, keycap: `⇧${mod}H`, onSelect: () => toggleHidden(ids) };
   const lock: MenuItem = { label: locked ? 'Unlock' : 'Lock', icon: locked ? LockOpen : Lock, keycap: `⇧${mod}L`, onSelect: () => toggleLocked(ids) };
   const del: MenuItem = { label: 'Delete', icon: Trash2, keycap: '⌫', onSelect: () => void removeLayers(ids) };
+  const sendToCode: MenuItem = {
+    label: 'Send to Code…',
+    icon: Code2,
+    disabled: !ids.length,
+    onSelect: () => window.dispatchEvent(new CustomEvent('chort:send-to-code', { detail: ids })),
+  };
   if (kind === 'layer') return <Menu anchor={anchor} label="Layer" className="menu-wide" onClose={onClose} items={[
-    rename, duplicateItem, 'separator', copyItem, pasteItem, 'separator', groupItem, ungroupItem, 'separator', ...componentItems(doc, ids), hide, lock,
+    rename, duplicateItem, 'separator', copyItem, pasteItem, 'separator', groupItem, ungroupItem, 'separator', ...componentItems(doc, ids), sendToCode, hide, lock,
     { label: 'Collapse all', icon: ChevronsDownUp, keycap: '⌥L', onSelect: () => window.dispatchEvent(new Event('chort:collapse-layers')) },
     'separator', ...archiveItems(doc, ids), del,
   ]} />;
@@ -264,6 +270,7 @@ export function NodeMenu({ anchor, ids, onClose, kind = 'layer', stack = [] }: {
     ...componentItems(doc, ids),
     hide, lock,
     'separator',
+    sendToCode,
     { label: 'Set as thumbnail', icon: Image, disabled: !single, checked: single && doc?.thumbnail === ids[0],
       onSelect: () => void run({ name: 'setThumbnail', args: { nodeId: doc?.thumbnail === ids[0] ? null : ids[0] } }) },
     'separator',

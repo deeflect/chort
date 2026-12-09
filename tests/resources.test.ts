@@ -109,3 +109,18 @@ test('folder move flushes loaded documents and rolls back loaded keys on a later
     expect((await open.get('archive/Work/B.chort')).store).toBe(b.store);
   } finally { await open.close(); }
 });
+
+test('listResources omits asset-only folders while keeping empty folders and bundle folders', async () => {
+  const { root, files } = await setup();
+  const { writeFile } = await import('node:fs/promises');
+  await files.createFolder('Empty');
+  await files.createFolder('Project');
+  await files.create('App', undefined, 'Project');
+  await writeFile(join(root, 'Project/README.md'), 'notes');
+  await mkdir(join(root, 'Project/images'), { recursive: true });
+  await writeFile(join(root, 'Project/images/hero.png'), 'png');
+  await mkdir(join(root, 'brand-assets/nested-empty'), { recursive: true });
+  await writeFile(join(root, 'brand-assets/logo.svg'), '<svg/>');
+  const ids = (await files.listResources()).map(item => item.id).sort();
+  expect(ids).toEqual(['Empty', 'Project', 'Project/App.chort']);
+});

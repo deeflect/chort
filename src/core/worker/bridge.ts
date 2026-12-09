@@ -129,7 +129,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         try {
           await gotoWorker(created, `${deps.baseUrl}/worker.html`, { waitUntil: 'domcontentloaded' });
           await created.waitForFunction(() => Boolean((window as any).chortWorker));
-          await created.evaluate((doc, options) => window.chortWorker.mount(doc, options), published, mountOptions());
+          await created.evaluate((doc, options) => window.chortWorker.mount(doc, options), stagedDoc ?? published, mountOptions());
           await syncFonts(created);
           await created.evaluate(() => document.fonts.ready.then(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
           publishedFaces = faces;
@@ -157,10 +157,8 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           if (signal.aborted) throw signal.reason ?? Error('Aborted');
         });
       },
-      async rollback(inverse: Patch[]) {
+      async rollback(_inverse: Patch[]) {
         return run(async target => {
-          try { await target.evaluate(patches => window.chortWorker.apply(patches), inverse); }
-          catch { /* remount below */ }
           faces = publishedFaces;
           stagedDoc = undefined;
           await target.evaluate((doc, options) => window.chortWorker.mount(doc, options), published, mountOptions());
@@ -230,6 +228,20 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
           return { data: canvas.toDataURL('image/jpeg').split(',')[1], width, height };
         }, url));
+      },
+      async encodeImage(bytes: Uint8Array, format: 'webp' | 'jpeg' = 'webp', maxLongEdge = 1200) {
+        const dataUrl = `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`;
+        return run(page => page.evaluate(async (url, mime, maxEdge) => {
+          const image = new Image(); image.src = url; await image.decode();
+          const width = image.naturalWidth || 1, height = image.naturalHeight || 1;
+          const ratio = Math.min(1, maxEdge / Math.max(width, height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(width * ratio)); canvas.height = Math.max(1, Math.round(height * ratio));
+          canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
+          const encoded = canvas.toDataURL(mime, 0.8);
+          const actualMime = encoded.slice(5, encoded.indexOf(';'));
+          return { data: encoded.split(',')[1], mimeType: actualMime, width: canvas.width, height: canvas.height };
+        }, dataUrl, `image/${format}`, maxLongEdge));
       },
       async supportsAvif() { return run(page => page.evaluate(() => document.createElement('canvas').toDataURL('image/avif').startsWith('data:image/avif'))); },
       // nodes: report only issues on these nodes, so a write looks up fonts for what it wrote instead of the whole board.
@@ -465,7 +477,11 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         return await target.evaluate(async () => {
           const query = (window as Window & { queryLocalFonts?: () => Promise<{ family: string; style: string }[]> }).queryLocalFonts;
           if (!query) return [];
-          const fonts = await query();
+          const fonts = await Promise.race([
+            query(),
+            new Promise<null>(resolve => setTimeout(() => resolve(null), 2_000)),
+          ]);
+          if (!fonts) return [];
           const families = new Map<string, { family: string; weights: number[]; styles: string[] }>();
           for (const font of fonts) {
             const entry = families.get(font.family) ?? { family: font.family, weights: [], styles: [] };

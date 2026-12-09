@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ArrowUp, CircleUserRound, FileCode2, FoldVertical, RotateCcw, Snowflake, TriangleAlert, UnfoldVertical, X } from 'lucide-react';
+import { ArrowUp, CircleUserRound, Eye, EyeOff, FileCode2, FoldVertical, Layers, RotateCcw, Snowflake, TriangleAlert, UnfoldVertical, X } from 'lucide-react';
 import type { CodeMethods, FrameRect, Target, Thread } from '../../../shared/code.ts';
+import { api } from '../../client/api.ts';
+import { client, openTab } from '../store.ts';
 import { IconButton, PlainButton, Segmented, TextArea } from '../ui/controls.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { sameAnchor, sourceLabel, startBoardDrag, type Draft, type FlowNode, type Pick, type Position } from './model.ts';
+import { OriginPill } from './OriginPill.tsx';
 import { ThreadCard } from './Panels.tsx';
 import type { ProjectState } from './useProject.ts';
 
@@ -193,6 +196,24 @@ function ReviewClock({ paused, speed }: { paused: boolean; speed: number }) {
 
 export function BoardView(p: Props) {
   const { row, state, scale, positions, draft, thread, interact, pick, hover } = p;
+  const [overlay, setOverlay] = useState(false);
+  const [snapshotting, setSnapshotting] = useState(false);
+  const portId = row.board.origin?.portId;
+  const refUrl = portId ? state.project?.portRefs?.[portId] : undefined;
+  const projectFile = state.project?.file ?? '';
+  async function copyToCanvas() {
+    if (!projectFile || snapshotting) return;
+    setSnapshotting(true);
+    try {
+      const res = await api('code/to-canvas', { file: projectFile, boardId: row.board.id });
+      await client.refreshFiles();
+      openTab(res.file);
+    } catch (e) {
+      state.fail(e);
+    } finally {
+      setSnapshotting(false);
+    }
+  }
   const pos = (a: Omit<Target, 'boardId'>) => positions.find((n) => sameAnchor(a, n))?.rect;
   function scaled(rect: FrameRect) {
     return { left: rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale };
@@ -259,6 +280,16 @@ export function BoardView(p: Props) {
           {row.board.name}
         </PlainButton>
         {row.board.variant && <b className="code-board-variant mono">{row.board.variant}</b>}
+        {row.board.origin && projectFile && (
+          <OriginPill
+            file={projectFile}
+            board={row.board}
+            state={state}
+            refUrl={refUrl}
+            overlay={overlay}
+            onToggleOverlay={() => setOverlay((v) => !v)}
+          />
+        )}
         {(interact || p.paused || p.speed !== 1) && <ReviewClock key={p.replays} paused={p.paused} speed={p.speed} />}
         {state.status.error && (
           <span className="code-build-error" title={state.status.error}>
@@ -274,6 +305,28 @@ export function BoardView(p: Props) {
                 pressed={!!p.fullHeight}
                 label={p.fullHeight ? `Clip ${row.board.name} height` : `Expand ${row.board.name} full height`}
                 onClick={p.toggleHeight}
+              />
+            </Tooltip>
+          )}
+          {refUrl && (
+            <Tooltip label={overlay ? 'Hide Canvas reference overlay' : 'Compare against Canvas reference'}>
+              <IconButton
+                icon={overlay ? EyeOff : Eye}
+                size={13}
+                pressed={overlay}
+                label={overlay ? `Hide ${row.board.name} reference` : `Compare ${row.board.name} reference`}
+                onClick={() => setOverlay((v) => !v)}
+              />
+            </Tooltip>
+          )}
+          {p.mount && projectFile && (
+            <Tooltip label="Copy board to Canvas (.chort)">
+              <IconButton
+                icon={Layers}
+                size={13}
+                disabled={snapshotting}
+                label={`Copy ${row.board.name} to Canvas`}
+                onClick={() => void copyToCanvas()}
               />
             </Tooltip>
           )}
@@ -318,6 +371,11 @@ export function BoardView(p: Props) {
             <div className="code-frozen" onClick={p.overview && !p.disabled ? p.onZoomFocus : undefined}>
               <Snowflake size={16} />
               <span>{row.board.name}</span>
+            </div>
+          )}
+          {overlay && refUrl && (
+            <div className="code-ref-overlay" style={{ left: 0, width: row.width, height: row.height }} aria-hidden>
+              <img src={refUrl} alt="" />
             </div>
           )}
           {p.canFocusInteract && (

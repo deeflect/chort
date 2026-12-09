@@ -102,3 +102,38 @@ test('accepts CSS Fonts Level 4 weights (e.g. 950) and filters malformed catalog
     expect(noFetch).not.toHaveBeenCalled();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('ensure() maps unsupported weights to nearest available and keeps loaded weights if one variant fails', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'chort-fonts-fallback-'));
+  const request = vi.fn(async (url: string | URL | Request) => {
+    const path = String(url);
+    if (path.endsWith('/v1/fonts')) {
+      return Response.json([
+        { id: 'inter', family: 'Inter', weights: [400, 700], styles: ['normal', 'italic'], defSubset: 'latin' },
+      ]);
+    }
+    if (path.endsWith('/v1/fonts/inter')) {
+      return Response.json({
+        id: 'inter', family: 'Inter', weights: [400, 700], styles: ['normal', 'italic'], defSubset: 'latin',
+        variants: {
+          400: {
+            normal: { latin: { url: { woff2: 'https://cdn.jsdelivr.net/fontsource/fonts/inter@latest/latin-400-normal.woff2' } } },
+            italic: { latin: { url: { woff2: 'https://cdn.jsdelivr.net/fontsource/fonts/inter@latest/latin-400-italic.woff2' } } },
+          },
+          700: {
+            normal: { latin: { url: { woff2: 'https://cdn.jsdelivr.net/fontsource/fonts/inter@latest/latin-700-normal.woff2' } } },
+          },
+        },
+      });
+    }
+    if (path.includes('400-italic')) return new Response('nope', { status: 503 });
+    return new Response(Uint8Array.from([0x77, 0x4f, 0x46, 0x32, 0]));
+  });
+  try {
+    const fonts = createFonts({ root, fetch: request as typeof fetch });
+    const css = await fonts.ensure('Inter', [400, 600, 950]);
+    expect(css).toContain('font-weight:400');
+    expect(css).toContain('font-weight:700');
+    expect(css).not.toContain('font-style:italic');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

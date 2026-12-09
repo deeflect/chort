@@ -11,6 +11,7 @@ import { Glyph, useLive } from '../ui/glyph/Glyph.tsx';
 import { Menu, type MenuItem } from '../ui/Menu.tsx';
 import { openSettings } from '../ui/Settings.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
+import { SendToCodeDialog } from '../editor/SendToCodeDialog.tsx';
 import { Sidebar } from './Sidebar.tsx';
 import './Home.css';
 
@@ -192,6 +193,7 @@ export function Home({ searchRequest, onSearchFocused }: { searchRequest: number
   const [createMenu,setCreateMenu] = useState<DOMRect | null>(null);
   const [templateMenu, setTemplateMenu] = useState<DOMRect | null>(null);
   const [importPaper, setImportPaper] = useState(false);
+  const [promoteFile, setPromoteFile] = useState<FileInfo | null>(null);
   useEffect(() => { if (searchRequest) setFolder(null); }, [searchRequest]);
   const rail = useRail();
   const folders = useMemo(() => foldersOf(files, extraFolders), [files, extraFolders]);
@@ -228,6 +230,14 @@ export function Home({ searchRequest, onSearchFocused }: { searchRequest: number
       {createMenu && <NewFileMenu anchor={createMenu} close={() => setCreateMenu(null)} />}
       {templateMenu && <Menu anchor={templateMenu} label="New file" align="end" className="template-menu" onClose={() => setTemplateMenu(null)} items={templateMenuItems(createFromTemplate, () => setImportPaper(true))} />}
       {importPaper && <ImportPaperDialog onClose={() => setImportPaper(false)} />}
+      {promoteFile && (
+        <SendToCodeDialog
+          sourceFile={promoteFile.file}
+          defaultName={promoteFile.name}
+          summary={`All artboards on the first page of ${promoteFile.name}`}
+          onClose={() => setPromoteFile(null)}
+        />
+      )}
       {empty && (agents.length ? <div className="empty-state home-empty">
         <Glyph state="idle" size={64} />
         <div className="empty-state-copy"><h2 className="empty-state-title">No files yet</h2><p className="empty-state-line">Make one, or ask your agent to</p></div>
@@ -239,34 +249,37 @@ export function Home({ searchRequest, onSearchFocused }: { searchRequest: number
       {!empty && <div className={layout === 'grid' ? 'card-grid' : 'file-list'}>
         {layout === 'list' && <ListHead />}
         {list.map((file, order) => layout === 'grid'
-          ? <Card key={file.file} file={file} order={order} renaming={renaming === file.file} setRenaming={setRenaming} />
-          : <ListRow key={file.file} file={file} order={order} renaming={renaming === file.file} setRenaming={setRenaming} />)}
+          ? <Card key={file.file} file={file} order={order} renaming={renaming === file.file} setRenaming={setRenaming} onPromote={setPromoteFile} />
+          : <ListRow key={file.file} file={file} order={order} renaming={renaming === file.file} setRenaming={setRenaming} onPromote={setPromoteFile} />)}
       </div>}
     </main>
   </div>;
 }
 
-export function menuItems(file: FileInfo, rename: () => void): MenuItem[] {
+export function menuItems(file: FileInfo, rename: () => void, onPromote?: (file: FileInfo) => void): MenuItem[] {
   const reveal: MenuItem = { label: 'Show in Finder', icon: FolderOpen, onSelect: () => void act(() => api('files.reveal', { file: file.file })) };
   if (file.archived) return [reveal, 'separator', { label: 'Restore', icon: ArchiveRestore, onSelect: () => void act(() => api('files.archive', { file: file.file, archived: false })) }];
   return [
     { label: 'Rename', icon: Pencil, onSelect: rename },
     { label: 'Duplicate', icon: Copy, onSelect: () => void act(() => api('files.duplicate', { file: file.file })) },
     reveal,
-    ...(file.kind === 'code' ? [] : [{ label: 'Export JSON', icon: Download, onSelect: () => void exportFileJson(file) }]),
+    ...(file.kind === 'code' ? [] : [
+      ...(onPromote ? [{ label: 'Open in Code…', icon: Code2, onSelect: () => onPromote(file) }] : []),
+      { label: 'Export JSON', icon: Download, onSelect: () => void exportFileJson(file) },
+    ]),
     'separator',
     { label: 'Move to archive', icon: Archive, onSelect: () => void act(() => api('files.archive', { file: file.file, archived: true })) },
   ];
 }
 
-type ItemProps = { file: FileInfo; order: number; renaming: boolean; setRenaming: (file: string | null) => void };
+type ItemProps = { file: FileInfo; order: number; renaming: boolean; setRenaming: (file: string | null) => void; onPromote?: (file: FileInfo) => void };
 
-function useItem({ file, setRenaming }: ItemProps) {
+function useItem({ file, setRenaming, onPromote }: ItemProps) {
   const [menu, setMenu] = useState<DOMRect | null>(null);
   const open = () => { if (!file.archived) openTab(file.file); };
   const kebab = <IconButton icon={Ellipsis} label={`${file.name} options`} className="item-kebab" pressed={!!menu} aria-haspopup="menu" aria-expanded={!!menu}
     onClick={event => { event.stopPropagation(); setMenu(menu ? null : event.currentTarget.getBoundingClientRect()); }} />;
-  const popover = menu && <Menu anchor={menu} label={`${file.name} options`} align="end" onClose={() => setMenu(null)} items={menuItems(file, () => setRenaming(file.file))} />;
+  const popover = menu && <Menu anchor={menu} label={`${file.name} options`} align="end" onClose={() => setMenu(null)} items={menuItems(file, () => setRenaming(file.file), onPromote)} />;
   return { open, kebab, popover, menuOpen: !!menu, run: running(file.file), time: relativeTime(new Date(touched(file)).toISOString()) };
 }
 

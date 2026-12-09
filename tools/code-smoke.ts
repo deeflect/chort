@@ -125,7 +125,7 @@ try {
   assert.deepEqual(hover.steps,[{hover:'button'}]);
   assert.equal((await cli('check','welcome',...args)).ok,true);
   const result = await fetch(base+'/mcp?profile=code',{method:'POST',headers:{accept:'application/json, text/event-stream','content-type':'application/json','MCP-Protocol-Version':'2025-11-25'},
-    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'get_screenshot',arguments:{file,boardId:'welcome'}}})});
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'get_screenshot',arguments:{file,boardId:'welcome',format:'png'}}})});
   const raw = await result.text();
   const rpc = JSON.parse(raw.startsWith('event:') ? raw.split('\n').find(l=>l.startsWith('data:'))!.slice(5) : raw);
   assert.equal(rpc.result.content[1].type,'image');

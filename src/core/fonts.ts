@@ -162,29 +162,37 @@ export function createFonts({ root, metadata = workspaceMetadataDir(root), fetch
     const local = (await localFonts()).find(font => font.family.toLowerCase() === family.toLowerCase());
     if (local) return '';
     const font = await detail(await find(family));
+    const resolvedWeights = [...new Set(weights.map(weight =>
+      font.weights.includes(weight)
+        ? weight
+        : font.weights.reduce((best, candidate) => Math.abs(candidate - weight) < Math.abs(best - weight) ? candidate : best, font.weights[0]),
+    ))];
     const faces: string[] = [];
-    for (const weight of weights) {
-      if (!font.weights.includes(weight)) throw new Error(`Unsupported weight ${weight} for ${font.family}`);
+    let firstError: unknown;
+    for (const weight of resolvedWeights) {
+      if (weight === undefined) continue;
       for (const style of font.styles) {
         const subset = font.defSubset;
         const url = safe(subset) && font.variants[String(weight)]?.[style]?.[subset]?.url?.woff2;
         if (typeof url !== 'string' || !url.startsWith(`https://cdn.jsdelivr.net/fontsource/fonts/${font.id}@`)) continue;
         const file = `${font.id}-${subset}-${weight}-${style}.woff2`;
         const path = join(dir, file);
-        try { await safeRead(path); }
-        catch {
-          const response = await request(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(FONT_FETCH_TIMEOUT)]) : AbortSignal.timeout(FONT_FETCH_TIMEOUT) });
-          if (!response.ok) throw new Error(`Font download failed: ${response.status}`);
-          const bytes = await limited(response, FONT_MAX_BYTES);
-          if (bytes[0] !== 0x77 || bytes[1] !== 0x4f || bytes[2] !== 0x46 || bytes[3] !== 0x32) throw new Error('Invalid WOFF2 font');
-          await safeWrite(path, bytes);
-          infoCache.delete(font.family.toLowerCase());
-          infoCache.delete(family.toLowerCase());
-        }
-        faces.push(`@font-face{font-family:${JSON.stringify(font.family)};font-style:${style};font-weight:${weight};src:url(${JSON.stringify(`/fonts/${file}`)}) format("woff2")}`);
+        try {
+          try { await safeRead(path); }
+          catch {
+            const response = await request(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(FONT_FETCH_TIMEOUT)]) : AbortSignal.timeout(FONT_FETCH_TIMEOUT) });
+            if (!response.ok) throw new Error(`Font download failed: ${response.status}`);
+            const bytes = await limited(response, FONT_MAX_BYTES);
+            if (bytes[0] !== 0x77 || bytes[1] !== 0x4f || bytes[2] !== 0x46 || bytes[3] !== 0x32) throw new Error('Invalid WOFF2 font');
+            await safeWrite(path, bytes);
+            infoCache.delete(font.family.toLowerCase());
+            infoCache.delete(family.toLowerCase());
+          }
+          faces.push(`@font-face{font-family:${JSON.stringify(font.family)};font-style:${style};font-weight:${weight};src:url(${JSON.stringify(`/fonts/${file}`)}) format("woff2")}`);
+        } catch (error) { firstError ??= error; /* skip a single failed variant so remaining weights of the family still load */ }
       }
     }
-    if (!faces.length) throw new Error(`No usable Fontsource files for ${font.family}`);
+    if (!faces.length) throw firstError ?? new Error(`No usable Fontsource files for ${font.family}`);
     return faces.join('\n');
   }
   async function read(name: string) {

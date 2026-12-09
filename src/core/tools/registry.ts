@@ -33,7 +33,7 @@ import { buildBatchHandoff, buildHandoff, handoffAssetReader, writeHandoff } fro
 import { MIGRATE_PAPER_GUIDE, parsePaperExport } from '../migrate-paper.ts';
 import { parseCssTokens } from '../sync.ts';
 import { TEMPLATE_IDS } from '../templates.ts';
-import { ASSET_PATH, READ_BUDGET } from '../../shared/config.ts';
+import { ASSET_PATH, NOTE_MAX, READ_BUDGET } from '../../shared/config.ts';
 import { appRoot } from '../root.ts';
 import { recentLogs, sendReport } from '../report.ts';
 import { bindTokens } from '../../shared/system.ts';
@@ -59,6 +59,13 @@ const expectedRev = { expectedRev: z.number().int().nonnegative().optional() };
 const styleRecord = z.record(z.string(), z.union([z.string(), z.number()]));
 const point = z.object({ x: z.number().finite(), y: z.number().finite() });
 const rect = point.extend({ width: z.number().positive(), height: z.number().positive() });
+// Browser initial values the default get_computed_styles read leaves out; properties or all: true still return them.
+const INITIAL: Record<string, string[]> = {
+  top: ['auto'], right: ['auto'], bottom: ['auto'], left: ['auto'], 'min-width': ['0px', 'auto'], 'min-height': ['0px', 'auto'],
+  'max-width': ['none'], 'max-height': ['none'], margin: ['0px'], padding: ['0px'], gap: ['normal'], 'row-gap': ['normal'], 'column-gap': ['normal'],
+  overflow: ['visible'], 'background-image': ['none'], 'font-style': ['normal'], 'letter-spacing': ['normal'], 'border-radius': ['0px'],
+  'box-shadow': ['none'], opacity: ['1'], 'z-index': ['auto'], transform: ['none'], 'object-fit': ['fill'],
+};
 const DESIGN_STYLES = new Set([
   'display', 'position', 'top', 'right', 'bottom', 'left', 'width', 'height',
   'min-width', 'max-width', 'min-height', 'max-height', 'margin', 'padding',
@@ -86,7 +93,18 @@ Shader fill: put data-shader='{"kind":"mesh","colors":["#5B8CFF","#FF7A59"],"spe
 Video export: export with {format: "mp4" or "webm", scale: "1x", durationSeconds: 5} (1–60 s, 30 fps, scale up to 2x). It needs ffmpeg on the machine; only shader fills and video layers move, and audio is not included.`;
 // The review step only pays when it says what to look at, so the list rides on the check result instead of the guide.
 const REVIEW = 'get_screenshot, then look: the primary action is the first thing you see; one element is bright and the rest is quiet; type sizes jump; spacing is tighter inside groups than between them; nothing is clipped. Fix in place.';
-const NAMING_HINT = 'Name the work before designing: a new project gets its own file (open_file({name}) creates and opens it) unless the person points at this one; an Untitled file you design in gets the project name (manage_resources({action: "rename", resourceId, name})); pages named "Page N" get names for what they hold (update_pages).';
+// Design check findings as write warnings: actionable issues first, unchecked notices last.
+const issueWarnings = (issues: DesignIssue[]) => {
+  const checked: string[] = [], unchecked: string[] = [];
+  for (const issue of issues) {
+    if (issue.rule === 'spread') continue;
+    const line = `[${issue.nodeId}] ${issue.message}${issue.status === 'unchecked' ? ' (unchecked)' : ''}`;
+    (issue.status === 'unchecked' ? unchecked : checked).push(line);
+  }
+  if (unchecked.length > 3) return [...checked, ...unchecked.slice(0, 2), `${unchecked.length - 2} more unchecked contrast/font notices; run check_design to inspect all.`];
+  return [...checked, ...unchecked];
+};
+const NAMING_HINT = 'Name the work before designing: check list_resources first — another screen for the same product goes on a new page (create_page) in its existing file, while a new project gets its own file (open_file({name})); rename Untitled files (manage_resources) and "Page N" pages (update_pages).';
 const TASTE_HINT = 'This file has no tokens or designs yet. If the person gave no brand, reference or style, read get_guide({topic: "taste"}) before designing.';
 const resultFor = (fileName: string, value: unknown): ToolResult => ({ text: `${fileName}\n${text(value)}` });
 // Unchanged when everything fits the read budget; otherwise the largest prefix that fits, in the cut form that names the continuation.
@@ -124,6 +142,21 @@ export function createToolRegistry(deps: Deps) {
     if (map.size > 32) map.delete(map.keys().next().value!);
   };
   const add = (name: string, group: string, kind: Tool['kind'], description: string, schema: Tool['schema'], handler: Tool['handler'], target?: Tool['targets']) => tools.push({ name, group, kind, description, schema: schema.strict(), strict: strictDeep(schema.strict()), handler, targets: target });
+  // A write checks only the nodes it touched, one check per artboard.
+  async function touchedWarnings(worker: Context['worker'], doc: Doc, nodeIds: string[]) {
+    if (typeof worker.check !== 'function') return [];
+    const byBoard = new Map<string, string[]>();
+    for (const nodeId of nodeIds) {
+      let top = doc.nodes[nodeId];
+      while (top && doc.nodes[top.parent]) top = doc.nodes[top.parent];
+      if (top && doc.pages[top.parent]) (byBoard.get(top.id) ?? byBoard.set(top.id, []).get(top.id)!).push(nodeId);
+    }
+    const warnings: string[] = [];
+    // A check that fails must not undo the edit it was only reporting on.
+    try { for (const [board, ids] of byBoard) warnings.push(...issueWarnings((await worker.check(board, ids)).issues)); }
+    catch (error) { warnings.push(`design check skipped: ${(error as Error).message}`); }
+    return warnings;
+  }
   async function chooseFile(explicit?: string, sessionId?: string) {
     if (explicit) {
       const file = await deps.files.resolveFileId(explicit);
@@ -172,9 +205,12 @@ export function createToolRegistry(deps: Deps) {
       const files = await withAbort(deps.files.list(), deadline);
       return bounded('workspace', files, shown => ({ files: shown, pages: [], artboards: [] }), shown => ({ files: shown, pages: [], artboards: [], total: files.length, truncated: true, next: [{ tool: 'list_resources', args: { limit: 50, offset: 0, includeArchived: true } }] }));
     }
-    if (['open_file', 'list_resources', 'manage_resources'].includes(name)) {
+    if (name === 'open_file') return tool.handler(args, { actor, signal: deadline, sessionId } as Context);
+    if (['list_resources', 'manage_resources'].includes(name)) {
       return tool.handler(args, { signal: deadline, sessionId } as Context);
     }
+    // Digest reads a live page and never edits a file, so it needs no open file and no write turn.
+    if (name === 'snapshot_url' && args.mode === 'digest') return resultFor('workspace', await withAbort(deps.workers.digest(args.url, args.width ?? 1440), deadline));
     const fileName = await chooseFile(args.fileId, sessionId);
     const entry = await deps.open.get(fileName, actor.name);
     const worker = deps.workers.get(fileName);
@@ -206,7 +242,7 @@ export function createToolRegistry(deps: Deps) {
       try { const body = JSON.parse(result.text.slice(at + 1)); if (body && typeof body === 'object' && !Array.isArray(body)) return { ...result, text: `${result.text.slice(0, at)}\n${text({ ...body, notices })}` }; } catch { /* not JSON */ }
       return { ...result, text: `${result.text}\n${text({ notices })}` };
     } catch (error) {
-      if (error instanceof Error && /^(Unknown node |Unknown id: )/.test(error.message)) {
+      if (error instanceof Error && /^(Unknown node |Unknown comment thread: |Unknown id: )/.test(error.message)) {
         const hint = args.fileId === undefined ? ' (no fileId passed; pass fileId if targeting another file)' : '';
         throw Error(`${error.message}\nSearched in ${JSON.stringify(fileName)}${hint}.`, { cause: error });
       }
@@ -217,8 +253,10 @@ export function createToolRegistry(deps: Deps) {
   add('list_resources', 'files', 'read', 'List files and folders.', z.object({ parentId: z.string().optional(), includeArchived: z.boolean().default(false), limit: z.number().int().min(1).max(500).default(50), offset: z.number().int().nonnegative().default(0) }), async (a, ctx) => {
     const items = (await deps.files.listResources()).filter(item => (a.includeArchived || !item.archived) && (a.parentId === undefined || item.parentId === (a.parentId === 'root' ? null : a.parentId))).map(item => ({ ...item, open: item.type === 'file' && deps.open.list().includes(item.id), active: item.type === 'file' && deps.focus.get(ctx.sessionId).file === item.id }));
     const recent = (x: typeof items[number], y: typeof items[number]) => y.modifiedAt.localeCompare(x.modifiedAt);
-    const open = items.filter(item => item.open).sort(recent), rest = items.filter(item => !item.open).sort(recent);
-    const sorted = [...open, ...rest];
+    const open = items.filter(item => item.open).sort(recent);
+    const files = items.filter(item => !item.open && item.type === 'file').sort(recent);
+    const folders = items.filter(item => item.type === 'folder').sort(recent);
+    const sorted = [...open, ...files, ...folders];
     const page = sorted.slice(a.offset, a.offset + a.limit);
     const result = (items: typeof page) => ({ total: sorted.length, items, truncated: a.offset + items.length < sorted.length, ...(a.offset + items.length < sorted.length ? { next: [{ tool: 'list_resources', args: { parentId: a.parentId, includeArchived: a.includeArchived, limit: a.limit, offset: a.offset + items.length } }] } : {}) });
     return bounded('workspace', page, result, result);
@@ -268,7 +306,7 @@ export function createToolRegistry(deps: Deps) {
     const all = children(doc, a.nodeId).map(node => ({ id: node.id, name: node.name, type: node.type, ...links(doc, node) }));
     return bounded(ctx.file, all.slice(a.offset), items => items, shown => ({ total: all.length, children: shown, truncated: true, next: [{ tool: 'get_children', args: { fileId: ctx.file, nodeId: a.nodeId, offset: a.offset + shown.length } }] }));
   });
-  add('get_guide', 'read', 'read', 'Read a chort guide.', z.object({ topic: z.enum(['guide', 'taste', 'media', 'mobile-status-bar', 'migrate-paper']) }), async a => {
+  add('get_guide', 'read', 'read', 'Read a chort guide.', z.object({ ...file, topic: z.enum(['guide', 'taste', 'media', 'mobile-status-bar', 'migrate-paper']) }), async a => {
     if (a.topic === 'guide') return { text: await readFile(join(appRoot(deps.appRoot), 'skills', 'chort', 'SKILL.md'), 'utf8') };
     if (a.topic === 'taste') return { text: await readFile(join(appRoot(deps.appRoot), 'skills', 'chort', 'taste.md'), 'utf8') };
     if (a.topic === 'media') return { text: MEDIA_GUIDE };
@@ -311,7 +349,9 @@ export function createToolRegistry(deps: Deps) {
       }
     }
     const themeList = doc.themes ? Object.keys(doc.themes).sort() : [];
-    const base = { rev: ctx.entry.store.rev, ...(themeList.length ? { themes: themeList } : {}), ...(doc.brief ? { brief: doc.brief } : {}), ...(humanChanges ? { humanChanges } : {}), ...(!tokenEntries.length && Object.values(doc.nodes).every(node => doc.pages[node.parent]) ? { hint: TASTE_HINT } : {}), ...(unnamed ? { naming: NAMING_HINT } : {}) };
+    // The brief rides on the first full read and after it changes, not on every read or page of a section.
+    const sendBrief = doc.brief && !section && prevSeen?.doc.brief !== doc.brief;
+    const base = { rev: ctx.entry.store.rev, ...(themeList.length ? { themes: themeList } : {}), ...(sendBrief ? { brief: doc.brief } : {}), ...(humanChanges ? { humanChanges } : {}), ...(!tokenEntries.length && Object.values(doc.nodes).every(node => doc.pages[node.parent]) ? { hint: TASTE_HINT } : {}), ...(unnamed ? { naming: NAMING_HINT } : {}) };
     if (section) {
       let items: unknown[];
       let total: number;
@@ -420,7 +460,8 @@ export function createToolRegistry(deps: Deps) {
   add('get_computed_styles', 'read', 'read', 'Read computed styles (design set by default).', z.object({ ...file, nodeIds: ids, properties: z.array(z.string().min(1)).optional(), all: z.boolean().optional() }), async (a, ctx) => {
     const raw = await ctx.entry.store.run(() => ctx.worker.computed(a.nodeIds), ctx.signal, () => { void ctx.worker.interrupt?.(); });
     const allow = a.properties?.length ? new Set(a.properties.map(cssName)) : a.all ? null : DESIGN_STYLES;
-    const entries = Object.entries(raw).map(([nodeId, entry]) => [nodeId, entry && allow ? { ...entry, styles: Object.fromEntries(Object.entries(entry.styles).filter(([prop]) => allow.has(prop))) } : entry] as const);
+    const keep = allow === DESIGN_STYLES ? ([prop, value]: [string, string]) => allow.has(prop) && !INITIAL[prop]?.includes(value) : ([prop]: [string, string]) => !!allow?.has(prop);
+    const entries = Object.entries(raw).map(([nodeId, entry]) => [nodeId, entry && allow ? { ...entry, styles: Object.fromEntries(Object.entries(entry.styles as Record<string, string>).filter(keep)) } : entry] as const);
     return bounded(ctx.file, entries, Object.fromEntries, shown => ({ ...Object.fromEntries(shown), truncated: true, next: [{ tool: 'get_computed_styles', args: { fileId: ctx.file, nodeIds: entries.slice(shown.length).map(([nodeId]) => nodeId), ...(a.properties ? { properties: a.properties } : {}), ...(a.all ? { all: true } : {}) } }] }));
   }, targets('nodeIds'));
   add('find_nodes', 'read', 'read', 'Find nodes by text or style.', z.object({
@@ -508,23 +549,31 @@ export function createToolRegistry(deps: Deps) {
       }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
       return { text: `${ctx.file}: ${a.nodeId} ${kind} [${labels.join(', ')}] ${sheet.width}×${sheet.height}px`, images: [{ data: Buffer.from(sheet.bytes).toString('base64'), mimeType: sheet.mime }] };
     }
-    const { box, bytes, mime, fallback } = await ctx.entry.store.run(async doc => {
+    const { box, bytes, mime, fallback, maxAspect } = await ctx.entry.store.run(async doc => {
       assertNode(doc, a.nodeId);
       if (a.theme && a.theme !== 'default' && !Object.hasOwn(doc.themes ?? {}, a.theme)) throw Error(`Unknown theme: ${a.theme}`);
-      const box = await ctx.worker.rect(a.nodeId);
-      const capture = await ctx.worker.capture(a.nodeId, a.format, a.scale, { maxLongEdge: a.maxLongEdge, ...(a.maxAspect !== undefined ? { maxAspect: a.maxAspect } : {}), region: a.region, ...(a.state ? { state: a.state } : {}), ...(a.theme ? { theme: a.theme } : {}) });
-      return { box, ...capture };
+      // A tall board shrunk whole to maxLongEdge is unreadable: show its top at 2:1 and name the slices below.
+      const whole = !a.region && a.maxAspect === undefined ? await ctx.worker.rect(a.nodeId) : null;
+      const maxAspect: number | undefined = whole && whole.height > whole.width * 2 && Math.min(a.scale, a.maxLongEdge / whole.height) < 0.4 ? 2 : a.maxAspect;
+      const capture = await ctx.worker.capture(a.nodeId, a.format, a.scale, { maxLongEdge: a.maxLongEdge, ...(maxAspect !== undefined ? { maxAspect } : {}), region: a.region, ...(a.state ? { state: a.state } : {}), ...(a.theme ? { theme: a.theme } : {}) });
+      return { ...capture, maxAspect };
     }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
     if (!box) throw Error('Node has no rendered box');
     const clippedWidth = a.region ? Math.min(box.width, a.region.x + a.region.width) - Math.max(0, a.region.x) : box.width;
     let clippedHeight = a.region ? Math.min(box.height, a.region.y + a.region.height) - Math.max(0, a.region.y) : box.height;
-    if (a.maxAspect) clippedHeight = Math.min(clippedHeight, clippedWidth * a.maxAspect);
+    if (maxAspect) clippedHeight = Math.min(clippedHeight, clippedWidth * maxAspect);
     const ratio = Math.min(a.scale, a.maxLongEdge / Math.max(clippedWidth, clippedHeight));
     const width = Math.round(clippedWidth * ratio);
     const height = Math.round(clippedHeight * ratio);
     const scaleWarning = ratio < 0.4 ? ` (downscaled to ${Math.round(ratio * 100)}%; pass region or screenshot individual section IDs for detail)` : '';
     const warning = fallback ? `\nShaders drawn as a flat gradient in this screenshot (WebGL unavailable or shader failed): ${fallback.join(', ')}. The editor may look different.` : '';
-    return { text: `${ctx.file}: ${a.nodeId} ${width}×${height}px${scaleWarning}${warning}`, images: [{ data: Buffer.from(bytes).toString('base64'), mimeType: mime }] };
+    let rest = '';
+    if (maxAspect && !a.maxAspect && clippedHeight < box.height) {
+      const slices: { tool: string; args: Record<string, unknown> }[] = [];
+      for (let y = clippedHeight; y < box.height && slices.length < 3; y += clippedHeight) slices.push({ tool: 'get_screenshot', args: { fileId: ctx.file, nodeId: a.nodeId, region: { x: 0, y, width: box.width, height: Math.min(clippedHeight, box.height - y) } } });
+      rest = ` (top ${Math.round(clippedHeight)} of ${Math.round(box.height)}px; next shows the rest)\n${text({ next: slices })}`;
+    }
+    return { text: `${ctx.file}: ${a.nodeId} ${width}×${height}px${scaleWarning}${rest}${warning}`, images: [{ data: Buffer.from(bytes).toString('base64'), mimeType: mime }] };
   }, targets('nodeId'));
   async function sanitized(doc: Doc, rootId: string, worker: Context['worker']) {
     const kids = byParent(doc);
@@ -543,12 +592,12 @@ export function createToolRegistry(deps: Deps) {
     for (const item of items) markup[item.id] = await worker.sanitizeMarkup(item.text !== undefined ? { text: item.text } : { svg: item.svg });
     return markup;
   }
-  add('get_jsx', 'read', 'read', 'Copy node JSX.', z.object({ ...file, nodeId: id, format: z.enum(['inline-styles', 'tailwind']).default('inline-styles'), includeNodeIds: z.boolean().default(true), includeRootPositioning: z.boolean().default(false), resetStyles: z.boolean().default(false), offset: z.number().int().nonnegative().optional(), characterOffset: z.number().int().nonnegative().optional() }), async (a, ctx) => ctx.entry.store.run(async doc => {
+  add('get_jsx', 'read', 'read', 'Copy node JSX.', z.object({ ...file, nodeId: id, format: z.enum(['inline-styles', 'tailwind']).default('inline-styles'), includeNodeIds: z.boolean().default(true), includeRootPositioning: z.boolean().default(false), resetStyles: z.boolean().default(false), includeTokens: z.boolean().default(false), offset: z.number().int().nonnegative().optional(), characterOffset: z.number().int().nonnegative().optional() }), async (a, ctx) => ctx.entry.store.run(async doc => {
     const root = assertNode(doc, a.nodeId);
     const markup = await sanitized(doc, a.nodeId, ctx.worker);
     const kids = byParent(doc), list = (nodeId: string) => kids.get(nodeId) ?? [], count = subtreeCount(kids);
     const top = a.offset === undefined ? [root] : list(root.id).slice(a.offset);
-    const base = { includeNodeIds: a.includeNodeIds, includeRootPositioning: a.includeRootPositioning, resetStyles: a.resetStyles, format: a.format, offset: a.offset };
+    const base = { includeNodeIds: a.includeNodeIds, includeRootPositioning: a.includeRootPositioning, includeTokens: a.includeTokens, resetStyles: a.resetStyles, format: a.format, offset: a.offset };
     const show = (jsx: string, skip: (nodeId: string) => boolean, extra: object = {}) => {
       const notes: { id: string; name: string; note: string }[] = [];
       const collect = (node: Node) => { if (skip(node.id)) return; if (node.note) notes.push({ id: node.id, name: node.name, note: node.note }); list(node.id).forEach(collect); };
@@ -561,7 +610,7 @@ export function createToolRegistry(deps: Deps) {
     const chunk = (start: number) => {
       const render = (length: number) => {
         const end = start + length;
-        return resultFor(ctx.file, { format: 'text-chunk', text: whole.slice(start, end), characterOffset: start, total: whole.length, ...(end < whole.length ? { next: [{ tool: 'get_jsx', args: { fileId: ctx.file, nodeId: a.nodeId, format: a.format, includeNodeIds: a.includeNodeIds, includeRootPositioning: a.includeRootPositioning, ...(a.resetStyles ? { resetStyles: true } : {}), ...(a.offset === undefined ? {} : { offset: a.offset }), characterOffset: end } }] } : {}), assembly: 'Concatenate text values in characterOffset order to reconstruct the complete get_jsx result; individual chunks are not valid JSX.' });
+        return resultFor(ctx.file, { format: 'text-chunk', text: whole.slice(start, end), characterOffset: start, total: whole.length, ...(end < whole.length ? { next: [{ tool: 'get_jsx', args: { fileId: ctx.file, nodeId: a.nodeId, format: a.format, includeNodeIds: a.includeNodeIds, includeRootPositioning: a.includeRootPositioning, ...(a.resetStyles ? { resetStyles: true } : {}), ...(a.includeTokens ? { includeTokens: true } : {}), ...(a.offset === undefined ? {} : { offset: a.offset }), characterOffset: end } }] } : {}), assembly: 'Concatenate text values in characterOffset order to reconstruct the complete get_jsx result; individual chunks are not valid JSX.' });
       };
       let low = 0, high = whole.length - start;
       while (low < high) { const mid = (low + high + 1) >> 1; if (render(mid).text.length <= READ_BUDGET) low = mid; else high = mid - 1; }
@@ -671,31 +720,28 @@ export function createToolRegistry(deps: Deps) {
       createdNodes = result.created.map(id => next.nodes[id]);
       boxes = await ctx.worker.measure(result.created);
       const checked = await ctx.worker.check(a.targetNodeId, Object.keys(result.touched));
-      warnings.push(...checked.issues.filter((issue: DesignIssue) => issue.rule !== 'spread').map((issue: DesignIssue) => issue.message));
+      warnings.push(...issueWarnings(checked.issues));
     }, { clonePlan: false, expectedRev: a.expectedRev });
     if (a.fitToContent) {
       const current = ctx.entry.store.snapshot();
       const fitId = current.nodes[a.targetNodeId]?.type === 'frame' ? a.targetNodeId : undefined;
-      if (fitId) {
+      // The write already landed: a failed or cancelled fit becomes a warning, not an error that hides it.
+      if (fitId) try {
         const size = await ctx.entry.store.run(() => ctx.worker.measureContent(fitId, a.fitToContent), ctx.signal, () => { void ctx.worker.interrupt?.(); });
         if (size) {
           commit = await ctx.commit(parseOperation('setStyles', { ids: [fitId], set: fitStyles(a.fitToContent, size) }, ctx.actor));
           fitted = { id: fitId, ...size };
         }
-      }
+      } catch (error) { warnings.push(`fitToContent skipped: ${(error as Error).message}`); }
     }
     // A board is hundreds of unnamed layers; echo the top-level ones and those the agent named, count the rest.
     const made = new Set(createdNodes.map(node => node.id)), named = new Set([...a.html.matchAll(/(?:layer-name|data-name)=(["'])(.*?)\1/g)].map(match => match[2]));
-    const created = createdNodes.filter(node => !made.has(node.parent) || (node.type !== 'text' && named.has(node.name))).map(node => ({ id: node.id, name: node.name, type: node.type, w: (boxes[node.id] as { width?: number } | undefined)?.width, h: (boxes[node.id] as { height?: number } | undefined)?.height }));
+    const created = createdNodes.filter(node => !made.has(node.parent) || named.has(node.name)).map(node => ({ id: node.id, name: node.name, type: node.type, w: (boxes[node.id] as { width?: number } | undefined)?.width, h: (boxes[node.id] as { height?: number } | undefined)?.height }));
     const scope = a.mode === 'replace' ? createdNodes[0]?.parent ?? a.targetNodeId : a.targetNodeId;
-    const few = warnings.length > 20 ? [...warnings.slice(0, 20), `${warnings.length - 20} more warnings; run check_design on the target to see them all.`] : warnings;
-    return bounded(ctx.file, created, all => ({ created: all, createdTotal: createdNodes.length, ignoredStyles, warnings, ...(fitted ? { fitted } : {}), rev: commit.rev }), shown => ({ created: shown, createdTotal: createdNodes.length, ignoredStyles, warnings: few, ...(fitted ? { fitted } : {}), rev: commit.rev, truncated: true, next: [{ tool: 'get_tree_summary', args: { fileId: ctx.file, ...(ctx.entry.store.snapshot().pages[scope] ? { pageId: scope } : { nodeId: scope }), depth: 10 } }] }));
+    const summaryWarnings = warnings.length > 10 ? [...warnings.slice(0, 8), `${warnings.length - 8} more warnings; run check_design on the target to see them all.`] : warnings;
+    return bounded(ctx.file, created, all => ({ created: all, createdTotal: createdNodes.length, ignoredStyles, warnings: summaryWarnings, ...(fitted ? { fitted } : {}), rev: commit.rev }), shown => ({ created: shown, createdTotal: createdNodes.length, ignoredStyles, warnings: summaryWarnings, ...(fitted ? { fitted } : {}), rev: commit.rev, truncated: true, next: [{ tool: 'get_tree_summary', args: { fileId: ctx.file, ...(ctx.entry.store.snapshot().pages[scope] ? { pageId: scope } : { nodeId: scope }), depth: 10 } }] }));
   }, targets('targetNodeId'));
   add('snapshot_url', 'write', 'write', 'Import a live web page as one new artboard, or pass mode: "digest" to extract its rendered design tokens, type, palette, motion and hover diffs without editing the canvas.', z.object({ ...file, url: z.string().max(2048), width: z.number().int().min(320).max(3840).optional(), pageId: id.optional(), mode: z.enum(['board', 'digest']).optional() }), async (a, ctx) => {
-    if (a.mode === 'digest') {
-      const digest = await deps.workers.digest(a.url, a.width ?? 1440);
-      return resultFor(ctx.file, digest);
-    }
     const shot = await deps.workers.snapshot(a.url, a.width ?? 1440); // snapshotPage checks the scheme
     if (Buffer.byteLength(shot.html) > 5_000_000) throw Error('HTML exceeds 5 MB');
     const snapshot = ctx.entry.store.snapshot();
@@ -711,7 +757,11 @@ export function createToolRegistry(deps: Deps) {
     return resultFor(ctx.file, { created: created ? [{ id: created.id, name: created.name, type: created.type, w: shot.width, h: shot.height }] : [], warnings });
   });
 
-  add('update_styles', 'write', 'write', 'Set CSS on nodes; state applies to a component state on its main; fitToContent snaps frame size; theme sets/clears a frame token theme.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeIds: ids, styles: styleRecord.optional(), remove: z.array(z.string()).optional(), state: z.string().optional(), fitToContent: fitAxes.optional(), theme: z.string().nullable().optional() })).min(1) }), async (a, ctx) => {
+  add('update_styles', 'write', 'write', 'Set CSS on nodes; state applies to a component state on its main; fitToContent snaps frame size; theme sets/clears a frame token theme.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeIds: ids, styles: styleRecord.optional(), remove: z.array(z.string()).optional(), state: z.string().optional(), fitToContent: fitAxes.optional(), theme: z.string().nullable().optional() })) }), async (a, ctx) => {
+    if (!a.updates.length) {
+      if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
+      return resultFor(ctx.file, { updated: [], rev: ctx.entry.store.rev });
+    }
     const fileDir = deps.files.path(ctx.file);
     const items = a.updates as { nodeIds: string[]; styles?: Record<string, string | number>; remove?: string[]; state?: string; fitToContent?: 'height' | 'width' | 'both'; theme?: string | null }[];
     const operations: Operation[] = [];
@@ -728,15 +778,22 @@ export function createToolRegistry(deps: Deps) {
         operations.push(parseOperation('setTheme', { ids: item.nodeIds, theme: item.theme === 'default' ? null : item.theme }, ctx.actor));
       }
     }
+    const fitItems = items.filter((item): item is typeof item & { fitToContent: 'height' | 'width' | 'both' } => Boolean(item.fitToContent));
+    const current = ctx.entry.store.snapshot();
+    for (const item of fitItems) for (const nodeId of item.nodeIds) if (assertNode(current, nodeId).type !== 'frame') throw Error(`fitToContent requires a frame node: ${nodeId}`);
+    // A component state delta does not render on the canvas as it stands, so only plain style edits are checked.
+    const styled = items.filter(item => !item.state && (item.styles || item.remove?.length)).flatMap(item => item.nodeIds);
+    const warnings: string[] = [];
     let rev = ctx.entry.store.rev;
     if (operations.length) {
-      rev = (await ctx.commit({ name: 'batch', args: { operations } }, undefined, { expectedRev: a.expectedRev })).rev;
+      rev = (await ctx.commit({ name: 'batch', args: { operations } }, async next => { warnings.push(...await touchedWarnings(ctx.worker, next, styled)); }, { expectedRev: a.expectedRev })).rev;
     } else if (a.expectedRev !== undefined && rev !== a.expectedRev) {
       throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${rev}. Re-read before retrying.`);
     }
-    const fitItems = items.filter((item): item is typeof item & { fitToContent: 'height' | 'width' | 'both' } => Boolean(item.fitToContent));
-    const fitted: Record<string, { width: number; height: number }> = {};
-    if (fitItems.length) {
+    let fitted: Record<string, { width: number; height: number }> = {};
+    // The style edit already landed: a failed or cancelled fit becomes a warning, not an error that hides it.
+    if (fitItems.length) try {
+      const sizes: Record<string, { width: number; height: number }> = {};
       const fitOps: Operation[] = [];
       for (const item of fitItems) {
         for (const nodeId of item.nodeIds) {
@@ -746,20 +803,22 @@ export function createToolRegistry(deps: Deps) {
             return ctx.worker.measureContent(nodeId, item.fitToContent);
           }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
           if (size) {
-            fitted[nodeId] = size;
+            sizes[nodeId] = size;
             fitOps.push(parseOperation('setStyles', { ids: [nodeId], set: fitStyles(item.fitToContent, size) }, ctx.actor));
           }
         }
       }
       if (fitOps.length) rev = (await ctx.commit({ name: 'batch', args: { operations: fitOps } })).rev;
-    }
-    return resultFor(ctx.file, { updated: [...new Set(items.flatMap(item => item.nodeIds))], ...(Object.keys(fitted).length ? { fitted } : {}), rev });
+      fitted = sizes;
+    } catch (error) { warnings.push(`fitToContent skipped: ${(error as Error).message}`); }
+    return resultFor(ctx.file, { updated: [...new Set(items.flatMap(item => item.nodeIds))], ...(Object.keys(fitted).length ? { fitted } : {}), ...(warnings.length ? { warnings } : {}), rev });
   }, updateTargets);
   add('set_text_content', 'write', 'write', 'Set safe inline HTML on text nodes.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeId: id, html: z.string().max(1_000_000) })) }), async (a, ctx) => {
     if (!a.updates.length) {
       if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
       return resultFor(ctx.file, { updated: [], rev: ctx.entry.store.rev });
     }
+    const warnings: string[] = [];
     const commit = await ctx.commit(async doc => {
       const items: { nodeId: string; html: string; target: { parent: string; mode: 'insert-children' } }[] = a.updates.map((item: { nodeId: string; html: string }) => {
         const node = assertNode(doc, item.nodeId);
@@ -771,10 +830,14 @@ export function createToolRegistry(deps: Deps) {
         : await Promise.all(items.map(({ html, target }) => ctx.worker.normalize(html, target)));
       const ops = items.map((item, index) => parseOperation('setText', { id: item.nodeId, text: normalized[index].nodes.find((node: NewNode) => node.type === 'text')?.text ?? '' }, ctx.actor));
       return { name: 'batch', args: { operations: ops } };
-    }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
-    return resultFor(ctx.file, { updated: a.updates.map((item: { nodeId: string }) => item.nodeId), rev: commit.rev });
+    }, async next => { warnings.push(...await touchedWarnings(ctx.worker, next, a.updates.map((item: { nodeId: string }) => item.nodeId))); }, { clonePlan: false, expectedRev: a.expectedRev });
+    return resultFor(ctx.file, { updated: a.updates.map((item: { nodeId: string }) => item.nodeId), ...(warnings.length ? { warnings } : {}), rev: commit.rev });
   }, updateTargets);
-  add('set_image', 'write', 'write', 'Replace image src/alt in place.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeId: id, src: z.string().min(1).max(14_000_000), alt: z.string().max(10_000).optional() })).min(1) }), async (a, ctx) => {
+  add('set_image', 'write', 'write', 'Replace image src/alt in place.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeId: id, src: z.string().min(1).max(14_000_000), alt: z.string().max(10_000).optional() })) }), async (a, ctx) => {
+    if (!a.updates.length) {
+      if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
+      return resultFor(ctx.file, { updated: [], rev: ctx.entry.store.rev });
+    }
     const fileDir = deps.files.path(ctx.file);
     const snapshot = ctx.entry.store.snapshot();
     if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
@@ -908,7 +971,8 @@ export function createToolRegistry(deps: Deps) {
     const commit = await ctx.commit(parseOperation('removeNodes', { ids: a.nodeIds }, ctx.actor), undefined, { expectedRev: a.expectedRev });
     return resultFor(ctx.file, { deleted: a.nodeIds, rev: commit.rev });
   }, targets('nodeIds'));
-  add('rename_nodes', 'write', 'write', 'Rename layers.', z.object({ ...file, updates: z.array(z.object({ nodeId: id, name: z.string().min(1).max(1_000) })).min(1).describe('Required array, e.g. updates: [{nodeId: "n2", name: "Title"}].') }), async (a, ctx) => {
+  add('rename_nodes', 'write', 'write', 'Rename layers.', z.object({ ...file, updates: z.array(z.object({ nodeId: id, name: z.string().min(1).max(1_000) })).describe('Required array, e.g. updates: [{nodeId: "n2", name: "Title"}].') }), async (a, ctx) => {
+    if (!a.updates.length) return resultFor(ctx.file, { renamed: [], rev: ctx.entry.store.rev });
     const commit = await ctx.commit({ name: 'batch', args: { operations: a.updates.map((item: { nodeId: string; name: string }) => parseOperation('renameNodes', { ids: [item.nodeId], name: item.name }, ctx.actor)) } });
     return resultFor(ctx.file, { renamed: a.updates.map((item: { nodeId: string }) => item.nodeId), rev: commit.rev });
   }, updateTargets);
@@ -918,6 +982,14 @@ export function createToolRegistry(deps: Deps) {
     return resultFor(ctx.file, { pageId: Object.values(ctx.entry.store.snapshot().pages).find(page => page.archive)?.id, moved: a.nodeIds.filter((id: string) => !alreadyThere.includes(id)), alreadyThere, rev: commit.rev });
   }, targets('nodeIds'));
   add('set_notes', 'write', 'write', 'Set document brief (id: "brief"), page or node dev notes; empty clears.', z.object({ ...file, notes: z.array(z.object({ id, note: z.string() })).min(1) }), async (a, ctx) => {
+    for (const item of a.notes as { id: string; note: string }[]) {
+      if (item.id === 'brief') {
+        if (item.note.length > 16_000) throw Error(`Brief exceeds 16,000 characters (got ${item.note.length}). Shorten the brief and retry.`);
+      } else {
+        const trimmed = item.note.trim();
+        if (trimmed.length > NOTE_MAX) throw Error(`Note for ${item.id} exceeds ${NOTE_MAX.toLocaleString('en-US')} characters (got ${trimmed.length}). Shorten the note or put document-wide details in id: "brief" (16,000 char limit).`);
+      }
+    }
     const commit = await ctx.commit({ name: 'batch', args: { operations: a.notes.map((item: { id: string; note: string }) => item.id === 'brief' ? parseOperation('setBrief', { brief: item.note }, ctx.actor) : parseOperation('setNote', item, ctx.actor)) } });
     return resultFor(ctx.file, { updated: a.notes.map((item: { id: string }) => item.id), rev: commit.rev });
   });
@@ -930,7 +1002,7 @@ export function createToolRegistry(deps: Deps) {
     const counts: Record<string, number> = {};
     for (const issue of issues) counts[issue.rule] = (counts[issue.rule] ?? 0) + 1;
     const sorted = Object.keys(counts).flatMap(rule => issues.filter(issue => issue.rule === rule)), rest = sorted.slice(a.offset);
-    const result = (shown: DesignIssue[]) => ({ total: issues.length, counts, issues: shown, review: REVIEW, ...(a.offset + shown.length < issues.length ? { truncated: true, next: [{ tool: 'check_design', args: { fileId: ctx.file, nodeId: a.nodeId, offset: a.offset + shown.length } }] } : {}) });
+    const result = (shown: DesignIssue[]) => ({ total: issues.length, counts, issues: shown, review: REVIEW, ...(a.offset + shown.length < issues.length ? { truncated: true, next: [{ tool: 'check_design', args: { fileId: ctx.file, nodeId: a.nodeId, ...(a.widths ? { widths: a.widths } : {}), offset: a.offset + shown.length } }] } : {}) });
     return bounded(ctx.file, rest, result, result);
   }, targets('nodeId'));
   add('list_checkpoints', 'check', 'read', 'List saved turn snapshots for recovery.', z.object(file), async (_a, ctx) => resultFor(ctx.file, ctx.entry.history.list()));
@@ -1074,7 +1146,9 @@ export function createToolRegistry(deps: Deps) {
     deps.focus.set(info.file, pageId, ctx.sessionId);
     const worker = deps.workers.get(info.file);
     if (!worker) throw Error(`Worker unavailable for ${info.file}`);
-    return basicInfo({ pageId }, { file: info.file, entry, worker, signal: ctx.signal, sessionId: ctx.sessionId } as Context);
+    const result = await basicInfo({ pageId }, { file: info.file, actor: ctx.actor, entry, worker, signal: ctx.signal, sessionId: ctx.sessionId } as Context);
+    setLastSeen(entry, ctx.actor.id, ctx.sessionId, { rev: entry.store.rev, doc: entry.store.snapshot() });
+    return result;
   });
   const icon = z.enum(['arrow', 'padlock', 'check', 'cross', 'info', 'question', 'design', 'vector', 'images', 'table', 'presentation', 'blueprint', 'swatches', 'bar-chart', 'line-chart', 'pie-chart', 'paper']);
   add('create_page', 'files', 'write', 'Add a page to a document.', z.object({ ...file, name: z.string().min(1).optional(), icon: icon.optional(), background: z.string().optional() }), async (a, ctx) => {
@@ -1139,7 +1213,7 @@ export function createToolRegistry(deps: Deps) {
     if (Boolean(a.nodeId) === Boolean(a.nodeIds)) throw Error('Provide either nodeId or nodeIds');
     const fileDir = deps.files.path(ctx.file);
     const captureBoard = async (doc: Doc, nid: string, tokenMap?: Map<string, string>) => {
-      const jsx = getJsx(doc, nid, await sanitized(doc, nid, ctx.worker), { includeNodeIds: true, includeRootPositioning: false, format: a.format === 'shadcn' ? 'tailwind' : a.format, tokenMap, pretty: true });
+      const jsx = getJsx(doc, nid, await sanitized(doc, nid, ctx.worker), { includeNodeIds: true, includeRootPositioning: false, includeTokens: false, format: a.format === 'shadcn' ? 'tailwind' : a.format, tokenMap, pretty: true });
       const box = await ctx.worker.rect(nid).catch(() => null);
       let screenshot: Uint8Array | string = 'no renderer was available';
       if (box && box.width > 0 && box.height > 0) {
@@ -1198,7 +1272,7 @@ export function createToolRegistry(deps: Deps) {
     return resultFor(ctx.file, { imported: parsed.tokens.length, names: parsed.tokens.map(token => token.name), ...(themeNames.length ? { themes: themeNames } : {}), rev: commit.rev, ...bound, ...(parsed.warnings.length ? { warnings: parsed.warnings } : {}) });
   });
 
-  add('search_icons', 'read', 'read', 'Search 200k+ open-source Iconify SVG icons or fetch exact prefix:name icons (cached locally) ready to paste into write_html.', z.object({ query: z.string().min(1).max(200).optional(), icons: z.array(z.string().min(1).max(120)).min(1).max(20).optional(), prefix: z.string().min(1).max(40).optional(), limit: z.number().int().min(1).max(30).default(8), size: z.number().int().min(8).max(512).optional(), includeSvg: z.boolean().optional() }), async (a, ctx) => {
+  add('search_icons', 'read', 'read', 'Search 200k+ open-source Iconify SVG icons or fetch exact prefix:name icons (cached locally) ready to paste into write_html.', z.object({ ...file, query: z.string().min(1).max(200).optional(), icons: z.array(z.string().min(1).max(120)).min(1).max(20).optional(), prefix: z.string().min(1).max(40).optional(), limit: z.number().int().min(1).max(30).default(8), size: z.number().int().min(8).max(512).optional(), includeSvg: z.boolean().optional() }), async (a, ctx) => {
     if (!deps.icons) throw Error('Icon search is unavailable.');
     const found = await withAbort(deps.icons.lookup({ query: a.query, icons: a.icons, prefix: a.prefix, limit: a.limit, size: a.size, includeSvg: a.includeSvg }, ctx.signal), ctx.signal);
     return resultFor('workspace', found);
@@ -1216,9 +1290,12 @@ export function createToolRegistry(deps: Deps) {
     const targetHeight = a.height ?? Math.max(100, Math.min(16_000, Math.round(board.box.height)));
     const live = await deps.workers.captureUrl(a.url, targetWidth, targetHeight);
     const diff = pixelDiffPng(board.bytes, live.bytes);
+    const image = typeof ctx.worker.encodeImage === 'function'
+      ? await ctx.worker.encodeImage(diff.diffPng, 'webp', 1200).catch(() => null)
+      : null;
     return {
-      text: `${ctx.file}\n${text({ nodeId: a.nodeId, url: a.url, diffPct: diff.diffPct, diffPixels: diff.diffPixels, totalPixels: diff.totalPixels, boardSize: { width: Math.round(board.box.width), height: Math.round(board.box.height) }, urlSize: { width: live.width, height: live.height } })}`,
-      images: [{ data: Buffer.from(diff.diffPng).toString('base64'), mimeType: 'image/png' }],
+      text: `${ctx.file}\n${text({ nodeId: a.nodeId, url: a.url, diffPct: diff.diffPct, diffPixels: diff.diffPixels, totalPixels: diff.totalPixels, boardSize: { width: Math.round(board.box.width), height: Math.round(board.box.height) }, urlSize: { width: live.width, height: live.height }, ...(image && (image.width !== diff.width || image.height !== diff.height) ? { diffImageSize: { width: image.width, height: image.height } } : {}) })}`,
+      images: [image ? { data: image.data, mimeType: image.mimeType } : { data: Buffer.from(diff.diffPng).toString('base64'), mimeType: 'image/png' }],
     };
   }, targets('nodeId'));
 
@@ -1313,8 +1390,9 @@ export function createToolRegistry(deps: Deps) {
         labels,
         body,
         githubUrl,
-        next: [{ tool: 'report_issue', args: { ...a, confirmed: true, draftId } }],
-        instruction: 'Show this draft to the user and ask for permission before filing. Never file without explicit approval.',
+        // GitHub filing is the user opening githubUrl, so only the private send needs a follow-up call; the draft holds the rest.
+        ...(a.destination === 'private' ? { next: [{ tool: 'report_issue', args: { title: a.title, description: a.description, destination: 'private', confirmed: true, draftId } }] } : {}),
+        instruction: a.destination === 'private' ? 'Show this draft to the user and ask for permission before filing. Never file without explicit approval.' : 'Show this draft to the user; they file it by opening githubUrl under their own account.',
       });
     }
     if (a.destination === 'private') {

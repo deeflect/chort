@@ -12,7 +12,10 @@ type Deps = { env?: NodeJS.ProcessEnv; home?: string; exists?: (path: string) =>
 
 const executable = (path: string) => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } };
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-const sameEndpoint = (saved: string | undefined, requested: string | undefined) => !!saved && !!requested && (saved === requested || saved === requested.replace(/\/(?:claude-code|claude|codex|antigravity|grok|opencode|gemini-cli)$/, ''));
+const CLIENT_PATH = /\/(?:claude-code|claude|codex|antigravity|grok|opencode|gemini-cli)$/;
+// The client-named path (`/mcp/codex`) and the base path (`/mcp`) are one endpoint; the query (`?profile=code`) still has to match.
+const baseEndpoint = (url: string) => { try { const parsed = new URL(url); parsed.pathname = parsed.pathname.replace(CLIENT_PATH, ''); return parsed.href; } catch { return url.replace(CLIENT_PATH, ''); } };
+const sameEndpoint = (saved: string | undefined, requested: string | undefined) => !!saved && !!requested && (saved === requested || saved === baseEndpoint(requested));
 const requestedUrl = (args: string[]) => args.find(arg => /^https?:\/\//i.test(arg));
 const claudeConfigFile = (env: NodeJS.ProcessEnv, home: string) => join(env.CLAUDE_CONFIG_DIR || home, '.claude.json');
 const xdgConfig = (env: NodeJS.ProcessEnv, home: string) => env.XDG_CONFIG_HOME || join(home, '.config');

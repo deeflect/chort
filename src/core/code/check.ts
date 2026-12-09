@@ -1,11 +1,13 @@
+import type ts from 'typescript';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { localFile, type Manifest } from './manifest.ts';
+import { localFile, type Manifest, type SystemUsage } from './manifest.ts';
 import { sourceFiles } from './source.ts';
 
+const require = createRequire(import.meta.url);
 const run = promisify(execFile);
 export async function projectRevision(root: string) {
   const hash = createHash('sha256');
@@ -16,68 +18,253 @@ export async function projectRevision(root: string) {
   return hash.digest('hex');
 }
 
-export function lintSource(file: string, source: string) {
-  const issues: { file: string; line: number; rule: string }[] = [];
+const MESSAGES: Record<string, string> = {
+  'file-length': 'Split this file: ui/ primitives stay <= 180 lines, other files <= 400.',
+  'raw-color': 'Use a tokens.css color token instead of a raw color value.',
+  'tailwind-palette-color': 'Use a semantic token class (bg-primary, text-muted-foreground) instead of a raw Tailwind palette color.',
+  'banned-dependency': 'Boards must not import routing, auth, data-fetching or state libraries or call fetch; use fixtures.',
+  'layout-transition': 'Transition transform/opacity/colors, not all or layout properties.',
+  'hover-layout-class': 'Hover/focus/active must not change size, weight, padding, margin or border width; use color, shadow or transform.',
+  'outline-none': 'Removing the outline needs a focus-visible: replacement style.',
+  'timer-animation': 'Animate with CSS or motion.ts, not setInterval/requestAnimationFrame.',
+  'reduced-motion-kill': 'Do not zero all durations for reduced motion; tone motion down per element.',
+  'placeholder-copy': 'Replace lorem ipsum with realistic copy.',
+  'viewport-height': 'Use min-h-dvh (outside ui/) instead of h-screen/100vh.',
+  'ui-viewport-shell': 'ui/ primitives must mount without a full-viewport min-h-dvh shell.',
+  'expensive-animation': 'Avoid will-change and filter transitions; animate transform/opacity.',
+  'clickable-non-button': 'Use <button> (or add role and keyboard handling) for clickable elements.',
+  'unlabeled-icon-button': 'Icon-only buttons need aria-label, aria-labelledby or title.',
+  'system-element-section': 'System elements must be ui/ primitives, not sections or boards.',
+  'system-element-wrapper': 'Register the repeated item as the element, not its list/section/page wrapper.',
+  'system-component-board': 'System components must come from components/, not boards/.',
+  'component-single-width': 'System components must declare at least 2 responsive widths (e.g. [1280, 390]).',
+  'arbitrary-css-utility': 'Use semantic tokens.css utilities instead of arbitrary CSS property utilities or raw inline color/type/padding literals.',
+  'missing-ui-states': 'Interactive ui/ primitives must define hover, focus-visible, and disabled states.',
+  'raw-control-in-board': 'Extract styled <button>/<input>/<select> controls into ui/ primitives instead of styling them directly in boards/sections.',
+  'duplicate-board-markup': 'Extract repeated structural markup shared across boards into components/.',
+  'layer-violation': 'Respect the 3-tier dependency direction: ui/ -> tokens only, components/ -> ui/, sections/ -> ui/+components/.',
+  'cross-board-import': 'Boards must not import other boards; extract shared UI into components/ or sections/.',
+  'unregistered-repeat': 'Files imported by 2+ boards must be registered in chort.json system.',
+  'unused-system-item': 'Remove unused or missing system items, or use them in a board.',
+  'orphan-module': 'Remove or use unreferenced ui/components/sections modules.',
+  'unported-seed': 'Finish porting Canvas seed into clean 3-tier Code Mode and run "chort code origin <id> --done".',
+};
+export type Issue = { file: string; line: number; rule: string; message: string };
+const issue = (file: string, line: number, rule: string, message?: string): Issue => ({ file, line, rule, message: message ?? MESSAGES[rule] });
+const HEX = /(?<![\w&])#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b/gi;
+// Digits-only hex (#1042) is copy unless it sits in an arbitrary value or after a color-ish property.
+const COLOR_CONTEXT = /(?:-\[[^\]\s]*|\b(?:color|fill|stroke|background|bg|shadow|outline|ring|border|gradient)[\w-]*['"]?\s*[:=][^;,}]*)$/i;
+
+export function lintSource(file: string, source: string, tokensCss = '') {
+  const issues: Issue[] = [];
   const lines = source.split(/\r?\n/);
-  if (lines.filter((_,i) => i < lines.length-1 || lines[i]).length > 180) issues.push({ file, line: 181, rule: 'file-length' });
+  const ui = /(?:^|\/)ui\//.test(file), css = file.endsWith('.css'), tokens = /(?:^|\/)tokens\.css$/.test(file);
+  const cap = ui ? 180 : 400;
+  if (!/(?:^|\/)fixtures\.ts$/.test(file) && !tokens && lines.filter((_,i) => i < lines.length-1 || lines[i]).length > cap) issues.push(issue(file, cap+1, 'file-length'));
   for (const [i,line] of lines.entries()) {
-    const add = (rule: string) => issues.push({ file, line: i+1, rule });
-    if (file !== 'tokens.css' && /#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|oklch)\(/i.test(line)) add('raw-color');
+    const add = (rule: string) => issues.push(issue(file, i+1, rule));
+    const text = line.replace(/&#x?[\da-f]+;?/gi, '').replace(/\bhref\s*=\s*(?:"#[a-zA-Z0-9_-]*"|'#[a-zA-Z0-9_-]*')/g, '');
+    if (!tokens && ([...text.matchAll(HEX)].some(m => css || /[a-f]/i.test(m[0]) || COLOR_CONTEXT.test(text.slice(0, m.index))) || /\b(?:rgba?|hsla?|ok(?:lch|lab)|lab|lch|hwb)\(/i.test(text))) add('raw-color');
+    if (!tokens && /(?<![\w-])(?:bg|text|border|ring|outline|fill|stroke|from|via|to)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|[1-9]00|950)\b/.test(line)) add('tailwind-palette-color');
+    if (!tokens && !css && (/\[(?:color|background(?:-color)?|padding(?:-[a-z]+)?|margin(?:-[a-z]+)?|font-size|border-radius):[^\]]+\]/.test(line) || /\bstyle\s*=\s*\{\{[^}]*\b(?:color|backgroundColor|background|fontSize|borderRadius)\s*:\s*['"](?!var\()[^'"]+['"]/.test(line))) add('arbitrary-css-utility');
     if (/(?:from\s*|import\s*\(?\s*|require\(\s*)['"](?:chort|react-router(?:-dom)?|next\/(?:auth|navigation|router)|next-auth|@auth\/[^'"]+|@clerk\/[^'"]+|firebase\/auth|axios|swr|@tanstack\/react-query|zustand|redux|react-redux|@reduxjs\/toolkit|node-fetch|react-hook-form|formik)(?:\/|['"])|\bfetch\s*\(/.test(line)) add('banned-dependency');
     if (/transition(?:-property)?\s*:\s*(?:all\b|[^;}]*\b(?:width|height|top|left|margin|padding)\b)|transition-(?:all\b|\[[^\]]*\b(?:width|height|top|left|margin|padding)\b)/.test(line)) add('layout-transition');
-    if (/outline:\s*none\b/.test(line) || (/\boutline-none\b/.test(line) && !/\bfocus-visible:/.test(line))) add('outline-none');
+    if (/(?:hover|focus(?:-visible)?|active):(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|border(?:-[trblxy])?-(?:0|2|4|8)|border(?![-\w])|[wh]-[\w.[\]/]+|tracking-[\w.[\]-]+|p[trblxy]?-\d|m[trblxy]?-\d|text-(?:xs|sm|base|lg|xl|\d+xl))\b/.test(line)) add('hover-layout-class');
+    // Multi-line classNames often put focus-visible: on a neighbouring line of the same element.
+    if (/outline:\s*none\b/.test(line) || (/\boutline-none\b/.test(line) && !/\bfocus-visible:/.test(lines.slice(Math.max(0, i-3), i+4).join('\n')))) add('outline-none');
     if (/\b(?:setInterval|requestAnimationFrame)\s*\(/.test(line)) add('timer-animation');
     if (/(?:animation|transition)-duration:\s*0?\.01ms\s*!important/i.test(line)) add('reduced-motion-kill');
     if (/\blorem\s+ipsum\b/i.test(line)) add('placeholder-copy');
     if (/\b(?:min-|max-)?h-screen\b|\b100vh\b/.test(line)) add('viewport-height');
+    if (ui && /\b(?:min-)?h-[dsl]vh\b/.test(line)) add('ui-viewport-shell');
     if (/\bwill-change(?:\s*:|-(?:auto|scroll|contents|transform))\b|\bwillChange\s*:|transition(?:-property)?\s*:[^;}]*\b(?:backdrop-)?filter\b|transition-\[[^\]]*\b(?:backdrop-)?filter\b/.test(line)) add('expensive-animation');
   }
   if (/\.[jt]sx$/.test(file)) {
     const lineAt = (index: number) => source.slice(0, index).split(/\r?\n/).length;
     const attrs = String.raw`(?:[^>{}]|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*`;
     for (const m of source.matchAll(new RegExp(`<(?:div|span)\\b(${attrs})>`, 'g'))) {
-      if (/\bonClick\s*=/.test(m[1]) && !/\brole\s*=/.test(m[1])) issues.push({ file, line: lineAt(m.index!), rule: 'clickable-non-button' });
+      if (/\bonClick\s*=/.test(m[1]) && !/\brole\s*=/.test(m[1])) issues.push(issue(file, lineAt(m.index!), 'clickable-non-button'));
     }
-    for (const m of source.matchAll(new RegExp(`<button\\b(${attrs})>\\s*(?:<[A-Z][\\w.]*\\b${attrs}\\/>|<svg\\b[\\s\\S]*?<\\/svg>)\\s*<\\/button>`, 'g'))) {
-      if (!/\b(?:aria-label|aria-labelledby|title)\s*=/.test(m[1])) issues.push({ file, line: lineAt(m.index!), rule: 'unlabeled-icon-button' });
+    for (const m of source.matchAll(new RegExp(`<([bB]utton)\\b(${attrs})>\\s*(?:<[A-Z][\\w.]*\\b${attrs}\\/>|<svg\\b${attrs}\\/>|<svg\\b[\\s\\S]*?<\\/svg>)\\s*<\\/\\1>`, 'g'))) {
+      if (!/\b(?:aria-label|aria-labelledby|title)\s*=/.test(m[2])) issues.push(issue(file, lineAt(m.index!), 'unlabeled-icon-button'));
+    }
+    if (ui && /\bexport\b/.test(source)) {
+      const interactive = source.match(/<(button|input|select|a)\b[^>]*\bclassName\s*=/);
+      if (interactive) {
+        const tag = interactive[1];
+        const cssHas = (pseudo: string) => new RegExp(`\\b${tag}:${pseudo}\\b`).test(tokensCss);
+        const missing: string[] = [];
+        if ((tag === 'button' || tag === 'a') && !/\bhover:/.test(source) && !cssHas('hover')) missing.push('hover');
+        if (!/\bfocus-visible:/.test(source) && !cssHas('focus-visible')) missing.push('focus-visible');
+        if (tag !== 'a' && !/\bdisabled:/.test(source) && !cssHas('disabled')) missing.push('disabled');
+        if (missing.length) {
+          issues.push(issue(file, lineAt(interactive.index!), 'missing-ui-states', `Interactive ui/ primitive <${tag}> is missing ${missing.join(', ')} states.`));
+        }
+      }
     }
   }
   return issues;
 }
 
 export function lintManifest(manifest: Manifest) {
-  const issues: { file: string; line: number; rule: string }[] = [];
+  const issues: Issue[] = [];
   for (const [i, el] of (manifest.system?.elements ?? []).entries()) {
     const line = i + 1;
     if (/^(?:sections|boards)\//.test(el.source ?? '') || /^(?:sections|boards)\//.test(el.module)) {
-      issues.push({ file: 'chort.json', line, rule: 'system-element-section' });
+      issues.push(issue('chort.json', line, 'system-element-section'));
     }
     if (/(?:^|[-_\s])(?:list|shelf|section|footer|page)s?$/i.test(el.id) || /(?:^|[-_\s])(?:list|shelf|section|footer|page)s?$/i.test(el.name.trim())) {
-      issues.push({ file: 'chort.json', line, rule: 'system-element-wrapper' });
+      issues.push(issue('chort.json', line, 'system-element-wrapper'));
     }
   }
   for (const [i, cmp] of (manifest.system?.components ?? []).entries()) {
     const line = i + 1;
     if (/^boards\//.test(cmp.source ?? '') || /^boards\//.test(cmp.module)) {
-      issues.push({ file: 'chort.json', line, rule: 'system-component-board' });
+      issues.push(issue('chort.json', line, 'system-component-board'));
+    }
+    if (cmp.widths && cmp.widths.length < 2) {
+      issues.push(issue('chort.json', line, 'component-single-width', `Component "${cmp.id}" declares only 1 width (${cmp.widths[0]}px); add desktop + mobile widths (e.g. [1280, 390]).`));
     }
   }
   return issues;
 }
 
+export function lintSystemGraph(usage: SystemUsage | undefined, seededIds: string[] = []): Issue[] {
+  const issues: Issue[] = [];
+  if (usage) {
+    for (const v of usage.layerViolations ?? []) {
+      const msg = v.rule === 'cross-board-import'
+        ? `${v.file} imports board ${v.target}; extract shared UI into components/ or sections/.`
+        : `${v.file} must not import higher-tier ${v.target} (keep ui/ -> components/ -> sections/ -> boards/).`;
+      issues.push(issue(v.file, 1, v.rule, msg));
+    }
+    for (const r of usage.unregisteredRepeats) {
+      issues.push(issue(r.source, 1, 'unregistered-repeat', `${r.source} is imported by ${r.usedBy.length} boards (${r.usedBy.join(', ')}); register it in chort.json system.${r.suggestedKind}s.`));
+    }
+    for (const id of usage.unusedItems) {
+      const info = usage.items[id];
+      issues.push(issue('chort.json', 1, 'unused-system-item', `System ${info?.kind ?? 'item'} "${id}" ${info?.missingSource ? 'points to a missing source file' : 'is not used by any board'}.`));
+    }
+    for (const f of usage.orphanModules ?? []) {
+      issues.push(issue(f, 1, 'orphan-module', `${f} is not registered in chort.json system or imported by any board.`));
+    }
+  }
+  for (const id of seededIds) {
+    issues.push(issue('chort.json', 1, 'unported-seed', `"${id}" is still a Canvas seed; systemize into ui/components/tokens and run "chort code origin ${id} --done".`));
+  }
+  return issues;
+}
+
+const LANDMARK_TAGS = new Set(['header', 'nav', 'footer', 'aside', 'form']);
+function fingerprintBoards(boardSources: Map<string, string>): Issue[] {
+  if (boardSources.size < 2) return [];
+  const typescript = require('typescript') as typeof import('typescript');
+  const seen = new Map<string, { file: string; tag: string }>();
+  const issues: Issue[] = [];
+  const reported = new Set<string>();
+
+  const jsxTag = (node: ts.JsxElement | ts.JsxSelfClosingElement, ast: ts.SourceFile) =>
+    (typescript.isJsxElement(node) ? node.openingElement.tagName : node.tagName).getText(ast);
+
+  const summarize = (node: ts.JsxElement | ts.JsxSelfClosingElement, ast: ts.SourceFile): { sig: string; count: number; directKids: number } => {
+    const tag = jsxTag(node, ast);
+    if (typescript.isJsxSelfClosingElement(node)) return { sig: tag, count: 1, directKids: 0 };
+    const kids: string[] = [];
+    let count = 1;
+    let directKids = 0;
+    for (const ch of node.children) {
+      if (typescript.isJsxElement(ch) || typescript.isJsxSelfClosingElement(ch)) {
+        directKids++;
+        const sub = summarize(ch, ast);
+        count += sub.count;
+        kids.push(sub.sig);
+      }
+    }
+    return { sig: kids.length ? `${tag}(${kids.join(',')})` : tag, count, directKids };
+  };
+
+  for (const [file, code] of boardSources) {
+    const ast = typescript.createSourceFile(file, code, typescript.ScriptTarget.Latest, false, file.endsWith('.jsx') ? typescript.ScriptKind.JSX : typescript.ScriptKind.TSX);
+    const visit = (node: ts.Node) => {
+      if (typescript.isJsxElement(node)) {
+        const tag = jsxTag(node, ast);
+        const isLower = /^[a-z]/.test(tag);
+        if (isLower) {
+          const { sig, count, directKids } = summarize(node, ast);
+          if (count >= 6 && (LANDMARK_TAGS.has(tag) || directKids >= 4)) {
+            const prev = seen.get(sig);
+            if (!prev) {
+              seen.set(sig, { file, tag });
+            } else if (prev.file !== file && !reported.has(`${file}:${sig}`)) {
+              reported.add(`${file}:${sig}`);
+              const line = ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1;
+              issues.push(issue(file, line, 'duplicate-board-markup', `Repeated <${tag}> structure also appears in ${prev.file}; extract it into components/.`));
+              return; // Don't double-report nested children of the same duplicated block.
+            }
+          }
+        }
+      }
+      node.forEachChild(visit);
+    };
+    visit(ast);
+  }
+  return issues;
+}
+
+export function lintProjectArchitecture(files: Map<string, string>, manifest: Manifest, seededModules: Set<string>): Issue[] {
+  const issues: Issue[] = [];
+  const hasUi = [...files.keys()].some(f => /^ui\/.+\.[jt]sx$/.test(f)) || (manifest.system?.elements?.length ?? 0) > 0;
+  const checkRawControls = !manifest.linkedRoot && (hasUi || manifest.boards.length >= 2);
+  const boardSources = new Map<string, string>();
+  const attrs = String.raw`(?:[^>{}]|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*`;
+
+  for (const [file, source] of files) {
+    if (seededModules.has(file)) continue;
+    if (/^boards\/.+\.[jt]sx$/.test(file)) boardSources.set(file, source);
+    if (checkRawControls && /^(?:boards|sections)\/.+\.[jt]sx$/.test(file)) {
+      const lineAt = (index: number) => source.slice(0, index).split(/\r?\n/).length;
+      for (const m of source.matchAll(new RegExp(`<(button|input|select)\\b(${attrs})>`, 'g'))) {
+        if (/\bclassName\s*=/.test(m[2])) {
+          issues.push(issue(file, lineAt(m.index!), 'raw-control-in-board', `Styled raw <${m[1]}> in ${file}; use a shared ui/ primitive instead.`));
+          break; // One clear signal per board/section file.
+        }
+      }
+    }
+  }
+  issues.push(...fingerprintBoards(boardSources));
+  return issues;
+}
+
+export function sortLintIssues(issues: Issue[]): Issue[] {
+  const rank = (file: string) => {
+    if (file === 'tokens.css' || file === 'motion.ts' || file === 'chort.json') return 0;
+    if (/^(?:.*\/)?ui\//.test(file)) return 1;
+    if (/^(?:.*\/)?components\//.test(file)) return 2;
+    if (/^(?:.*\/)?sections\//.test(file)) return 3;
+    if (/^(?:.*\/)?boards\//.test(file)) return 4;
+    return 5;
+  };
+  return [...issues].sort((a, b) => rank(a.file) - rank(b.file) || a.file.localeCompare(b.file) || a.line - b.line);
+}
+
 export function projectChecks() {
-  const cache = new Map<string, { rev: string; result: Promise<{ diagnostics: string; lint: ReturnType<typeof lintSource> }> }>();
+  const cache = new Map<string, { rev: string; result: Promise<{ diagnostics: string; lint: ReturnType<typeof lintSource>; sources: Map<string, string> }> }>();
   async function check(root: string) {
     const bin = await localFile(root, 'node_modules/typescript/bin/tsc').catch(() =>
       createRequire(import.meta.url).resolve('typescript/bin/tsc'),
     );
     const diagnostics = await run(process.execPath, [bin, '--noEmit','--pretty','false'], { cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 60000, maxBuffer: 1024*1024 })
       .then(() => '', (e: { stdout?: string; stderr?: string; message: string }) => e.stdout || e.stderr || e.message);
-    const lint = [];
+    const sources = new Map<string, string>();
     for (const name of await sourceFiles(root)) if (/\.(?:[jt]sx?|css)$/.test(name)) {
-      lint.push(...lintSource(name, await readFile(await localFile(root,name),'utf8')));
+      sources.set(name, await readFile(await localFile(root, name), 'utf8'));
     }
-    return { diagnostics, lint };
+    const tokensCss = sources.get('tokens.css') ?? '';
+    const lint = [];
+    for (const [name, content] of sources) {
+      lint.push(...lintSource(name, content, tokensCss));
+    }
+    return { diagnostics, lint, sources };
   }
   return (root: string, rev: string) => {
     const saved = cache.get(root);

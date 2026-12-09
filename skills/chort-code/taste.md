@@ -34,7 +34,7 @@ Don't write a brief in chat. Put the direction into `@theme` with shadcn role na
   --font-sans: "Inter Tight", system-ui, sans-serif;
 }
 ```
-Then use `bg-background text-foreground bg-primary rounded-md`. Never `bg-[#...]` or `text-gray-500`.
+Then use `bg-background text-foreground bg-primary rounded-md`; `check` rejects raw colours and Tailwind palette classes.
 - **Neutrals:** ground, surface, line, three text levels. Tinted from the world or truly neutral. White ground is fine with a strong accent.
 - **One accent**, from an object in the world. It marks the primary action and the moment, nothing else. Status colours only where state exists.
 - **Type:** one family, or a pair with one job each. Few sizes with real jumps (13/15/18/24/36/56/80). Landing headline at least 3× body. Hierarchy from size and colour first, weight second; large sizes take tighter tracking. Body 15px+, nothing under 12px. Headings 500-600, not 700-900.
@@ -57,7 +57,7 @@ Then use `bg-background text-foreground bg-primary rounded-md`. Never `bg-[#...]
 - Plausible fixture data, never fake authority.
 
 ## 5. What reads as machine-made
-Skip unless asked: invented proof (logos, testimonials, ratings, precise stats), `uppercase tracking-widest` kickers above headings, `bg-clip-text` gradient text, coloured glows and shadows, emoji as icons, a second accent, every block in its own bordered card, mono uppercase labels dressed as a terminal, dark navy + purple, `transition-all`.
+Skip unless asked: invented proof (logos, testimonials, ratings, precise stats), `uppercase tracking-widest` kickers above headings, `bg-clip-text` gradient text, coloured glows and shadows, emoji as icons, a second accent, every block in its own bordered card, mono uppercase labels dressed as a terminal, dark navy + purple.
 
 ## 6. Before you finish
 Capture the whole board. Find the primary action at a glance; if two things compete, quiet one. Run the name swap again. Read every string aloud and cut what you wouldn't say.

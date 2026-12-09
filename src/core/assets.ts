@@ -347,15 +347,23 @@ export function createAssets({ root, fetch: request, resolveHost }: { root: stri
     }
     const ws = await realWorkspace;
     const dir = await fileDirectory(fileDir);
+    const missing = () => new Error(
+      `Image "${src}" not found${localSrc.startsWith('/') ? '; root-relative web paths do not resolve in chort' : ''}. Use a file path inside the chort workspace (${workspace}), a data:image/... URL, or a public https:// URL`,
+    );
     let source: string;
-    if (isAbsolute(localSrc)) {
-      source = await realpath(localSrc);
-    } else {
-      try { source = await realpath(resolve(dir, localSrc)); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        source = await realpath(resolve(ws, localSrc));
+    try {
+      if (isAbsolute(localSrc)) {
+        source = await realpath(localSrc);
+      } else {
+        try { source = await realpath(resolve(dir, localSrc)); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          source = await realpath(resolve(ws, localSrc));
+        }
       }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw missing();
+      throw error;
     }
     if (!inside(ws, source)) throw new Error(`Image is outside the chort workspace (${workspace}); copy it into the workspace or pass a data:image/... URL or public https:// URL`);
     const head = new Uint8Array(64);

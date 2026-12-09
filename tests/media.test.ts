@@ -56,6 +56,8 @@ test('assets validate bytes, cap redirects, and stay inside the workspace', asyn
   await writeFile(wsImg, png);
   expect((await assets.ingest(`file://${wsImg}`, file)).url).toBe(first.url);
   expect((await assets.ingest('shared-assets/hero.png', file)).url).toBe(first.url);
+  await expect(assets.ingest('/images/missing-hero.png', file)).rejects.toThrow(/root-relative web paths do not resolve in chort/);
+  await expect(assets.ingest('missing/hero.png', file)).rejects.toThrow(/Image "missing\/hero\.png" not found/);
   const linkedFile = join(workspace, 'linked.chort');
   await mkdir(linkedFile);
   await symlink(outside, join(linkedFile, 'assets'));

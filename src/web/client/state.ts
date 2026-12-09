@@ -111,7 +111,7 @@ export class WorkspaceClient {
         for (const patch of message.patches) patchDoc(state.doc, patch);
         state.rev = message.rev;
         setDocRev(state.doc, message.rev);
-        if (this.current === message.file && message.patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : before.get(path[1]) !== fontKey(state.doc.nodes[path[1]])))) void this.loadFonts();
+        if (this.current === message.file && message.patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'themes' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : before.get(path[1]) !== fontKey(state.doc.nodes[path[1]])))) void this.loadFonts();
         if (this.current === message.file) for (const listener of this.commitListeners) listener(message);
         break;
       }

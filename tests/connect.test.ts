@@ -190,6 +190,10 @@ describe('one-click connect', () => {
 
       await writeFile(join(root, '.gemini/settings.json'), JSON.stringify({ mcpServers: { chort: { httpUrl: 'http://127.0.0.1:4117/mcp' } } }));
       expect(await runConnect({ bin: 'gemini', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:4117/mcp/gemini-cli'] }, opts)).toEqual({ outcome: 'already' });
+      // A query (Code profile) survives the client-path strip: `/mcp/grok?profile=code` matches a saved `/mcp?profile=code`.
+      await writeFile(join(root, '.grok/config.toml'), '[mcp_servers.chort]\nurl = "http://127.0.0.1:4117/mcp?profile=code"\n');
+      expect(await runConnect({ bin: 'grok', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:4117/mcp/grok?profile=code'] }, opts)).toEqual({ outcome: 'already' });
+      expect(await runConnect({ bin: 'grok', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:4117/mcp/grok'] }, opts)).toMatchObject({ outcome: 'failed' });
       expect(exec).not.toHaveBeenCalled();
 
       // Differing URLs refuse cleanly without overwriting.

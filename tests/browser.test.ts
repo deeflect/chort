@@ -325,9 +325,9 @@ describe('browser worker', () => {
         a: make('a', 'frame', 'p', [['width', '100px'], ['height', '100px'], ['position', 'relative'], ['overflow', 'hidden']]),
         b: make('b', 'text', 'a', [['position', 'absolute'], ['top', '110px'], ['width', '20px'], ['font-size', '10px'], ['color', '#eeeeee'], ['font-family', 'MissingFace']], 'Too long to fit'),
         c: make('c', 'text', 'a', [['position', 'absolute'], ['top', '10px'], ['background-image', 'linear-gradient(red, blue)']], 'Gradient'),
-        r1: make('r1', 'frame', 'a', [['position', 'absolute'], ['top', '35px']]),
-        r2: make('r2', 'frame', 'a', [['position', 'absolute'], ['top', '55px']]),
-        r3: make('r3', 'frame', 'a', [['position', 'absolute'], ['top', '75px']]),
+        r1: make('r1', 'frame', 'a', [['position', 'absolute'], ['top', '35px'], ['display', 'flex']]),
+        r2: make('r2', 'frame', 'a', [['position', 'absolute'], ['top', '55px'], ['display', 'flex']]),
+        r3: make('r3', 'frame', 'a', [['position', 'absolute'], ['top', '75px'], ['display', 'flex']]),
         t1: make('t1', 'text', 'r1', [['margin-left', '0px']], 'A'),
         t2: make('t2', 'text', 'r2', [['margin-left', '4px']], 'B'),
         t3: make('t3', 'text', 'r3', [['margin-left', '0px']], 'C'),
@@ -365,7 +365,7 @@ describe('browser worker', () => {
       for (const [i, word] of ['i', 'ii', 'iii'].entries()) {
         doc.nodes[`r${i}`] = node(`r${i}`, 'frame', 'a', [['display', 'flex'], ['gap', '4px']]);
         doc.nodes[`l${i}`] = node(`l${i}`, 'text', `r${i}`, [['font-family', 'Arial'], ['font-size', '16px'], ['color', '#000']], word);
-        doc.nodes[`c${i}`] = node(`c${i}`, 'text', `r${i}`, [['font-family', 'Arial'], ['font-size', '16px'], ['color', '#000'], ['text-align', 'center']], word);
+        doc.nodes[`c${i}`] = { ...node(`c${i}`, 'text', `r${i}`, [['font-family', 'Arial'], ['font-size', '16px'], ['color', '#000'], ['text-align', 'center']], word), order: `z${i}` };
       }
       window.chortWorker.mount(doc);
       return window.chortWorker.check('a').issues;
@@ -433,6 +433,42 @@ describe('browser worker', () => {
       return { low, high };
     });
     expect(result).toEqual({ low: true, high: false });
+  });
+
+  it('checks contrast of CSS Color 4 values like oklch() on text and fill', async () => {
+    const result = await page.evaluate(() => [
+      ['oklch(1 0 0)', 'oklch(0.2 0.02 260)'], ['oklch(0.62 0 0)', 'oklch(0.7 0 0)'], ['color(display-p3 1 1 1)', 'lab(10 0 0)'],
+    ].map(([fg, bg]) => {
+      window.chortWorker.mount({ schema: 2, nextId: 3, pages: { p: { id: 'p', name: 'P', order: 'a', background: '#fff' } }, dividers: {}, tokenMeta: {}, tokens: {}, comments: {}, nodes: {
+        a: { id: 'a', type: 'frame', name: 'A', parent: 'p', order: 'a', styles: [['width', '200px'], ['height', '100px'], ['background-color', bg]] },
+        t: { id: 't', type: 'text', name: 'T', parent: 'a', order: 'a', styles: [['font-family', 'Arial'], ['font-size', '16px'], ['color', fg]], text: 'Readable text' },
+      } } as any);
+      return window.chortWorker.check('a', { t: ['Arial'] }).issues.map(issue => issue.rule);
+    }));
+    expect(result).toEqual([[], ['contrast'], []]);
+  });
+
+  it('leaves scroll containers, ellipsis truncation and unrelated stacked blocks alone', async () => {
+    const issues = await page.evaluate(() => {
+      const node = (id: string, type: string, parent: string, styles: [string, string][], text = '') => ({ id, type, name: id, parent, order: id, styles, text });
+      const text: [string, string][] = [['font-family', 'Arial'], ['font-size', '16px'], ['color', '#000']];
+      const doc = { schema: 2, nextId: 30, pages: { p: { id: 'p', name: 'P', order: 'a', background: '#fff' } }, dividers: {}, tokenMeta: {}, tokens: {}, comments: {}, nodes: {
+        a: node('a', 'frame', 'p', [['position', 'relative'], ['width', '300px'], ['height', 'fit-content'], ['background-color', '#fff']]),
+        s: node('s', 'frame', 'a', [['height', '40px'], ['overflow', 'auto']]),
+        below: node('below', 'text', 's', [...text, ['margin-top', '60px']], 'Scrolled'),
+        e: node('e', 'text', 'a', [...text, ['width', '60px'], ['white-space', 'nowrap'], ['overflow', 'hidden'], ['text-overflow', 'ellipsis']], 'Truncated on purpose'),
+        k: node('k', 'frame', 'a', [['display', 'flex'], ['flex-direction', 'column']]),
+        b0: node('b0', 'frame', 'k', [['display', 'flex'], ['gap', '8px']]),
+        b1: node('b1', 'frame', 'k', [['display', 'flex'], ['gap', '8px'], ['padding-left', '4px']]),
+        b2: node('b2', 'frame', 'k', [['display', 'flex'], ['gap', '8px']]),
+        h0: node('h0', 'text', 'b0', text, 'Heading'), h1: node('h1', 'text', 'b0', text, 'Sub'),
+        i0: node('i0', 'frame', 'b1', [['width', '20px'], ['height', '20px']]), i1: node('i1', 'text', 'b1', text, 'Icon row'),
+        p0: node('p0', 'text', 'b2', text, 'One'), p1: node('p1', 'text', 'b2', text, 'Two'), p2: node('p2', 'text', 'b2', text, 'Three'),
+      } } as any;
+      window.chortWorker.mount(doc);
+      return window.chortWorker.check('a', Object.fromEntries(Object.keys(doc.nodes).map(id => [id, ['Arial']]))).issues;
+    });
+    expect(issues).toEqual([]);
   });
 
   it('reports no issues for a clean artboard with platform font data', async () => {

@@ -33,6 +33,8 @@ it('relays DOM outlines, literal vs dynamic double-clicks and repeated-instance 
   try {
     const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
     const page = await browser.newPage();
+    // Isolate from macOS CI runners that enable OS-level Reduce Motion by default.
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
     await page.goto(base);
     const messages = () =>
       page.evaluate(() => Reflect.get(window, 'messages') as { type: string; editable?: boolean; text?: string; nodes?: unknown[] }[]);

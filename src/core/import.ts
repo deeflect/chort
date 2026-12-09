@@ -20,7 +20,7 @@ const URL_STYLE_PROPS = new Set(['background-image', 'background', 'mask-image',
 
 export async function importHtml(doc: Doc, html: string, target: NormalizeTarget, options: Options): Promise<Normalized> {
   const normalized = await options.normalize(html, target);
-  if (!normalized.nodes.length) throw Error('HTML produced no nodes');
+  if (!normalized.nodes.length) throw Error('HTML produced no nodes (check for empty markup, <style>-only input, or stripped tags)');
   const warnings = [...normalized.warnings];
   const kids = childrenIndex(doc);
   const descendants = new Set<string>();

@@ -66,7 +66,7 @@ export function useProject(file: string) {
     let elements = project.manifest.system?.elements ?? [];
     let components = project.manifest.system?.components ?? [];
     let lastUsage = JSON.stringify(project.systemUsage ?? null);
-    let lastThumbs = JSON.stringify([project.boardThumbs ?? {}, project.boardThumbSizes ?? {}]);
+    let lastThumbs = JSON.stringify([project.boardThumbs ?? {}, project.boardThumbSizes ?? {}, project.portRefs ?? {}]);
     let lastOrigin: string | null | undefined;
     async function refresh() {
       try {
@@ -93,7 +93,7 @@ export function useProject(file: string) {
         const nextElements = layout.system?.elements ?? [];
         const nextComponents = layout.system?.components ?? [];
         const nextUsage = JSON.stringify(layout.systemUsage ?? null);
-        const nextThumbs = JSON.stringify([layout.boardThumbs ?? {}, layout.boardThumbSizes ?? {}]);
+        const nextThumbs = JSON.stringify([layout.boardThumbs ?? {}, layout.boardThumbSizes ?? {}, layout.portRefs ?? {}]);
         const changed =
           JSON.stringify(boards) !== JSON.stringify(manifest) ||
           JSON.stringify(nextElements) !== JSON.stringify(elements) ||
@@ -105,10 +105,11 @@ export function useProject(file: string) {
             (p) =>
               p && {
                 ...p,
-                manifest: { ...p.manifest, boards, ...(layout.system ? { system: layout.system } : {}) },
+                manifest: { ...p.manifest, boards, system: layout.system },
                 systemUsage: layout.systemUsage,
                 boardThumbs: layout.boardThumbs,
                 boardThumbSizes: layout.boardThumbSizes,
+                portRefs: layout.portRefs,
               },
           );
           lastThumbs = nextThumbs;
@@ -255,6 +256,20 @@ export function useProject(file: string) {
     else await api('code/delete-comment', { file, id: t.id });
     await refreshThreads();
   }
+  async function originAction(id: string, action: 'refresh' | 'clear-seeded' | 'unlink') {
+    try {
+      await api('code/origin', { file, id, action });
+      const layout = await api('code/layout', { file });
+      const boards = layout.boards.map(({ columns, row, ...board }) => board);
+      setProject((p) => p && {
+        ...p,
+        manifest: { ...p.manifest, boards, system: layout.system },
+        portRefs: layout.portRefs,
+      });
+    } catch (e) {
+      fail(e);
+    }
+  }
   async function check() {
     setChecking(true);
     try {
@@ -286,6 +301,7 @@ export function useProject(file: string) {
     check,
     comment,
     threadAction,
+    originAction,
     undo,
     style: styleEdit,
     token: (token: CodeToken, value: string, hash: string) => commit({ kind: 'token', key: token.name, value: token.value, hash }, value),

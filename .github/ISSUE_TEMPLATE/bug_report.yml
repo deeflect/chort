@@ -20,7 +20,7 @@ body:
     id: version
     attributes:
       label: chort version
-      placeholder: e.g. 0.1.18 (or commit hash)
+      placeholder: e.g. 0.1.19 (or commit hash)
     validations:
       required: true
   - type: input

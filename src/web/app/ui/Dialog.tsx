@@ -15,7 +15,7 @@ export function Dialog({ label, className, onClose, children }: { label: string;
   return createPortal(<div className="shortcuts-scrim" onPointerDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div ref={root} className={className} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}
       // A field that blurs itself to commit (nudge) would drop focus to the body, out of reach of Escape and Tab.
-      onBlur={event => { if (!event.relatedTarget && root.current!.contains(event.target as Node)) setTimeout(() => { if (document.activeElement === document.body) root.current?.focus(); }); }}
+      onBlur={event => { if (!event.relatedTarget && root.current?.contains(event.target as Node)) setTimeout(() => { if (document.activeElement === document.body) root.current?.focus(); }); }}
       onKeyDown={event => {
         // Keys from a dialog or menu opened over this one arrive through the React tree; they are not ours.
         if (!root.current!.contains(event.target as Node)) return;

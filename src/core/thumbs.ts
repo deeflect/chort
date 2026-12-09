@@ -54,7 +54,10 @@ export function createThumbs({ root, capture, emitFiles, timers = globalThis, on
     if (old) timers.clearTimeout(old.timer);
     const timer = timers.setTimeout(() => {
       pending.delete(file);
-      void create(file, nodeId).catch(onError);
+      void create(file, nodeId).catch(error => {
+        if (error instanceof Error && error.message === 'Node has no rendered box') return;
+        onError(error);
+      });
     }, THUMB_DEBOUNCE);
     pending.set(file, { timer, nodeId });
   }

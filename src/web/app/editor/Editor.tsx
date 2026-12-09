@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { History as HistoryIcon, MessageCircle, SlidersHorizontal, StickyNote } from 'lucide-react';
+import type { PromoteMode } from '../../../shared/code.ts';
+import { stripDocumentSuffix } from '../../../shared/document-path.ts';
 import type { Doc } from '../../../shared/types.ts';
 import { client } from '../store.ts';
 import { CountIcon, IconButton, Tabs } from '../ui/controls.tsx';
@@ -7,6 +9,7 @@ import { PANEL_BOUNDS, ResizeHandle, setPanelLayout, usePanelLayout } from '../u
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { Canvas } from './Canvas.tsx';
 import { FileChip, LeftPanel } from './LeftPanel.tsx';
+import { SendToCodeDialog } from './SendToCodeDialog.tsx';
 import { Comments } from './right/Comments.tsx';
 import { History } from './right/History.tsx';
 import { Notes } from './right/Notes.tsx';
@@ -83,6 +86,7 @@ export function Editor({ file }: { file: string }) {
   const [left, setLeft] = useState(wide);
   const [right, setRight] = useState(mid);
   const [rename, setRename] = useState<{ id: string; file: string; consume: () => void }>();
+  const [promoteIds, setPromoteIds] = useState<string[] | null>(null);
   const { doc, selection, tabSeq } = useEditor();
   const bare = useBare();
   const selectedBoard = previewBoardOf(doc, selection);
@@ -111,7 +115,15 @@ export function Editor({ file }: { file: string }) {
       setRename({ id, file, consume: () => setRename(undefined) });
     };
     window.addEventListener('chort:rename', request);
-    return () => window.removeEventListener('chort:rename', request);
+    const onSend = (event: Event) => {
+      const ids = (event as CustomEvent<string[]>).detail;
+      if (Array.isArray(ids) && ids.length && client.current === file) setPromoteIds(ids);
+    };
+    window.addEventListener('chort:send-to-code', onSend);
+    return () => {
+      window.removeEventListener('chort:rename', request);
+      window.removeEventListener('chort:send-to-code', onSend);
+    };
   }, [file, openLeft]);
   const openRight = (next: Tab) => showTab(next);
   // Any showTab (pill, pin click, posted comment) opens the right panel; under 1024 it replaces the left one.
@@ -134,5 +146,26 @@ export function Editor({ file }: { file: string }) {
       </>}
     </div>
     {!bare && right && mid && <RightPanel over={false} />}
+    {promoteIds && doc && (() => {
+      const nodes = promoteIds.map(id => doc.nodes[id]).filter(Boolean);
+      if (!nodes.length) return null;
+      const allBoards = nodes.every(n => Boolean(doc.pages[n.parent]));
+      const hasComponent = nodes.some(n => Boolean(n.component));
+      const defaultMode: PromoteMode = allBoards ? 'board' : hasComponent ? 'element' : 'component';
+      const defaultName = nodes.length === 1 ? nodes[0].name : stripDocumentSuffix(file.split('/').pop() ?? 'Untitled');
+      const summary = nodes.length === 1
+        ? `Selected: ${nodes[0].name}`
+        : `Selected: ${nodes.length} layers (${nodes.slice(0, 3).map(n => n.name).join(', ')}${nodes.length > 3 ? '…' : ''})`;
+      return (
+        <SendToCodeDialog
+          sourceFile={file}
+          nodeIds={nodes.map(n => n.id)}
+          defaultName={defaultName}
+          defaultMode={defaultMode}
+          summary={summary}
+          onClose={() => setPromoteIds(null)}
+        />
+      );
+    })()}
   </div>;
 }

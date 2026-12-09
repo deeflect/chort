@@ -132,3 +132,24 @@ it('keeps unrelated and unsafe metadata paths in place across starts', async () 
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+it('sets an empty or torn state.json aside and starts from the empty state', async () => {
+  const { createWorkspaceState } = await import('../src/core/workspace/state.ts');
+  const { readdir } = await import('node:fs/promises');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    for (const raw of ['', '{', 'null']) {
+      const dir = await mkdtemp(join(tmpdir(), 'chort-state-torn-'));
+      try {
+        await writeFile(join(dir, 'state.json'), raw);
+        const state = createWorkspaceState(dir, dir);
+        expect(await state.load()).toEqual({ opened: {}, agents: {} });
+        expect(state.get().codeTrust).toBeUndefined();
+        expect((await readdir(dir)).filter(name => name.startsWith('state.json.corrupt-'))).toHaveLength(1);
+        await state.update(next => { next.opened.a = 'now'; });
+        expect(JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')).opened).toEqual({ a: 'now' });
+        expect((await readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+      } finally { await rm(dir, { recursive: true, force: true }); }
+    }
+  } finally { warn.mockRestore(); }
+});

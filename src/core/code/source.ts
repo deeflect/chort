@@ -187,7 +187,10 @@ const TW_LEADING: Record<string, string> = {
   normal: 'leading-normal', '1': 'leading-none', '1.25': 'leading-tight', '1.375': 'leading-snug',
   '1.5': 'leading-normal', '1.625': 'leading-relaxed', '2': 'leading-loose',
 };
-const TEXT_NON_COLOR = /^text-(?:xs|sm|base|lg|xl|[2-9]xl|left|center|right|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip|\[\d+(?:\.\d+)?(?:px|rem|em)\])$/;
+// Tailwind v4 sizes may carry a /<leading> modifier (text-2xl/tight, text-[15px]/6).
+const TEXT_SIZE = String.raw`(?:xs|sm|base|lg|xl|[2-9]xl|\[\d+(?:\.\d+)?(?:px|rem|em)\]|\[length:[^\]]+\])(?:\/[\w.\[\]-]+)?`;
+const TEXT_SIZE_CLASS = new RegExp(`^text-${TEXT_SIZE}$`);
+const TEXT_NON_COLOR = new RegExp(`^text-(?:${TEXT_SIZE}|left|center|right|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip)$`);
 const FONT_NON_FAMILY = /^font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black|\[\d+\])$/;
 const BG_NON_COLOR = /^bg-(?:clip-|origin-|repeat|no-repeat|fixed|local|scroll|center|top|bottom|left|right|cover|contain|auto|gradient|linear|radial|conic)/;
 
@@ -229,7 +232,7 @@ function twRule(prop: string, raw: string): { clear: (token: string) => boolean;
       return { clear: t => t.startsWith('font-') && !FONT_NON_FAMILY.test(t), next };
     }
     case 'font-size':
-      return { clear: t => /^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[\d+(?:\.\d+)?(?:px|rem|em)\])$/.test(t), next: !v ? '' : TW_FONT_SIZE[v] ?? `text-${arb(v)}` };
+      return { clear: t => TEXT_SIZE_CLASS.test(t), next: !v ? '' : TW_FONT_SIZE[v] ?? `text-${arb(v)}` };
     case 'font-weight':
       return { clear: t => FONT_NON_FAMILY.test(t), next: !v ? '' : TW_WEIGHT[v] ?? `font-${arb(v)}` };
     case 'line-height':
@@ -282,7 +285,7 @@ export async function editStyle(root: string, source: string, options: { prop?: 
 
     const patchClasses = (existing: string) => {
       const { clear, next } = twRule(prop, value);
-      const list = existing.split(/\s+/).filter(Boolean).filter(t => t.includes(':') || !clear(t));
+      const list = existing.split(/\s+/).filter(Boolean).filter(t => /^[^[]*:/.test(t) || !clear(t)); // variant prefix (hover:), not a colon inside [length:...]
       if (next) list.push(next);
       return list.join(' ');
     };

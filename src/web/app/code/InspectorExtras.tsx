@@ -56,9 +56,29 @@ export function CheckTab({
   const usage = state.project?.systemUsage;
   const repeats = state.report?.coverage?.unregisteredRepeats ?? usage?.unregisteredRepeats ?? [];
   const unused = state.report?.coverage?.unusedItems ?? usage?.unusedItems ?? [];
-  const coverageTotal = repeats.length + unused.length;
+  const violations = state.report?.coverage?.layerViolations ?? usage?.layerViolations ?? [];
+  const orphans = state.report?.coverage?.orphanModules ?? usage?.orphanModules ?? [];
+  const coverageTotal = repeats.length + unused.length + violations.length + orphans.length;
   const componentsReport = state.report?.components ?? [];
   const componentsPassed = componentsReport.filter((c) => !c.errors.length && c.findings.every((f) => f.heuristic)).length;
+  const [copiedFix, copyFix] = useCopy();
+
+  const buildFixPrompt = () => {
+    const file = state.project?.file ?? 'this Code project';
+    const lines = [`Fix all Code Mode system/lint issues in ${file} bottom-up (Foundations -> ui/ -> components/ -> boards/) until \`chort code check\` returns ok: true:`];
+    if (state.report?.diagnostics) lines.push('', 'TypeScript errors:', state.report.diagnostics.trim());
+    if (state.report?.lint.length) {
+      lines.push('', 'Lint & architecture issues:');
+      for (const l of state.report.lint) lines.push(`- ${l.file}:${l.line} [${l.rule}] ${l.message ?? ''}`.trim());
+    } else if (coverageTotal > 0) {
+      lines.push('', 'System coverage issues:');
+      for (const v of violations) lines.push(`- ${v.file} [${v.rule}] imports ${v.target}`);
+      for (const r of repeats) lines.push(`- ${r.source} [unregistered-repeat] imported by ${r.usedBy.join(', ')}`);
+      for (const id of unused) lines.push(`- chort.json [unused-system-item] "${id}"`);
+      for (const f of orphans) lines.push(`- ${f} [orphan-module]`);
+    }
+    return lines.join('\n');
+  };
 
   return (
     <>
@@ -67,6 +87,11 @@ export function CheckTab({
           <Button icon={state.report ? RotateCcw : SearchCheck} disabled={!state.project?.trusted || state.checking} onClick={() => void state.check()}>
             {state.checking ? 'Checking…' : state.report ? 'Re-run check' : 'Run check'}
           </Button>
+          {((state.report && !state.report.ok) || coverageTotal > 0) && (
+            <Button icon={copiedFix ? Check : Copy} onClick={() => copyFix(buildFixPrompt())}>
+              {copiedFix ? 'Copied' : 'Fix prompt'}
+            </Button>
+          )}
         </div>
         {state.report && (
           <div className="code-health-list">
@@ -106,6 +131,26 @@ export function CheckTab({
             <p className="code-muted">All repeating UI files are registered and in use.</p>
           ) : (
             <div className="code-coverage-list">
+              {violations.map((v, idx) => (
+                <article key={`${v.file}:${v.target}:${idx}`} className="code-coverage-card is-warn">
+                  <div className="code-coverage-top">
+                    <span className="code-coverage-dot" aria-hidden />
+                    <strong>{v.rule === 'cross-board-import' ? 'Cross-board import' : 'Layer violation'}</strong>
+                    <CopySourceBtn text={v.file} />
+                  </div>
+                  <div className="code-coverage-path mono" title={`${v.file} -> ${v.target}`}>{v.file} → {v.target}</div>
+                </article>
+              ))}
+              {orphans.map((f) => (
+                <article key={f} className="code-coverage-card">
+                  <div className="code-coverage-top">
+                    <span className="code-coverage-dot is-muted" aria-hidden />
+                    <strong>Orphan module</strong>
+                    <CopySourceBtn text={f} />
+                  </div>
+                  <div className="code-coverage-path mono" title={f}>{f}</div>
+                </article>
+              ))}
               {repeats.map((r) => (
                 <article key={r.source} className="code-coverage-card is-warn">
                   <div className="code-coverage-top">
@@ -159,7 +204,7 @@ export function CheckTab({
               <p key={i}>
                 {l.rule}
                 <small className="mono">
-                  {l.file}:{l.line}
+                  {l.file}:{l.line}{l.message ? ` — ${l.message}` : ''}
                 </small>
               </p>
             ))}

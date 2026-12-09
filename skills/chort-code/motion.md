@@ -26,7 +26,7 @@ Each interactive primitive in `ui/` ships all four, plus selected/loading where 
 - **active:** small controls `active:scale-[0.97]`; rows and anything wider than ~240px take one surface step darker instead.
 - **focus-visible:** `focus-visible:outline-2 outline-offset-2 outline-ring`, instant, never transitioned. Never `focus:` alone, never `outline-none` without a replacement.
 - **disabled:** `disabled:text-muted-foreground disabled:pointer-events-none`, no hover. Say why next to it.
-A state change never moves layout: no border width, weight or padding that differs between states. Hit area at least 40px. Actions confirm where fired (copy cross-fades to a check, reverts after ~2s). Everything that opens closes by trigger, outside click and Esc.
+A state change never moves layout: no border width, weight or padding that differs between states. Hit area at least 40px (`check` flags targets under 24px as `cramped-target`). Actions confirm where fired (copy cross-fades to a check, reverts after ~2s). Everything that opens closes by trigger, outside click and Esc.
 
 ## 3. GPU only
 Animate `transform`, `opacity`, `clip-path`, colours. Never `width`, `height`, `top`, `left`, `margin`, `padding` (`chort code check` flags them). Use `transition-[transform,opacity]` or `transition-colors`, never `transition-all`. One exception: disclosures open with `grid-template-rows: 0fr` to `1fr`. Size changes in Motion use `layout`, which animates by transform.

@@ -12,6 +12,15 @@ import { UNLOAD_IDLE } from '../../shared/config.ts';
 type Stage = { apply: (doc: Doc, patches: Patch[], signal: AbortSignal) => Promise<void>; rollback: (inverse: Patch[]) => Promise<void>; mount?: (doc: Doc) => Promise<void>; commit?: (doc: Doc) => void; warm?: () => void; rekey?: (to: string) => Promise<void> | void; close?: () => Promise<void> };
 type Deps = { files: ReturnType<typeof createFiles>; state: ReturnType<typeof createWorkspaceState>; events: ReturnType<typeof createEvents>; worker?: (file: string, doc: Doc) => Promise<Stage>; onCommit?: (file: string, doc: Doc) => void; setTimer?: typeof setTimeout; clearTimer?: typeof clearTimeout };
 
+// An unreadable history index costs the checkpoint list, never the document; its snapshots stay on disk.
+async function loadHistory(history: ReturnType<typeof createHistory>, file: string) {
+  try { await history.load(); }
+  catch (error) {
+    if (!(error instanceof SyntaxError) && (error as Error).message !== 'Invalid history index') throw error;
+    console.warn(`chort opened ${file} without checkpoints; its history index is unreadable:`, (error as Error).message);
+  }
+}
+
 export function createOpenDocuments(deps: Deps) {
   const loaded = new Map<string, Promise<Awaited<ReturnType<typeof load>>>>();
   const ready = new Map<string, Awaited<ReturnType<typeof load>>>();
@@ -71,7 +80,7 @@ export function createOpenDocuments(deps: Deps) {
     let disk = makeDisk(file);
     const doc = await disk.load();
     let history = createHistory({ folder: deps.files.path(file) });
-    await history.load();
+    await loadHistory(history, file);
     let stage = await deps.worker?.(file, doc);
     store = createStore({ file, doc, stage, beforePublish: (previous, next, commit) => history.record(previous, next, commit), afterPublish: commit => {
       const doc = store.snapshot();
@@ -79,7 +88,8 @@ export function createOpenDocuments(deps: Deps) {
       deps.onCommit?.(currentFile, doc);
       deps.events.emit('commit', { file: currentFile, commit });
       deps.events.emit('history', { file: currentFile, ...store.can() });
-      deps.events.emit('files', {});
+      // Page and artboard counts change only with pages, whole nodes or a reparent; thumbnails announce their own 'files' after THUMB_DEBOUNCE.
+      if (commit.patches.some(({ path }) => !path.length || path[0] === 'pages' || path[0] === 'nodes' && (path.length === 2 || path[2] === 'parent'))) deps.events.emit('files', {});
     } });
     let stop = disk.watch();
     return {
@@ -98,7 +108,7 @@ export function createOpenDocuments(deps: Deps) {
       rebind: async (to: string) => {
         const prevFile = currentFile;
         const nextDisk = makeDisk(to, disk.baseline());
-        const nextHistory = createHistory({ folder: deps.files.path(to) }); await nextHistory.load();
+        const nextHistory = createHistory({ folder: deps.files.path(to) }); await loadHistory(nextHistory, to);
         let nextStage = stage;
         let createdStage = false;
         if (!stage?.rekey) { nextStage = await deps.worker?.(to, store.snapshot()); createdStage = true; }

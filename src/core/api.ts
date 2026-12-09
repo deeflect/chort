@@ -263,13 +263,17 @@ export function createApi(deps: Deps) {
         const anyEdit = a.anyEdit === true;
         // Immediate check against comments created after `since` so callers never miss feedback between turns.
         if (since) {
-          if (targetFile && isCodePath(targetFile) && deps.code) {
-            const threads = await deps.code.call('comments', { file: targetFile }) as { id: string; boardId: string; status: string; messages: { text: string; at: string }[] }[];
+          const codeHit = async (file: string) => {
+            const threads = await deps.code!.call('comments', { file }) as { id: string; boardId: string; status: string; messages: { text: string; at: string }[] }[];
             for (const t of threads) {
               if (t.status !== 'open') continue;
               const msg = t.messages.find(m => m.at > since);
-              if (msg) return { body: { timedOut: false, event: t.messages.length > 1 ? 'reply' : 'comment', file: targetFile, threadId: t.id, boardId: t.boardId, text: msg.text, at: msg.at } };
+              if (msg) return { timedOut: false, event: t.messages.length > 1 ? 'reply' : 'comment', file, threadId: t.id, boardId: t.boardId, text: msg.text, at: msg.at };
             }
+          };
+          if (targetFile && isCodePath(targetFile) && deps.code) {
+            const hit = await codeHit(targetFile);
+            if (hit) return { body: hit };
           } else {
             const filesToCheck = targetFile ? [targetFile] : deps.open.list();
             for (const f of filesToCheck) {
@@ -282,11 +286,15 @@ export function createApi(deps: Deps) {
                 if (msg) return { body: { timedOut: false, event: c.messages.length > 1 ? 'reply' : 'comment', file: f, commentId: c.id, nodeId: c.nodeId, author: msg.author.name, text: msg.text, at: msg.at } };
               }
             }
+            if (!targetFile && deps.code) for (const f of (await deps.files.list()).filter(x => x.kind === 'code')) {
+              const hit = await codeHit(f.file).catch(() => undefined); // untrusted bundles have no readable comments
+              if (hit) return { body: hit };
+            }
           }
         }
         if (signal?.aborted) throw signal.reason ?? Error('Aborted');
         const hit = await new Promise<Record<string, unknown>>((resolve, reject) => {
-          const cleanup = () => { offCommit(); offCode(); clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+          const cleanup = () => { offCommit(); offCode(); offCodeEdit(); clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
           const done = (payload: Record<string, unknown>) => { cleanup(); resolve(payload); };
           const onAbort = () => { cleanup(); reject(signal?.reason ?? Error('Aborted')); };
           const timer = setTimeout(() => done({ timedOut: true }), timeoutMs);
@@ -311,6 +319,10 @@ export function createApi(deps: Deps) {
           const offCode = deps.events!.on('codeComment', ev => {
             if (targetFile && ev.file !== targetFile) return;
             done({ timedOut: false, event: ev.kind, file: ev.file, threadId: ev.threadId, boardId: ev.boardId, text: ev.text, at: ev.at });
+          });
+          const offCodeEdit = deps.events!.on('codeEdit', ev => {
+            if (!anyEdit || (targetFile && ev.file !== targetFile)) return;
+            done({ timedOut: false, event: 'edit', file: ev.file, kind: ev.kind, at: ev.at });
           });
         });
         return { body: hit };

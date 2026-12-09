@@ -13,6 +13,7 @@ const safe = (id: string) => id !== '__proto__' && id !== 'constructor' && id !=
 const GENERIC_MEDIA_NAMES = new Set(['Image', 'Video', 'SVG']);
 const message = ({ author, text, at, attachments }: { author: Actor; text: string; at: string; attachments?: Attachment[] }) => ({ author, text, at, ...(attachments && { attachments }) });
 export const unknownNode = (id: string) => `Unknown node ${id}. Ids change after a delete or a replace; find the node with find_nodes or get_tree_summary.`;
+export const unknownComment = (id: string) => `Unknown comment thread: ${id}. Comments on deleted or replaced nodes are removed automatically; call list_comment_threads to see open threads.`;
 export const foreignId = (id: string) => `Id ${id} is outside the replaced node: a replace may reuse only the ids of its target and the target's descendants, and other writes take no ids.`;
 const need = <T>(map: Record<string, T>, id: string, missing = (id: string) => `Unknown id: ${id}`): T => {
   if (!safe(id) || !own(map, id)) throw new Error(missing(id));
@@ -116,7 +117,7 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
       const target = need(doc.nodes, op.args.target, unknownNode);
       const inPlace = target.type !== 'frame' && op.args.nodes.length === 1 && !op.args.nodes[0].id;
       const root = op.args.nodes.length === 1 && (op.args.nodes[0].id === target.id || inPlace) ? op.args.nodes[0] : null;
-      if (!root && target.type !== 'frame') throw Error('Replace target must be a frame');
+      if (!root && target.type !== 'frame') throw Error('Replace target must be a frame (or pass a single root element to replace a non-frame node in place)');
       const old = new Set(descendants(doc, target.id, getIndex()).slice(1));
       const planned = new Map<string, { input: NewNode; parent: string; order: string }>();
       const seenInput = new Set<string>([target.id]);
@@ -540,13 +541,13 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
       if (!onPage) mark(result, op.args.nodeId);
       break;
     }
-    case 'replyComment': need(doc.comments, op.args.id).messages.push(message(op.args)); break;
+    case 'replyComment': need(doc.comments, op.args.id, unknownComment).messages.push(message(op.args)); break;
     case 'setCommentStatus': {
-      const comment = need(doc.comments, op.args.id);
+      const comment = need(doc.comments, op.args.id, unknownComment);
       comment.status = op.args.status; comment.resolvedBy = op.args.status === 'resolved' ? op.args.actor : undefined;
       break;
     }
-    case 'deleteComment': need(doc.comments, op.args.id); delete doc.comments[op.args.id]; break;
+    case 'deleteComment': need(doc.comments, op.args.id, unknownComment); delete doc.comments[op.args.id]; break;
     case 'restoreCheckpoint': {
       const target = op.args.doc;
       for (const field of ['pages', 'dividers', 'nodes', 'tokens', 'tokenMeta', 'comments'] as const) {
