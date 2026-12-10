@@ -23,4 +23,9 @@ export class ClientMirror {
     this.rev = 0;
     this.renderer.clear();
   }
+  dispose(): void {
+    this.file = '';
+    this.rev = 0;
+    this.renderer.dispose();
+  }
 }

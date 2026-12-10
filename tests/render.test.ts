@@ -460,3 +460,118 @@ describe('renderer patches', () => {
     expect(result).toEqual({ idleQueued: 0, workingQueued: 1, stillWorking: 1, hiddenQueued: 0, resumedQueued: 1, settledIdleQueued: 0 });
   });
 });
+
+describe('render and check performance paths', () => {
+  it('scoped check returns exactly the full check filtered to the requested nodes', async () => {
+    const node = (id: string, parent: string, order: string, styles: [string, string][], extra: object = {}) => ({ id, type: 'frame', name: id, parent, order, styles, ...extra });
+    const text = (id: string, parent: string, order: string, styles: [string, string][]) => node(id, parent, order, styles, { type: 'text', text: id });
+    const cell = (id: string, parent: string, order: string) => node(id, parent, order, [['width', '40px'], ['height', '20px'], ['flex-shrink', '0']]);
+    const doc = {
+      schema: 2, nextId: 100, pages: { p: { id: 'p', name: 'Page', order: 'a', background: '#fff' } }, dividers: {}, tokens: {}, tokenMeta: {}, comments: {},
+      nodes: {
+        board: node('board', 'p', 'a', [['width', '400px'], ['height', '300px'], ['background', '#ffffff'], ['display', 'flex'], ['flex-direction', 'column']]),
+        tiny: text('tiny', 'board', 'a', [['font-size', '10px'], ['color', '#000000']]),
+        pale: text('pale', 'board', 'b', [['font-size', '16px'], ['color', '#cccccc']]),
+        wide: text('wide', 'board', 'c', [['font-size', '16px'], ['white-space', 'nowrap'], ['width', '30px'], ['overflow', 'visible'], ['color', '#000000']]),
+        fine: text('fine', 'board', 'd', [['font-size', '16px'], ['color', '#000000']]),
+        ...Object.fromEntries([0, 1, 2].flatMap(row => {
+          const id = `row${row}`;
+          return [[id, node(id, 'board', `e${row}`, [['display', 'flex'], ['padding-left', row === 2 ? '3px' : '0px']])], [`${id}a`, cell(`${id}a`, id, 'a')], [`${id}b`, cell(`${id}b`, id, 'b')]];
+        })),
+      },
+    };
+    const result = await page.evaluate(async ({ doc }) => {
+      window.chortWorker.mount(doc as never);
+      const full = window.chortWorker.check('board').issues;
+      const key = (issues: { nodeId: string; rule: string; message: string }[]) => issues.map(issue => `${issue.nodeId}|${issue.rule}|${issue.message}`);
+      const scoped = (ids: string[]) => key(window.chortWorker.check('board', undefined, undefined, ids).issues);
+      const cases = [['tiny'], ['pale'], ['wide'], ['fine'], ['row2a', 'row2b'], ['row0a'], ['tiny', 'row2a', 'board'], ['missing']];
+      return { rules: [...new Set(full.map(issue => issue.rule))], cases: cases.map(ids => ({ ids, scoped: scoped(ids), expected: key(full.filter(issue => ids.includes(issue.nodeId))) })), all: key(window.chortWorker.check('board').issues).length === key(full).length };
+    }, { doc });
+    expect(result.rules).toEqual(expect.arrayContaining(['tiny-text', 'contrast', 'lanes']));
+    for (const entry of result.cases) expect(entry.scoped, entry.ids.join()).toEqual(entry.expected);
+    expect(result.cases.some(entry => entry.expected.length > 0)).toBe(true);
+    expect(result.all).toBe(true);
+  });
+
+  it('reconciles only touched parents and fresh subtrees yet matches a fresh mount', async () => {
+    const store = createStore({ file: 'test.chort', doc: emptyDoc() });
+    await store.commit(human, 't', { name: 'addPage', args: { name: 'Page' } });
+    const pageId = Object.keys(store.snapshot().pages)[0];
+    const frame = (name: string, children: object[] = []) => ({ type: 'frame', name, styles: [], children });
+    const [board] = (await store.commit(human, 't', { name: 'insertNodes', args: { parent: pageId, nodes: [{ type: 'frame', name: 'Board', styles: [['width', '300px'], ['height', '300px']], children: [
+      frame('A', [frame('a1', [frame('a1x')]), frame('a2')]), frame('B', [frame('b1'), { type: 'text', name: 'T', styles: [], text: 't' }]), frame('C', [frame('c1')])] }] } } as never)).created;
+    const doc: Doc = store.snapshot();
+    const named = (name: string) => Object.values(doc.nodes).find(node => node.name === name)!.id;
+    const ids = Object.fromEntries(['A', 'B', 'C', 'a1', 'a1x', 'a2', 'b1', 'T', 'c1'].map(name => [name, named(name)]));
+    const patches = async (op: object) => (await store.commit(human, 't', op as never)).patches;
+    const style = await patches({ name: 'setStyles', args: { ids: [ids.A], set: [['background', 'red']] } });
+    const reorder = await patches({ name: 'moveNodes', args: { ids: [ids.B], parent: board, before: ids.A } });
+    const reparent = await patches({ name: 'moveNodes', args: { ids: [ids.a1], parent: ids.C } });
+    const nested = await patches({ name: 'insertNodes', args: { parent: ids.c1, nodes: [frame('n1', [frame('n2')])] } });
+    // Type change: the text node becomes a frame that gains a child in the same apply.
+    const retype = [
+      { op: 'replace', path: ['nodes', ids.T], value: { id: ids.T, type: 'frame', name: 'T', parent: ids.B, order: doc.nodes[ids.T].order, styles: [] } },
+      { op: 'add', path: ['nodes', 'tc'], value: { id: 'tc', type: 'frame', name: 'tc', parent: ids.T, order: 'a', styles: [] } },
+    ];
+    const result = await page.evaluate(async ({ doc, board, ids, steps }) => {
+      const { Renderer } = await (new Function('return import("/render/apply.ts")'))();
+      const container = document.createElement('div'); document.body.append(container);
+      const spare = document.createElement('div'); document.body.append(spare);
+      const renderer = new Renderer(container), fresh = new Renderer(spare);
+      const sig = (el: HTMLElement): unknown => [el.dataset.nodeId, el.tagName, el.style.cssText, Array.from(el.children).filter(child => (child as HTMLElement).dataset.nodeId).map(child => sig(child as HTMLElement))];
+      const calls: string[] = [];
+      const reconcile = renderer.reconcile.bind(renderer);
+      renderer.reconcile = (id: string) => { calls.push(id); reconcile(id); };
+      try {
+        renderer.mount(doc);
+        const a1x = renderer.element(ids.a1x), a1 = renderer.element(ids.a1);
+        const out: { step: string; calls: string[]; same: boolean }[] = [];
+        for (const [step, patches] of Object.entries(steps) as [string, never][]) {
+          calls.length = 0;
+          renderer.apply(patches);
+          fresh.mount(renderer.doc);
+          out.push({ step, calls: [...calls], same: JSON.stringify(sig(renderer.element(board)!)) === JSON.stringify(sig(fresh.element(board)!)) });
+        }
+        return { out, kept: renderer.element(ids.a1) === a1 && renderer.element(ids.a1x) === a1x && a1!.isConnected, retyped: renderer.element(ids.T)?.tagName, retypedKids: Array.from(renderer.element(ids.T)!.children).map(el => (el as HTMLElement).dataset.nodeId) };
+      } finally { renderer.clear(); fresh.clear(); container.remove(); spare.remove(); }
+    }, { doc, board, ids, steps: { style, reorder, reparent, retype, nested } });
+    for (const step of result.out) expect(step.same, step.step).toBe(true);
+    const calls = Object.fromEntries(result.out.map(step => [step.step, step.calls]));
+    const untouched = (step: string, ...names: string[]) => { for (const name of names) expect(calls[step], `${step} must not reconcile ${name}`).not.toContain(ids[name]); };
+    untouched('style', 'a1', 'a1x', 'a2', 'b1', 'c1');
+    untouched('reorder', 'a1', 'a1x', 'a2', 'b1', 'c1');
+    untouched('reparent', 'a1x', 'a2', 'b1');
+    untouched('nested', 'a2', 'b1', 'A');
+    expect(result.kept).toBe(true);
+    expect(result.retyped).toBe('DIV');
+    expect(result.retypedKids).toEqual(['tc']);
+  });
+
+  it('keeps the shader context across Renderer.clear() and releases it on dispose()', async () => {
+    const result = await page.evaluate(async () => {
+      const { Renderer } = await (new Function('return import("/render/apply.ts")'))();
+      const container = document.createElement('div'); document.body.append(container);
+      const renderer = new Renderer(container);
+      const doc = { schema: 2, nextId: 5, pages: { p: { id: 'p', name: 'P', order: 'a', background: '#fff' } }, dividers: {}, tokens: {}, tokenMeta: {}, comments: {},
+        nodes: { b: { id: 'b', type: 'frame', name: 'b', parent: 'p', order: 'a', styles: [['width', '40px'], ['height', '40px']], shader: { kind: 'mesh', colors: ['#000000', '#ffffff'], speed: 0, scale: 1 } } } };
+      try {
+        renderer.mount(doc);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const painter = renderer.shaders;
+        const gl = painter.gl;
+        if (!gl) return { gl: false };
+        const program = painter.programs.size;
+        renderer.clear();
+        const afterClear = { sameGl: painter.gl === gl, programs: painter.programs.size === program, entries: painter.entries.size };
+        renderer.mount(doc);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const remounted = painter.gl === gl;
+        renderer.dispose();
+        return { gl: true, program, afterClear, remounted, afterDispose: { gl: painter.gl, programs: painter.programs.size, entries: painter.entries.size } };
+      } finally { renderer.clear(); container.remove(); }
+    });
+    console.info(`shader context reuse ${result.gl ? 'tested' : 'untested: no WebGL in this browser'}`);
+    if (result.gl) expect(result).toEqual({ gl: true, program: 1, afterClear: { sameGl: true, programs: true, entries: 0 }, remounted: true, afterDispose: { gl: null, programs: 0, entries: 0 } });
+  });
+});

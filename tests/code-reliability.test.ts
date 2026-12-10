@@ -440,7 +440,9 @@ it('retries 504 Outdated Optimize Dep, prunes orphan board thumbs, refreshes thu
 
     // check inspects both desktop + mobile viewports AND system.elements.
     const report = await code.call('check', { file }) as { ok: boolean; boards: { boardId: string; findings: { rule: string; detail: string }[] }[]; elements?: { elementId: string; errors: string[] }[] };
-    expect(checked).toEqual(['/__board/home@1440x900', '/__board/home@390x844', '/__element/btn@960x320']);
+    // Items are inspected concurrently (call order varies); each board's viewports stay serial and results keep manifest order.
+    expect([...checked].sort()).toEqual(['/__board/home@1440x900', '/__board/home@390x844', '/__element/btn@960x320']);
+    expect(checked.indexOf('/__board/home@1440x900')).toBeLessThan(checked.indexOf('/__board/home@390x844'));
     expect(report.ok).toBe(false);
     expect(report.boards[0].findings).toEqual([{ rule: 'horizontal-overflow', detail: 'html (390x844)' }]);
     expect(report.elements).toEqual([{ elementId: 'btn', errors: ['Element exploded'], findings: [] }]);

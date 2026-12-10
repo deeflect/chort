@@ -6,9 +6,17 @@ import { systemIssues } from '../../shared/system.ts';
 import { isSystemFontFamily } from '../../shared/font-family.ts';
 
 let paint: CanvasRenderingContext2D | null | undefined;
+const resolved = new Map<string, [number, number, number, number] | null>(); // canvas readback is slow; computed colors repeat across nodes
 function color(value: string): [number, number, number, number] | null {
   const match = value.match(/^rgba?\((\d+)[, ]+(\d+)[, ]+(\d+)(?:[, /]+([\d.]+))?\)$/);
   if (match) return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+  if (resolved.has(value)) return resolved.get(value)!;
+  const out = readback(value);
+  if (resolved.size > 512) resolved.clear();
+  resolved.set(value, out);
+  return out;
+}
+function readback(value: string): [number, number, number, number] | null {
   // Chromium keeps oklch(), lab(), color() and friends in computed styles; one sRGB canvas pixel resolves them.
   if (paint === undefined) { const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1; paint = canvas.getContext('2d', { willReadFrequently: true }); }
   if (!paint) return null;
@@ -145,7 +153,8 @@ export function createColorNormalizer(ctx: CanvasRenderingContext2D | OffscreenC
   };
 }
 
-function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<string, string[]>): DesignReport {
+function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<string, string[]>, only?: string[]): DesignReport {
+  const onlySet = only ? new Set(only) : null;
   const issues: DesignIssue[] = [];
   const root = renderer.doc.nodes[rootId];
   if (!root) return { issues: [{ rule: 'overflow', nodeId: rootId, message: 'Node not found' }] };
@@ -168,6 +177,7 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
   let scrolled = false;
   const artboard = (node: Node) => { let current = node; while (renderer.doc.nodes[current.parent]) current = renderer.doc.nodes[current.parent]; return current; };
   for (const node of members) {
+    if (onlySet && !onlySet.has(node.id)) continue;
     const element = renderer.element(node.id), box = rect(renderer, node.id);
     if (!element || !box) continue;
     const css = getComputedStyle(element);
@@ -232,6 +242,7 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
     const rows = members.filter(node => node.parent === id && node.type === 'frame').sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
     if (rows.length < 3) continue;
     const children = rows.map(row => members.filter(node => node.parent === row.id).sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
+    if (onlySet && !children.some(row => row.some(cell => onlySet.has(cell.id)))) continue; // lanes only flag cells
     // Lanes need like rows stacked top to bottom: the same cell count, with the same cell type in each column.
     const boxes = rows.map(row => rect(renderer, row.id));
     if (boxes.some((box, index) => !box || index > 0 && box.y < boxes[index - 1]!.y + boxes[index - 1]!.height - 1)) continue;
@@ -253,11 +264,11 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
     }
   }
   if (scrolled && typeof window !== 'undefined') window.scrollTo(0, 0);
-  return { issues };
+  return { issues: onlySet ? issues.filter(issue => onlySet.has(issue.nodeId)) : issues };
 }
 
-export function check(renderer: Renderer, rootId: string, platformFonts?: Record<string, string[]>, widths?: number[]): DesignReport {
-  if (!widths?.length) return checkOnce(renderer, rootId, platformFonts);
+export function check(renderer: Renderer, rootId: string, platformFonts?: Record<string, string[]>, widths?: number[], only?: string[]): DesignReport {
+  if (!widths?.length) return checkOnce(renderer, rootId, platformFonts, only);
   if (!renderer.doc.nodes[rootId]) return { issues: [{ rule: 'overflow', nodeId: rootId, message: 'Node not found' }] };
   const host = renderer.hosts?.get(rootId) ?? (typeof document !== 'undefined' ? document.querySelector<HTMLElement>(`[data-artboard-id="${CSS.escape(rootId)}"]`) : null);
   const inner = renderer.element(rootId) ?? host?.shadowRoot?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(rootId)}"]`) ?? null;
@@ -276,7 +287,7 @@ export function check(renderer: Renderer, rootId: string, platformFonts?: Record
       if (inner) inner.style.width = `${width}px`;
       if (host) void host.offsetWidth;
       if (inner) void inner.offsetWidth;
-      for (const issue of checkOnce(renderer, rootId, platformFonts).issues) {
+      for (const issue of checkOnce(renderer, rootId, platformFonts, only).issues) {
         issues.push({ ...issue, width, message: `[${width}px] ${issue.message}` });
       }
     }

@@ -12,6 +12,11 @@ export const MAX_EXPANDED_HEIGHT = 8000;
 
 export const sameAnchor = (a: Omit<Target, 'boardId'>, b: Omit<Target, 'boardId'>) =>
   a.source === b.source && (a.instanceHint ?? 0) === (b.instanceHint ?? 0);
+// Canvas references are 1x renders: draw them at their own width so a 390px view never squashes a 1280px frame.
+export function referenceOverlay(naturalWidth: number | undefined, viewWidth: number, scale: number) {
+  const width = naturalWidth || viewWidth;
+  return { width: width * scale, note: width !== viewWidth ? `Reference is ${width}px; this view is ${viewWidth}px` : undefined };
+}
 export const sourceLabel = (source: string) => source.split('/').at(-1) ?? source;
 export const flowName = (b: Board) => b.group?.trim() || 'Boards';
 export function flows(boards: Board[]) {

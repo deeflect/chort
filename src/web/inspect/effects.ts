@@ -206,7 +206,13 @@ export const effectProperty = (row: EffectRow) => row.type === 'raw' ? row.value
 export function removeEffect(node: Node, key: string): SetStylesArgs {
   const row = find(node, key);
   const off = [...(node.off ?? [])];
-  if (row.type === 'raw' || row.type === 'text-shadow' && !row.on) {
+  if (row.type === 'text-shadow' && !row.on) {
+    const [, offIndex, layerIndex] = key.split(':').map(Number), hidden = off[offIndex], layers = splitLayers(hidden[1]);
+    layers.splice(layerIndex, 1);
+    if (layers.length) off[offIndex] = [hidden[0], layers.join(', ')]; else off.splice(offIndex, 1);
+    return writeArgs(node, [], [], off);
+  }
+  if (row.type === 'raw') {
     if (!row.on) off.splice(Number(key.split(':')[1]), 1);
     return writeArgs(node, [], row.on ? [effectProperty(row)] : [], off);
   }

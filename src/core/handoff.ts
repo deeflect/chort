@@ -6,6 +6,9 @@ import { mainOf } from '../shared/states.ts';
 import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss } from '../shared/tokens.ts';
 import { unknownNode } from './doc/ops.ts';
 
+// A note's later lines stay inside its Markdown bullet.
+const indent = (note: string) => note.replace(/\r?\n/g, '\n  ');
+
 export type HandoffFormat = 'inline-styles' | 'tailwind' | 'shadcn';
 export type HandoffInput = {
   doc: Doc; nodeId: string; file: string; fileId: string; rev: number; jsx: string; exportedAt: string;
@@ -223,9 +226,9 @@ export async function buildHandoff(input: HandoffInput) {
     '',
     '## Notes from the designer',
     'Treat each note as a requirement for the node it names.',
-    ...(systemPage?.note ? [`- Page "${systemPage.name}" (system rules): ${systemPage.note}`] : []),
-    ...(page?.note ? [`- Page "${page.name}": ${page.note}`] : []),
-    ...notes.map(item => `- ${item.name} (\`${item.id}\`): ${item.note}`),
+    ...(systemPage?.note ? [`- Page "${systemPage.name}" (system rules): ${indent(systemPage.note)}`] : []),
+    ...(page?.note ? [`- Page "${page.name}": ${indent(page.note)}`] : []),
+    ...notes.map(item => `- ${item.name} (\`${item.id}\`): ${indent(item.note)}`),
     ...(!systemPage?.note && !page?.note && !notes.length ? ['- None.'] : []),
     '',
     '## Fonts to load',
@@ -327,9 +330,9 @@ export async function buildBatchHandoff(input: BatchHandoffInput) {
   const brief = doc.brief?.trim();
   const tokensDesc = shadcn ? 'shadcn/ui Tailwind v4 `:root` + `@theme inline` tokens' : tailwind ? 'a Tailwind `@theme` block' : 'CSS custom properties';
   const noteLines: string[] = [
-    ...(systemPage?.note ? [`- Page "${systemPage.name}" (system rules): ${systemPage.note}`] : []),
-    ...[...pageNotes.values()].map(item => `- Page "${item.name}": ${item.note}`),
-    ...boards.flatMap(board => board.nodeNotes.map(item => `- ${board.name} → ${item.name} (\`${item.id}\`): ${item.note}`)),
+    ...(systemPage?.note ? [`- Page "${systemPage.name}" (system rules): ${indent(systemPage.note)}`] : []),
+    ...[...pageNotes.values()].map(item => `- Page "${item.name}": ${indent(item.note)}`),
+    ...boards.flatMap(board => board.nodeNotes.map(item => `- ${board.name} → ${item.name} (\`${item.id}\`): ${indent(item.note)}`)),
   ];
   const md = [
     `# Handoff: ${input.file} (${boards.length} ${boards.length === 1 ? 'board' : 'boards'})`,

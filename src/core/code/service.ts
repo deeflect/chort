@@ -10,13 +10,14 @@ import type { createWorkspaceState } from '../workspace/state.ts';
 import { isCodePath, stripDocumentSuffix } from '../../shared/document-path.ts';
 import { FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard, type LayoutRect } from '../../shared/layout.ts';
 import { firstPage } from '../../shared/pages.ts';
-import { reviewBoard, withReviewBrowser } from '../worker/code-board.ts';
+import { reviewBoard, stitchMatrix, withReviewBrowser } from '../worker/code-board.ts';
+import { diffBoardPng } from './drift.ts';
 import { createRuntimes } from './runtime.ts';
 import { identity, id as boardIdSchema, localFile, readManifest, stepsSchema, viewport } from './manifest.ts';
 import { comments, privateDir, selection } from './comments.ts';
 import { digest, editStyle, editText, editToken, parseAnchor, readTokens, replaceFile } from './source.ts';
 import { lintManifest, lintProjectArchitecture, lintSystemGraph, projectChecks, projectRevision, sortLintIssues } from './check.ts';
-import { systemUsageAnalyzer } from './graph.ts';
+import { linkedScope, systemUsageAnalyzer } from './graph.ts';
 import { portRefsForManifest, promoteToCode, updateOrigin } from './promote.ts';
 
 import type { Events } from '../events.ts';
@@ -37,6 +38,8 @@ export function webpSize(buf: Buffer): { width: number; height: number } | null 
   return null;
 }
 
+const rect = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
+type Rect = z.infer<typeof rect>;
 type Sanitizer = (file: string, items: { id: string; text?: string; svg?: string }[]) => Promise<Record<string, { text?: string; svg?: string }>>;
 type Exporter = { render: (file: string, nodeId: string, format: ExportFormat, scale: number) => Promise<{ bytes: Uint8Array; mime: string }> };
 type Deps = {
@@ -51,17 +54,28 @@ type Deps = {
   fontSource?: (family: string) => Promise<string | undefined>;
   importer?: ReturnType<typeof createImporter>;
   emitFiles?: () => void;
-  emitComment?: (event: Events['codeComment']) => void;
+  emitComment?: (event: Events['codeComment'] & { source?: string; fileHash?: string; edit?: { prop: string; from: string; to: string } }) => void;
+  emitSelection?: (event: { file: string; boardId: string; source: string; rect?: Rect; fileHash?: string; at: string }) => void;
   emitEdit?: (event: Events['codeEdit']) => void;
   runtime?: ReturnType<typeof createRuntimes>;
   reviewBoard?: typeof reviewBoard;
   thumbDelay?: number;
 };
+// Runs fn over items with at most `limit` in flight; results keep input order.
+async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i]); }
+  }));
+  return out;
+}
+
 export function createCode(deps: Deps) {
   const runtime = deps.runtime ?? createRuntimes(deps.parents), checks = projectChecks(), usage = systemUsageAnalyzer();
   const runReview = deps.reviewBoard ?? reviewBoard;
   const withBrowser: typeof withReviewBrowser = deps.reviewBoard ? fn => fn(undefined as never) : withReviewBrowser;
-  const picks = new Map<string,z.infer<typeof selection>>();
+  const picks = new Map<string,z.infer<typeof selection> & { rect?: Rect }>();
   const pending = new Map<string,Promise<unknown>>();
   const thumbTimers = new Map<string,ReturnType<typeof setTimeout>>();
   const thumbInFlight = new Map<string,Promise<void>>();
@@ -298,7 +312,8 @@ export function createCode(deps: Deps) {
       const result = await comments(dir,action,a);
       if ((action === 'comment' || action === 'reply') && result && !Array.isArray(result)) {
         const last = result.messages.at(-1);
-        if (last) deps.emitComment?.({ file, kind: action, threadId: result.id, boardId: result.boardId, text: last.text, at: last.at });
+        const fileHash = await localFile(root,parseAnchor(result.source).file).then(readFile).then(digest, () => undefined);
+        if (last) deps.emitComment?.({ file, kind: action, threadId: result.id, boardId: result.boardId, text: last.text, at: last.at, source: result.source, ...(fileHash && { fileHash }), ...(result.edit && { edit: result.edit }) });
       }
       return result;
     }
@@ -319,13 +334,18 @@ export function createCode(deps: Deps) {
     }
     if (action === 'selection') {
       if (a.source !== undefined) {
-        const pick = selection.parse(a);
+        const box = rect.optional().parse(a.rect);
+        const pick = { ...selection.parse(a), ...(box && { rect: box }) };
         await localFile(root,parseAnchor(pick.source).file);
         picks.set(stamp,pick);
       }
       const pick = picks.get(stamp);
       if (!pick) return null;
-      try { return { ...pick, hash: digest(await readFile(await localFile(root,parseAnchor(pick.source).file))) }; }
+      try {
+        const hash = digest(await readFile(await localFile(root,parseAnchor(pick.source).file)));
+        if (a.source !== undefined) deps.emitSelection?.({ file, boardId: pick.boardId, source: pick.source, ...(pick.rect && { rect: pick.rect }), fileHash: hash, at: new Date().toISOString() });
+        return { ...pick, hash };
+      }
       catch (e) {
         // The picked file was deleted or renamed: drop the stale pick instead of leaking its absolute path.
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
@@ -335,7 +355,7 @@ export function createCode(deps: Deps) {
     }
     if (action === 'origin') {
       if (!deps.open || !deps.assets) throw Error('Origin actions unavailable');
-      const parsed = z.object({ id: boardIdSchema, action: z.enum(['refresh', 'clear-seeded', 'unlink']) }).parse(a);
+      const parsed = z.object({ id: boardIdSchema, action: z.enum(['refresh', 'clear-seeded', 'unlink', 'diff']) }).parse(a);
       return updateOrigin({
         files: deps.files,
         open: deps.open(),
@@ -427,6 +447,7 @@ export function createCode(deps: Deps) {
         components: (manifest.system?.components ?? []).map(cmp => mountOf(cmp.id, 'component')),
       };
     }
+    let restart: Promise<void> | undefined;
     const isOutdatedDep = (msgs: string[]) => msgs.some(m => /Outdated Optimize Dep|HTTP 504\b/i.test(m));
     const reviewWithRetry = async (
       id: string,
@@ -437,8 +458,9 @@ export function createCode(deps: Deps) {
       sharedBrowser?: Parameters<typeof reviewBoard>[4],
       withThumb = true,
       fullPage = false,
+      audit = false,
     ) => {
-      const attempt = () => runReview(boardUrl(id, kind), view, steps, format, sharedBrowser, withThumb, fullPage, maxLongEdge);
+      const attempt = () => runReview(boardUrl(id, kind), view, steps, format, sharedBrowser, withThumb, fullPage, maxLongEdge, { ...(clip && { clip }), ...(audit && { audit }) });
       let res: Awaited<ReturnType<typeof reviewBoard>>;
       try { res = await attempt(); }
       catch (e) {
@@ -452,8 +474,9 @@ export function createCode(deps: Deps) {
           res = { errors: [(e as Error).message], findings: [], bytes: undefined, thumbnail: undefined, boardThumbnail: undefined };
         }
         if (isOutdatedDep(res.errors)) {
-          await runtime.stop(root);
-          ({ origin, bundle } = await runtime.start(root, dir, rootStamp, stamp));
+          // Concurrent inspections share one runner restart per call.
+          restart ??= runtime.stop(root).then(() => runtime.start(root, dir, rootStamp, stamp)).then(next => { ({ origin, bundle } = next); });
+          await restart;
           res = await attempt();
         }
       }
@@ -462,18 +485,20 @@ export function createCode(deps: Deps) {
     const rev = await projectRevision(root);
     const fullPage = z.boolean().optional().parse(a.fullPage) ?? false;
     const maxLongEdge = z.number().int().min(64).max(2400).optional().parse(a.maxLongEdge);
+    const clip = z.object({ x: z.number().nonnegative(), y: z.number().nonnegative(), width: z.number().positive(), height: z.number().positive() }).optional().parse(a.clip);
     const inspect = async (
       b: typeof manifest.boards[number],
       format?: 'png' | 'webp',
       sharedBrowser?: Parameters<typeof reviewBoard>[4],
       baseView = b.viewports[0],
+      audit = false,
     ) => {
       const view = viewport.parse({ ...baseView, ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) });
       if (a.state && !Object.hasOwn(b.states ?? {}, str('state'))) throw unknownState('board', b.states);
       const steps = stepsSchema.parse(a.steps ?? (a.state ? b.states![str('state')] : []));
       const isDefaultView = view.width === b.viewports[0].width && view.height === b.viewports[0].height;
-      const withThumb = Boolean(format) && isDefaultView && !fullPage && steps.length === 0;
-      return { ...await reviewWithRetry(b.id, 'board', view, steps, format, sharedBrowser, withThumb, fullPage), viewport: view, steps, withThumb };
+      const withThumb = Boolean(format) && isDefaultView && !fullPage && steps.length === 0 && !clip && !audit;
+      return { ...await reviewWithRetry(b.id, 'board', view, steps, format, sharedBrowser, withThumb, fullPage, audit), viewport: view, steps, withThumb };
     };
     const inspectSystem = async (
       item: NonNullable<NonNullable<typeof manifest.system>['elements']>[number] | NonNullable<NonNullable<typeof manifest.system>['components']>[number],
@@ -491,6 +516,29 @@ export function createCode(deps: Deps) {
       const targetId = board?.id ?? systemElement?.id ?? systemComponent?.id;
       if (!targetId) throw Error('Expected boardId');
       const format = z.enum(['png','webp']).parse(a.format ?? 'png');
+      const boardId = boardIdSchema.parse(targetId), prefix = `capture-${boardId}-`, cutoff = Date.now() - 86_400_000, cache = join(dir, '.cache');
+      for (const name of await readdir(cache).catch(() => [])) {
+        if (!name.startsWith(prefix)) continue;
+        const old = join(cache, name);
+        if ((await stat(old).then(s => s.isFile() ? s.mtimeMs : Infinity, () => Infinity)) < cutoff) await rm(old, { force: true }).catch(() => {});
+      }
+      if (z.boolean().optional().parse(a.matrix)) {
+        const item = (board ?? systemElement ?? systemComponent)!, kind = board ? 'board' : systemElement ? 'element' : 'component';
+        const states = ['default', ...Object.keys(item.states ?? {})].slice(0, 6);
+        const viewports = board ? board.viewports
+          : systemComponent ? (systemComponent.widths ?? [1280, 390]).map(w => ({ width: w, height: systemComponent.height ?? 320 }))
+          : [{ width: 960, height: systemElement!.height ?? 320 }];
+        const pairs = states.flatMap(state => viewports.map(view => ({ state, view })));
+        const sheet = await withBrowser(async browser => stitchMatrix(await pool(pairs, 3, async ({ state, view }) => {
+          const res = await reviewWithRetry(item.id, kind, view, state === 'default' ? [] : item.states![state], 'png', browser, false, fullPage);
+          if (res.errors.length || !res.bytes) throw Error(`[${state} ${view.width}x${view.height}] ${res.errors.join('\n') || 'No capture'}`);
+          // PNG IHDR holds the real tile size (fullPage/maxLongEdge change it).
+          const png = Buffer.from(res.bytes);
+          return { label: `${state} · ${view.width}x${view.height}`, bytes: res.bytes, width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+        }), format, browser));
+        const path = await writeCacheFile(dir, `${prefix}matrix.${format}`, sheet.bytes);
+        return { path, rev, boardId: targetId, matrix: { states, viewports }, mime: 'image/'+format, ...(a.inline === true && { data: Buffer.from(sheet.bytes).toString('base64') }) };
+      }
       const result = board
         ? await inspect(board, format)
         : systemElement
@@ -502,72 +550,87 @@ export function createCode(deps: Deps) {
         await writeThumb(dir, boardThumbnail ?? thumbnail, board.id);
         if (board.id === manifest.boards[0]?.id || !await hasThumb(dir)) await writeThumb(dir, thumbnail);
       }
-      const boardId = boardIdSchema.parse(targetId), prefix = `capture-${boardId}-`, cutoff = Date.now() - 86_400_000, cache = join(dir, '.cache');
-      for (const name of await readdir(cache).catch(() => [])) {
-        if (!name.startsWith(prefix)) continue;
-        const old = join(cache, name);
-        if ((await stat(old).then(s => s.isFile() ? s.mtimeMs : Infinity, () => Infinity)) < cutoff) await rm(old, { force: true }).catch(() => {});
-      }
-      const suffix = `${shotView.width}x${shotView.height}${a.state ? '-' + boardIdSchema.parse(a.state) : ''}${fullPage ? '-full' : ''}`;
+      const suffix = `${shotView.width}x${shotView.height}${a.state ? '-' + boardIdSchema.parse(a.state) : ''}${fullPage ? '-full' : ''}${clip ? '-clip' : ''}`;
       const path = await writeCacheFile(dir, `${prefix}${suffix}.${format}`, bytes!);
-      return { path, rev, boardId: targetId, viewport: shotView, steps, mime: 'image/'+format, ...(fullPage && { fullPage: true }), ...(a.inline === true && { data: Buffer.from(bytes!).toString('base64') }) };
+      return { path, rev, boardId: targetId, viewport: shotView, steps, mime: 'image/'+format, ...(fullPage && { fullPage: true }), ...(clip && { clip }), ...(a.inline === true && { data: Buffer.from(bytes!).toString('base64') }) };
     }
-    const { diagnostics, lint: rawLint, sources } = await checks(root, rev);
+    const { diagnostics, lint: rawLint, sources: allSources } = await checks(root, rev);
+    const scope = manifest.linkedRoot ? await linkedScope(root, manifest) : undefined;
+    const sources = scope ? new Map([...allSources].filter(([name]) => scope.has(name))) : allSources;
     const allEntries = [...manifest.boards, ...(manifest.system?.elements ?? []), ...(manifest.system?.components ?? [])];
     const seededEntries = allEntries.filter(item => item.origin?.seeded);
     const seededModules = new Set(seededEntries.map(item => item.module));
     const seeded = seededEntries.map(item => item.id);
     const systemUsage = await usage(root, manifest, rev).catch(() => undefined);
     const lint = sortLintIssues([
-      ...rawLint.filter(item => !seededModules.has(item.file)),
+      ...rawLint.filter(item => !seededModules.has(item.file) && (!scope || scope.has(item.file))),
       ...lintManifest(manifest),
       ...lintSystemGraph(systemUsage, seeded),
       ...lintProjectArchitecture(sources, manifest, seededModules),
     ]);
-    const boards: { boardId: string; errors: string[]; findings: Awaited<ReturnType<typeof reviewBoard>>['findings'] }[] = [];
-    const elements: { elementId: string; errors: string[]; findings: Awaited<ReturnType<typeof reviewBoard>>['findings'] }[] = [];
-    const components: { componentId: string; errors: string[]; findings: Awaited<ReturnType<typeof reviewBoard>>['findings'] }[] = [];
+    type Findings = Awaited<ReturnType<typeof reviewBoard>>['findings'];
     const hasSpecificTarget = Boolean(board || systemElement || systemComponent);
     const targets = board ? [board] : hasSpecificTarget ? [] : manifest.boards;
     const elementTargets = systemElement ? [systemElement] : !hasSpecificTarget && !a.state && !a.steps ? (manifest.system?.elements ?? []) : [];
     const componentTargets = systemComponent ? [systemComponent] : !hasSpecificTarget && !a.state && !a.steps ? (manifest.system?.components ?? []) : [];
     const explicitSize = a.width !== undefined || a.height !== undefined;
-    if (targets.length || elementTargets.length || componentTargets.length) await withBrowser(async browser => {
-      for (const b of targets) {
-        const views = explicitSize ? [b.viewports[0]] : b.viewports;
-        const allErrors: string[] = [];
-        const allFindings: Awaited<ReturnType<typeof reviewBoard>>['findings'] = [];
-        for (let i = 0; i < views.length; i++) {
-          const v = views[i], tag = views.length > 1 && i > 0 ? `[${v.width}x${v.height}] ` : '';
-          try {
-            const { errors, findings } = await inspect(b, undefined, browser, v);
-            for (const e of errors) allErrors.push(tag + e);
-            for (const f of findings) allFindings.push(tag ? { ...f, detail: `${f.detail} (${v.width}x${v.height})` } : f);
-          } catch (e) { allErrors.push(tag + (e as Error).message); }
-        }
-        boards.push({ boardId: b.id, errors: allErrors, findings: allFindings });
-      }
-      for (const el of elementTargets) {
+    // Each job inspects one item's views serially; up to 3 items run at once in the shared browser.
+    const sweep = async (views: { tag: string; detail: string; run: () => Promise<{ errors: string[]; findings: Findings }> }[]) => {
+      const errors: string[] = [], findings: Findings = [];
+      for (const v of views) {
         try {
-          const { errors, findings } = await inspectSystem(el, 'element', { width: 960, height: el.height ?? 320 }, undefined, browser);
-          elements.push({ elementId: el.id, errors, findings });
-        } catch (e) { elements.push({ elementId: el.id, errors: [(e as Error).message], findings: [] }); }
+          const res = await v.run();
+          for (const e of res.errors) errors.push(v.tag + e);
+          for (const f of res.findings) findings.push(v.tag ? { ...f, detail: `${f.detail} ${v.detail}` } : f);
+        } catch (e) { errors.push(v.tag + (e as Error).message); }
       }
-      for (const cmp of componentTargets) {
-        const widths = explicitSize ? [cmp.widths?.[0] ?? 1280] : (cmp.widths ?? [1280, 390]);
-        const h = cmp.height ?? 320;
-        const allErrors: string[] = [];
-        const allFindings: Awaited<ReturnType<typeof reviewBoard>>['findings'] = [];
-        for (let i = 0; i < widths.length; i++) {
-          const w = widths[i], tag = widths.length > 1 ? `[${w}px] ` : '';
-          try {
-            const { errors, findings } = await inspectSystem(cmp, 'component', { width: w, height: h }, undefined, browser);
-            for (const e of errors) allErrors.push(tag + e);
-            for (const f of findings) allFindings.push(tag ? { ...f, detail: `${f.detail} (${w}px)` } : f);
-          } catch (e) { allErrors.push(tag + (e as Error).message); }
-        }
-        components.push({ componentId: cmp.id, errors: allErrors, findings: allFindings });
-      }
+      return { errors, findings };
+    };
+    let boards: { boardId: string; errors: string[]; findings: Findings; portDrift?: { diffPct: number; worstRegion?: { x: number; y: number; width: number; height: number } } }[] = [];
+    const readPortRef = async (portId: string) => {
+      const path = join(dir, '.chort-port', boardIdSchema.parse(portId), 'screenshot.png');
+      return realpath(path).then(real => real === path ? readFile(path) : undefined, () => undefined);
+    };
+    let elements: { elementId: string; errors: string[]; findings: Findings }[] = [];
+    let components: { componentId: string; errors: string[]; findings: Findings }[] = [];
+    if (targets.length || elementTargets.length || componentTargets.length) await withBrowser(async browser => {
+      const jobs: (() => Promise<{ errors: string[]; findings: Findings }>)[] = [
+        ...targets.map(b => async () => {
+          const views = explicitSize ? [b.viewports[0]] : b.viewports;
+          // Seeded ports diff the clean default render against their Canvas reference in the same page pass.
+          const ref = b.origin?.seeded && b.origin.portId && !explicitSize && !a.state && !a.steps ? await readPortRef(b.origin.portId) : undefined;
+          let actual: Uint8Array | undefined;
+          const swept = await sweep(views.map((v, i) => ({
+            tag: views.length > 1 && i > 0 ? `[${v.width}x${v.height}] ` : '', detail: `(${v.width}x${v.height})`,
+            run: async () => {
+              const res = await inspect(b, ref && i === 0 ? 'png' : undefined, browser, v, Boolean(ref && i === 0));
+              if (ref && i === 0) actual = res.bytes;
+              return res;
+            },
+          })));
+          let portDrift;
+          try { if (ref && actual) portDrift = diffBoardPng(ref, actual); } catch { /* unreadable PNG: skip the drift gate */ }
+          if (portDrift) {
+            const { diffPct, worstRegion } = portDrift;
+            swept.findings.push({ rule: 'port-drift', detail: `${diffPct}% pixels differ from Canvas reference${worstRegion ? ` (region ${worstRegion.x},${worstRegion.y} ${worstRegion.width}x${worstRegion.height})` : ''}`, heuristic: diffPct < 15 });
+          }
+          return { boardId: b.id, ...swept, ...(portDrift && { portDrift: { diffPct: portDrift.diffPct, ...(portDrift.worstRegion && { worstRegion: portDrift.worstRegion }) } }) };
+        }),
+        ...elementTargets.map(el => async () => ({ elementId: el.id, ...await sweep([{
+          tag: '', detail: '', run: () => inspectSystem(el, 'element', { width: 960, height: el.height ?? 320 }, undefined, browser),
+        }]) })),
+        ...componentTargets.map(cmp => async () => {
+          const widths = explicitSize ? [cmp.widths?.[0] ?? 1280] : (cmp.widths ?? [1280, 390]);
+          return { componentId: cmp.id, ...await sweep(widths.map(w => ({
+            tag: widths.length > 1 ? `[${w}px] ` : '', detail: `(${w}px)`,
+            run: () => inspectSystem(cmp, 'component', { width: w, height: cmp.height ?? 320 }, undefined, browser),
+          }))) };
+        }),
+      ];
+      const results = await pool(jobs, 3, job => job());
+      boards = results.slice(0, targets.length) as typeof boards;
+      elements = results.slice(targets.length, targets.length + elementTargets.length) as typeof elements;
+      components = results.slice(targets.length + elementTargets.length) as typeof components;
     });
     const ok = !diagnostics && !lint.length
       && boards.every(b => !b.errors.length && b.findings.every(f => f.heuristic))

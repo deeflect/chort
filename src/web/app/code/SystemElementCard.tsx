@@ -2,7 +2,9 @@ import { Component, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
 import type { Board, CodeMethods, SystemElement } from '../../../shared/code.ts';
 import { IconButton, PlainButton } from '../ui/controls.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
+import { OriginPill } from './OriginPill.tsx';
 import { UsageBadge } from './SystemUsagePopover.tsx';
+import type { ProjectState } from './useProject.ts';
 
 type Mount = CodeMethods['code/start']['result']['boards'][number];
 const STATES = [
@@ -13,6 +15,8 @@ const STATES = [
 ] as const;
 
 export function SystemElementCard({
+  file,
+  state,
   element,
   mount,
   boards,
@@ -29,6 +33,8 @@ export function SystemElementCard({
   register,
   send,
 }: {
+  file: string;
+  state: ProjectState;
   element: SystemElement;
   mount?: Mount;
   boards: Board[];
@@ -56,6 +62,7 @@ export function SystemElementCard({
         <div className="code-element-title">
           <Component size={13} strokeWidth={1.5} className="ins-icon" aria-hidden />
           <span>{element.name}</span>
+          {element.origin && <OriginPill file={file} item={element} kind="element" state={state} />}
           <UsageBadge usedBy={usedBy} boards={boards} onJumpBoard={onJumpBoard} />
         </div>
         <div className="code-element-controls">

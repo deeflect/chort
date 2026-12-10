@@ -20,8 +20,19 @@ function inspectBoard(): Finding[] {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const rgbaCache = new Map<string, [number, number, number, number] | null>();
   const toRgba = (color: string): [number, number, number, number] | null => {
     if (!ctx || !color || color === 'transparent' || color === 'none') return null;
+    if (rgbaCache.has(color)) return rgbaCache.get(color)!;
+    const out = readRgba(color);
+    rgbaCache.set(color, out);
+    return out;
+  };
+  const readRgba = (color: string): [number, number, number, number] | null => {
+    // Opaque computed rgb() needs no canvas round trip; alpha goes through the canvas to keep its 8-bit quantization.
+    const opaque = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+    if (opaque && +opaque[1] < 256 && +opaque[2] < 256 && +opaque[3] < 256) return [+opaque[1], +opaque[2], +opaque[3], 1];
+    if (!ctx) return null;
     ctx.clearRect(0, 0, 1, 1);
     ctx.fillStyle = '#010203';
     const sentinel = ctx.fillStyle;
@@ -290,7 +301,9 @@ export async function withReviewBrowser<T>(fn: (browser: Browser) => Promise<T>)
   finally { await browser.close(); }
 }
 
-export async function reviewBoard(url: URL, viewport: Board['viewports'][number], steps: Steps, format?: 'png' | 'webp', sharedBrowser?: Browser, withThumb = true, fullPage = false, maxLongEdge?: number) {
+export type Clip = { x: number; y: number; width: number; height: number };
+// audit runs the render checks even when format asks for a screenshot (taken first, before hover/focus probes).
+export async function reviewBoard(url: URL, viewport: Board['viewports'][number], steps: Steps, format?: 'png' | 'webp', sharedBrowser?: Browser, withThumb = true, fullPage = false, maxLongEdge?: number, opts: { clip?: Clip; audit?: boolean } = {}) {
   const browser = sharedBrowser ?? await launchBrowser();
   const errors: string[] = [];
   const pendingResponses: Promise<void>[] = [];
@@ -311,6 +324,36 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
           })]);
         } finally { clearTimeout(timer); }
       });
+      async function capture() {
+        let scrollHeight = viewport.height;
+        if (format && (fullPage || (withThumb && steps.length === 0))) {
+          scrollHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0));
+        }
+        const fullHeight = Math.min(8000, Math.max(viewport.height, Math.ceil(scrollHeight)));
+        const shotOpts = format === 'webp' ? { type: 'webp' as const, quality: 80 } : { type: format as 'png' };
+        const tall = fullPage && fullHeight > viewport.height + 4, shotHeight = tall ? fullHeight : viewport.height;
+        const c = opts.clip, cx = c ? Math.min(Math.max(0, c.x), viewport.width - 1) : 0, cy = c ? Math.min(Math.max(0, c.y), shotHeight - 1) : 0;
+        const area = c ? { x: cx, y: cy, width: Math.max(1, Math.min(c.width, viewport.width - cx)), height: Math.max(1, Math.min(c.height, shotHeight - cy)) } : { x: 0, y: 0, width: viewport.width, height: shotHeight };
+        const scale = maxLongEdge && Math.max(area.width, area.height) > maxLongEdge ? maxLongEdge / Math.max(area.width, area.height) : 1;
+        // Puppeteer drops clip.scale when it intersects the clip with the viewport, so always capture beyond it.
+        const bytes = format
+          ? tall || scale < 1 || c
+            ? await page.screenshot({ ...shotOpts, clip: { ...area, scale }, captureBeyondViewport: true })
+            : await page.screenshot(shotOpts)
+          : undefined;
+        // Thumbnails stay full-resolution and unclipped, so a downscaled or clipped capture is never reused for them.
+        const thumbnail = format && withThumb && steps.length === 0 && !c ? format === 'webp' && !fullPage && scale === 1 ? bytes : await page.screenshot({ type: 'webp', quality: 80 }) : undefined;
+        let boardThumbnail = thumbnail;
+        if (thumbnail && fullHeight > viewport.height + 4) {
+          boardThumbnail = fullPage && format === 'webp' && scale === 1 ? bytes : await page.screenshot({
+            type: 'webp',
+            quality: 80,
+            clip: { x: 0, y: 0, width: viewport.width, height: fullHeight },
+            captureBeyondViewport: true,
+          });
+        }
+        return { bytes, thumbnail, boardThumbnail };
+      }
       await ready();
       const start = Date.now();
       for (const step of steps) {
@@ -323,8 +366,10 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
         if ('focus' in step) await page.focus(selector);
       }
       await ready();
-      const findings = format ? [] : await page.evaluate(inspectBoard);
-      if (!format) {
+      const audit = !format || opts.audit;
+      const shot = format && audit ? await capture() : undefined;
+      const findings: Finding[] = audit ? await page.evaluate(inspectBoard) : [];
+      if (audit) {
         if (steps.length === 0) {
           // Probe up to 8 visible interactive controls for hover-induced layout jumps (ignores GPU transforms).
           const handles = await page.$$('#root button, #root a[href], #root [role="button"], #root [role="tab"]');
@@ -382,31 +427,7 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
         });
         if (invisible) findings.push({ rule: 'focus-visible', detail: 'No visible keyboard focus indicator', heuristic: true });
       }
-      let scrollHeight = viewport.height;
-      if (format && (fullPage || (withThumb && steps.length === 0))) {
-        scrollHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0));
-      }
-      const fullHeight = Math.min(8000, Math.max(viewport.height, Math.ceil(scrollHeight)));
-      const shotOpts = format === 'webp' ? { type: 'webp' as const, quality: 80 } : { type: format as 'png' };
-      const tall = fullPage && fullHeight > viewport.height + 4, shotHeight = tall ? fullHeight : viewport.height;
-      const scale = maxLongEdge && Math.max(viewport.width, shotHeight) > maxLongEdge ? maxLongEdge / Math.max(viewport.width, shotHeight) : 1;
-      // Puppeteer drops clip.scale when it intersects the clip with the viewport, so always capture beyond it.
-      const bytes = format
-        ? tall || scale < 1
-          ? await page.screenshot({ ...shotOpts, clip: { x: 0, y: 0, width: viewport.width, height: shotHeight, scale }, captureBeyondViewport: true })
-          : await page.screenshot(shotOpts)
-        : undefined;
-      // Thumbnails stay full-resolution, so a downscaled capture is never reused for them.
-      const thumbnail = format && withThumb && steps.length === 0 ? format === 'webp' && !fullPage && scale === 1 ? bytes : await page.screenshot({ type: 'webp', quality: 80 }) : undefined;
-      let boardThumbnail = thumbnail;
-      if (thumbnail && fullHeight > viewport.height + 4) {
-        boardThumbnail = fullPage && format === 'webp' && scale === 1 ? bytes : await page.screenshot({
-          type: 'webp',
-          quality: 80,
-          clip: { x: 0, y: 0, width: viewport.width, height: fullHeight },
-          captureBeyondViewport: true,
-        });
-      }
+      const { bytes, thumbnail, boardThumbnail } = shot ?? (format ? await capture() : {});
       await Promise.allSettled(pendingResponses);
       return { errors, findings, bytes, thumbnail, boardThumbnail };
     }, page => {
@@ -434,4 +455,36 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
       page.on('pageerror', e => { if (errors.length < 64) errors.push(String(e).slice(0,2000)); });
     }, true);
   } finally { if (!sharedBrowser) await browser.close(); }
+}
+
+// Lays capture tiles out in a labelled grid (one column per distinct tile width, i.e. per viewport in a states x widths matrix).
+export async function stitchMatrix(tiles: { label: string; bytes: Uint8Array; width: number; height: number }[], format: 'png' | 'webp', sharedBrowser?: Browser): Promise<{ bytes: Uint8Array; width: number; height: number }> {
+  if (!tiles.length) throw Error('Matrix needs at least one tile');
+  const esc = (s: string) => s.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
+  const cols = new Set(tiles.map(t => t.width)).size;
+  const browser = sharedBrowser ?? await launchBrowser();
+  const sheet = await browser.newPage();
+  try {
+    await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: 1 });
+    await sheet.setContent(`<!doctype html><html><head><style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body { background: #0A0A0A; display: inline-block; padding: 24px; }
+      .grid { display: grid; grid-template-columns: repeat(${cols}, max-content); gap: 24px; align-items: start; }
+      .tile { display: flex; flex-direction: column; border-radius: 4px; overflow: hidden; box-shadow: 0 0 0 1px #EDEDED24; }
+      .label { width: 0; min-width: 100%; height: 28px; padding: 0 10px; background: #171717; color: #EDEDED; font: 500 12px/28px ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      img { display: block; }
+    </style></head><body><div class="grid">${tiles.map(t => `<div class="tile"><div class="label">${esc(t.label)}</div><img src="data:image/png;base64,${Buffer.from(t.bytes).toString('base64')}" width="${t.width}" height="${t.height}"></div>`).join('')}</div></body></html>`, { waitUntil: 'load' });
+    const rect = await sheet.evaluate(() => {
+      const b = document.body.getBoundingClientRect();
+      return { x: b.x, y: b.y, width: Math.ceil(b.width), height: Math.ceil(b.height) };
+    });
+    // Cap width at 2400px and height at 8000px so the sheet stays readable by image-limited agents.
+    const ratio = Math.min(1, 2400 / rect.width, 8000 / rect.height);
+    await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: ratio });
+    const bytes = new Uint8Array(await sheet.screenshot({ type: format, ...(format === 'webp' && { quality: 85 }), clip: { ...rect, scale: 1 }, captureBeyondViewport: true }));
+    return { bytes, width: Math.round(rect.width * ratio), height: Math.round(rect.height * ratio) };
+  } finally {
+    await sheet.close();
+    if (!sharedBrowser) await browser.close();
+  }
 }

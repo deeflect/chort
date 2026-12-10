@@ -1,5 +1,6 @@
 // Pan/zoom frame-time benchmark for the editor against the production build in real Chrome.
-// npm run bench:canvas [-- --headless] [--rulers] [--file <path.chort>] [--label <text>]
+// npm run bench:canvas [-- --headless] [--rulers] [--file <path.chort>] [--label <text>] [--only pan-circle,stream-pan,…]
+// Scenarios: pan-circle pan-selected zoom drag-node (frame times), stream-pan (setStyles commits while panning), write-html-500 (one write_html of 500 nodes), shaders-4 (4 animated shaders, first draw and remount).
 import { createServer, type AddressInfo } from 'node:net';
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -16,6 +17,9 @@ const flag = (name: string) => { const at = argv.indexOf(name); return at < 0 ? 
 const headless = argv.includes('--headless'), rulers = argv.includes('--rulers');
 const label = flag('--label');
 const extraFile = flag('--file');
+const only = flag('--only')?.split(',');
+const want = (name: string) => !only || only.includes(name);
+const heapMb = () => process.memoryUsage().heapUsed / 1048576; // the app runs in this process, so this is the core's heap; GC timing adds noise
 const WINDOW = { width: 1440, height: 900, deviceScaleFactor: 2 };
 const RATE = 120, SECONDS = 3, RUNS = 3;
 
@@ -119,7 +123,7 @@ const N = RATE * SECONDS;
 const METRICS = ['ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration', 'LayoutCount', 'RecalcStyleCount'] as const;
 
 // k: CDP wheel delta per page delta; headless divides by the emulated scale factor, a visible window does not, so it is measured.
-async function scenario(page: Page, cdp: CDPSession, at: ReturnType<typeof inspect>, kind: string, k: number) {
+async function scenario(page: Page, cdp: CDPSession, at: ReturnType<typeof inspect>, kind: string, k: number, n = N) {
   const { x: cx, y: cy } = at.center;
   const R = 400 * k, TURN = 1.2; // pan: 2.5 turns in 3 s, about 17 px per event on the page, net displacement 2R so a stall cannot cancel out
   const angle = (i: number) => 2 * Math.PI * (i / RATE) / TURN;
@@ -140,13 +144,14 @@ async function scenario(page: Page, cdp: CDPSession, at: ReturnType<typeof inspe
   };
   if (kind === 'drag-node') { await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.target!.x, y: at.target!.y, button: 'left', buttons: 1, clickCount: 1 }); }
 
+  const heap0 = heapMb();
   const before = await page.evaluate(world);
   const m0 = await page.metrics();
   await page.evaluate(record);
   const pending: Promise<unknown>[] = [];
   const t0 = performance.now();
   // Paced by the clock, not by acks: a slow page builds a backlog instead of slowing the input.
-  for (let i = 0; i < N; i++) {
+  for (let i = 0; i < n; i++) {
     const wait = t0 + i * 1000 / RATE - performance.now();
     if (wait > 1) await sleep(wait);
     pending.push(input(cdp, i, performance.now() - t0));
@@ -154,7 +159,7 @@ async function scenario(page: Page, cdp: CDPSession, at: ReturnType<typeof inspe
   const sentMs = performance.now() - t0;
   await Promise.all(pending);
   // CDP acks before the renderer is done; wait until no more wheel events arrive (max 10 s) so late input is counted.
-  if (kind !== 'drag-node') for (let last = -1, n = await page.evaluate(wheels), i = 0; n !== last && i < 40; i++) { last = n; await sleep(250); n = await page.evaluate(wheels); }
+  if (kind !== 'drag-node') for (let last = -1, seen = await page.evaluate(wheels), i = 0; seen !== last && i < 40; i++) { last = seen; await sleep(250); seen = await page.evaluate(wheels); }
   const drainMs = performance.now() - t0 - sentMs;
   if (kind === 'drag-node') await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.target!.x, y: at.target!.y, button: 'left', buttons: 0, clickCount: 1 });
   const probe = await page.evaluate(stop);
@@ -172,7 +177,7 @@ async function scenario(page: Page, cdp: CDPSession, at: ReturnType<typeof inspe
     longFrames: probe.loaf.length, longMs: probe.loaf.reduce((s, e) => s + e.d, 0), forcedMs: probe.loaf.reduce((s, e) => s + e.f, 0),
     scriptMs: metric.ScriptDuration, layoutMs: metric.LayoutDuration, styleMs: metric.RecalcStyleDuration, layoutCount: metric.LayoutCount, styleCount: metric.RecalcStyleCount,
     panErrPx: pan, zoomErrPct, sentPan: kind.startsWith('pan') ? { dx: sent.dx, dy: sent.dy } : undefined, receivedPan: { dx: probe.dx, dy: probe.dy }, moved: { x: after.x - before.x, y: after.y - before.y, zoom: after.zoom / before.zoom },
-    wheelsReceived: kind === 'drag-node' ? undefined : probe.wheels, eventsSent: N, sendMs: sentMs, drainMs,
+    wheelsReceived: kind === 'drag-node' ? undefined : probe.wheels, eventsSent: n, sendMs: sentMs, drainMs, heapBefore: heap0, heapAfter: heapMb(),
   };
 }
 
@@ -193,10 +198,12 @@ async function restore(page: Page, cdp: CDPSession, start: { x: number; y: numbe
   await settle(page);
 }
 
-async function runDoc(browser: Browser, base: string, file: string, docName: string) {
+// The app restores its tabs from localStorage (store.ts), so this opens the document the way a returning session does.
+const seedTab = (tab: Page, file: string) => tab.evaluateOnNewDocument((f: string, on: boolean) => { localStorage.setItem('chort.ui', JSON.stringify({ tabs: [f], active: f, view: 'recents', layout: 'grid' })); if (on) localStorage.setItem('chort.view', JSON.stringify({ rulers: true })); }, file, rulers);
+
+async function openDoc(browser: Browser, base: string, file: string, docName: string) {
   const tab = await browser.newPage();
-  // The app restores its tabs from localStorage (store.ts), so this opens the document the way a returning session does.
-  await tab.evaluateOnNewDocument((f: string, on: boolean) => { localStorage.setItem('chort.ui', JSON.stringify({ tabs: [f], active: f, view: 'recents', layout: 'grid' })); if (on) localStorage.setItem('chort.view', JSON.stringify({ rulers: true })); }, file, rulers);
+  await seedTab(tab, file);
   await tab.goto(base, { waitUntil: 'networkidle0' });
   await tab.bringToFront();
   let last = -1, stable = 0;
@@ -212,8 +219,14 @@ async function runDoc(browser: Browser, base: string, file: string, docName: str
   await settle(tab, 300);
   const k = 100 / ((await tab.evaluate(world)).x - camera.x) * -1;
   if (!(k > 0.1 && k < 10)) throw Error(`${docName}: wheel calibration failed (k=${k})`);
+  return { tab, at, cdp, camera, k };
+}
+
+async function runDoc(browser: Browser, base: string, file: string, docName: string) {
+  const { tab, at, cdp, camera, k } = await openDoc(browser, base, file, docName);
   const rows: Record<string, unknown>[] = [];
   for (const kind of ['pan-circle', 'pan-selected', 'zoom', 'drag-node']) {
+    if (!want(kind)) continue;
     if (kind === 'drag-node' && !at.drag) { console.log(`${docName}: no absolutely positioned node in the first board, drag-node skipped`); continue; }
     const runs = [];
     for (let r = 0; r < RUNS; r++) {
@@ -241,6 +254,103 @@ async function runDoc(browser: Browser, base: string, file: string, docName: str
   return { doc: docName, boards: at.boards, nodes: at.nodes, camera, wheelScale: k, rows };
 }
 
+// ---------- extra scenarios: each prints one summary line instead of a frame-time row ----------
+type Extra = { scenario: string; doc: string; summary: string; heapBefore: number; heapAfter: number; runs: unknown[]; problem?: string };
+const middle = <T>(runs: T[], by: (run: T) => number) => [...runs].sort((a, b) => by(a) - by(b))[Math.floor(runs.length / 2)];
+const ms = (v: number | undefined) => v === undefined || Number.isNaN(v) ? '-' : v.toFixed(1);
+const frameStats = (frames: number[]) => {
+  const d = frames.slice(1).map((t, i) => t - frames[i]);
+  return { frames: d.length, p50: pct(d, 0.5), p95: pct(d, 0.95), max: d.length ? Math.max(...d) : NaN, over16: d.length ? d.filter(x => x > 16.7).length / d.length * 100 : NaN };
+};
+
+// 50 setStyles commits at 10 Hz through MCP over HTTP; the core pushes each over the WS to the page, which is panning at the same time.
+const COMMITS = 50, COMMIT_HZ = 10;
+// Records when each commit's colour (rgb(i, 128, 64)) first shows on the node, so the WS push to DOM time is measured on the page's own clock.
+const watchCommits = (id: string, count: number) => {
+  const host = document.querySelector('.editor-canvas [data-artboard-id]')!, el = host.shadowRoot!.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!;
+  const seen: Record<number, number> = {};
+  (window as any).__seen = seen; (window as any).__mo?.disconnect();
+  const mo = new MutationObserver(() => {
+    const m = /^rgb\((\d+), 128, 64\)$/.exec(getComputedStyle(el).backgroundColor);
+    if (m && +m[1] < count && !(+m[1] in seen)) seen[+m[1]] = Date.now();
+  });
+  mo.observe(host.shadowRoot!, { attributes: true, childList: true, characterData: true, subtree: true });
+  (window as any).__mo = mo;
+};
+async function streamPan(browser: Browser, base: string): Promise<Extra> {
+  const file = await buildDoc(base, 'stream-pan', [{ styles: PAGE, html: page(0, true) }], 1);
+  const { tab, cdp, camera, k, at } = await openDoc(browser, base, file, 'stream-pan');
+  const target = await tab.evaluate(() => (document.querySelector('.editor-canvas [data-artboard-id]')!.shadowRoot!.querySelector('[data-node-id]')!.children[0] as HTMLElement).dataset.nodeId!);
+  const heapBefore = heapMb(), runs = [];
+  for (let r = 0; r < RUNS; r++) {
+    await restore(tab, cdp, camera, at.center, k);
+    await tab.evaluate(watchCommits, target, COMMITS);
+    const sentAt: number[] = [], rtt: number[] = [];
+    const commits = (async () => {
+      const t0 = performance.now(), pending: Promise<unknown>[] = [];
+      for (let i = 0; i < COMMITS; i++) {
+        const wait = t0 + i * 1000 / COMMIT_HZ - performance.now();
+        if (wait > 1) await sleep(wait);
+        sentAt[i] = Date.now(); const s = performance.now();
+        pending.push(mcp(base, 'update_styles', { fileId: file, updates: [{ nodeIds: [target], styles: { backgroundColor: `rgb(${i}, 128, 64)` } }] }).then(() => { rtt[i] = performance.now() - s; }));
+      }
+      await Promise.all(pending);
+    })();
+    const pan = await Promise.all([scenario(tab, cdp, await tab.evaluate(inspect), 'pan-circle', k, Math.round(COMMITS / COMMIT_HZ * RATE)), commits]).then(([run]) => run);
+    await settle(tab, 400);
+    const seen = await tab.evaluate(() => (window as any).__seen as Record<number, number>);
+    const apply = sentAt.flatMap((t, i) => i in seen ? [seen[i] - t] : []);
+    runs.push({ rtt, apply, applied: apply.length, pan, rttP50: pct(rtt, 0.5), rttP95: pct(rtt, 0.95), rttMax: Math.max(...rtt) });
+    await settle(tab, 800);
+  }
+  await tab.close();
+  const m = middle(runs, run => run.rttP95), fps = m.pan;
+  return { scenario: 'stream-pan', doc: 'stream-pan', heapBefore, heapAfter: heapMb(), runs,
+    summary: `${COMMITS} commits at ${COMMIT_HZ} Hz · commit rtt p50 ${ms(m.rttP50)} / p95 ${ms(m.rttP95)} / max ${ms(m.rttMax)} ms · ws→dom p50 ${ms(pct(m.apply, 0.5))} / p95 ${ms(pct(m.apply, 0.95))} ms (${m.applied}/${COMMITS} seen) · pan frames p50 ${ms(fps.p50)} / p95 ${ms(fps.p95)} ms, >16.7ms ${ms(fps.over16)}% · input err ${ms(fps.panErrPx)}px`,
+    ...m.applied < COMMITS ? { problem: `only ${m.applied}/${COMMITS} commits were seen on the page` } : {} };
+}
+
+// One write_html of 500 nodes (125 rows of 4) onto an empty board: the whole call, from request to the response with measured boxes.
+async function writeHtml500(base: string): Promise<Extra> {
+  const file = (await mcp(base, 'open_file', { name: 'write-html-500' })).fileId ?? 'write-html-500.chort';
+  const html = Array.from({ length: 125 }, (_, j) => `<div style="display:flex;gap:8px;align-items:center;width:300px;height:32px"><div style="width:16px;height:16px;border-radius:8px;background:hsl(${j * 29 % 360},55%,70%)"></div><span style="font-size:13px;color:#111">Row ${j + 1}</span><span style="font-size:12px;color:#666">Detail ${j * 7 % 100}</span></div>`).join('');
+  const heapBefore = heapMb(), runs = [];
+  for (let r = 0; r < RUNS; r++) {
+    const board = (await mcp(base, 'create_artboard', { fileId: file, name: `Board ${r + 1}`, styles: PAGE, x: r * 1600, y: 0 })).created[0].id;
+    const s = performance.now();
+    const res = await mcp(base, 'write_html', { fileId: file, targetNodeId: board, mode: 'insert-children', html });
+    runs.push({ ms: performance.now() - s, created: res.createdTotal as number, warnings: (res.warnings as unknown[]).length });
+  }
+  const m = middle(runs, run => run.ms);
+  return { scenario: 'write-html-500', doc: 'write-html-500', heapBefore, heapAfter: heapMb(), runs,
+    summary: `write_html roundtrip median ${ms(m.ms)} ms (runs ${runs.map(run => ms(run.ms)).join(' / ')}) · ${m.created} nodes created · ${m.warnings} warnings`,
+    ...m.created < 500 ? { problem: `write_html created ${m.created} nodes, expected at least 500` } : {} };
+}
+
+// 4 animated shader frames: how long until their canvases exist on first open, and on a reopen of the saved document in a fresh tab, then the frame budget while they animate.
+const SHADERS = ['mesh', 'grain', 'waves', 'dots'].map(kind => `<div data-shader='${JSON.stringify({ kind, colors: ['#5B8CFF', '#FF7A59'], speed: 0.5, scale: 1 })}' style="width:320px;height:240px;border-radius:12px"></div>`).join('');
+async function mountShaders(browser: Browser, base: string, file: string) {
+  const tab = await browser.newPage();
+  await seedTab(tab, file);
+  const t0 = performance.now();
+  await tab.goto(base, { waitUntil: 'domcontentloaded' });
+  const ready = await tab.waitForFunction(() => [...document.querySelectorAll('.editor-canvas [data-artboard-id]')].flatMap(h => [...h.shadowRoot?.querySelectorAll('canvas') ?? []]).filter(c => c.width > 0 && c.height > 0).length >= 4, { polling: 'raf', timeout: 20000 }).then(() => true, () => false);
+  const readyMs = performance.now() - t0;
+  await tab.evaluate(record); await sleep(3000);
+  const stats = frameStats((await tab.evaluate(stop)).frames);
+  await tab.close();
+  return { ready, readyMs, ...stats };
+}
+async function shaders4(browser: Browser, base: string): Promise<Extra> {
+  const file = await buildDoc(base, 'shaders-4', [{ styles: { ...PAGE, flexDirection: 'row', flexWrap: 'wrap', alignContent: 'flex-start', gap: '24px', padding: '40px' }, html: SHADERS }], 1);
+  const heapBefore = heapMb(), first = await mountShaders(browser, base, file), remounts = [];
+  for (let r = 0; r < RUNS; r++) remounts.push(await mountShaders(browser, base, file));
+  const m = middle(remounts, run => run.readyMs);
+  return { scenario: 'shaders-4', doc: 'shaders-4', heapBefore, heapAfter: heapMb(), runs: [first, ...remounts],
+    summary: `first draw ${ms(first.readyMs)} ms · remount median ${ms(m.readyMs)} ms (max ${ms(Math.max(...remounts.map(run => run.readyMs)))}) · frame budget p50 ${ms(m.p50)} / p95 ${ms(m.p95)} / max ${ms(m.max)} ms, >16.7ms ${ms(m.over16)}%`,
+    ...first.ready && remounts.every(run => run.ready) ? {} : { problem: 'shader canvases never appeared within 20 s (WebGL unavailable?)' } };
+}
+
 // ---------- main ----------
 const workspace = await mkdtemp(join(tmpdir(), 'chort-bench-'));
 const profile = await mkdtemp(join(tmpdir(), 'chort-bench-chrome-'));
@@ -264,7 +374,8 @@ try {
   app = await start({ workspace, port: await freePort(), production: true });
   const base = app.url;
   console.log(`Building documents in ${workspace} …`);
-  const docs: [string, string][] = [
+  const BASE = ['pan-circle', 'pan-selected', 'zoom', 'drag-node'];
+  const docs: [string, string][] = !BASE.some(want) ? [] : [
     ['many-boards', await buildDoc(base, 'many-boards', Array.from({ length: 40 }, (_, i) => ({ styles: PAGE, html: page(i, i === 0) })), 8)],
     ['one-heavy', await buildDoc(base, 'one-heavy', [...[1, 2, 3].map(i => ({ styles: PAGE, html: page(i, i === 1) })), heavy()], 4)],
   ];
@@ -283,15 +394,22 @@ try {
   const chromeVersion = await browser.version();
   const results = [];
   for (const [name, file] of docs) { console.log(`Running ${name} …`); results.push(await runDoc(browser, base, file, name)); }
+  const extra: Extra[] = [];
+  for (const [name, run] of [['stream-pan', () => streamPan(browser!, base)], ['write-html-500', () => writeHtml500(base)], ['shaders-4', () => shaders4(browser!, base)]] as const) {
+    if (want(name)) { console.log(`Running ${name} …`); extra.push(await run()); }
+  }
 
+  const heap = (row: { heapBefore: number; heapAfter: number }) => `${row.heapBefore.toFixed(0)}→${row.heapAfter.toFixed(0)} (${row.heapAfter >= row.heapBefore ? '+' : ''}${(row.heapAfter - row.heapBefore).toFixed(0)})`;
   const fmt = (v: number | undefined, d = 1) => v === undefined || Number.isNaN(v) ? '-' : v.toFixed(d);
-  const head = ['doc', 'scenario', 'fps@p50', 'p50 ms', 'p95 ms', 'max ms', '>16.7%', '>33.4%', 'long', 'forced ms', 'script ms', 'layout ms', 'layouts', 'input err', 'lag ms'];
-  const table = results.flatMap(doc => doc.rows.map((row: any) => [row.doc, row.scenario, fmt(1000 / row.p50, 0), fmt(row.p50), fmt(row.p95), fmt(row.max), fmt(row.over16, 0), fmt(row.over33, 0), String(row.longFrames), fmt(row.forcedMs, 0), fmt(row.scriptMs, 0), fmt(row.layoutMs, 0), String(row.layoutCount), row.panErrPx !== undefined ? `${fmt(row.panErrPx)}px` : row.zoomErrPct !== undefined ? `${fmt(row.zoomErrPct, 2)}%` : '-', fmt(row.drainMs, 0)]));
+  const head = ['doc', 'scenario', 'fps@p50', 'p50 ms', 'p95 ms', 'max ms', '>16.7%', '>33.4%', 'long', 'forced ms', 'script ms', 'layout ms', 'layouts', 'input err', 'lag ms', 'heap MB'];
+  const table = results.flatMap(doc => doc.rows.map((row: any) => [row.doc, row.scenario, fmt(1000 / row.p50, 0), fmt(row.p50), fmt(row.p95), fmt(row.max), fmt(row.over16, 0), fmt(row.over33, 0), String(row.longFrames), fmt(row.forcedMs, 0), fmt(row.scriptMs, 0), fmt(row.layoutMs, 0), String(row.layoutCount), row.panErrPx !== undefined ? `${fmt(row.panErrPx)}px` : row.zoomErrPct !== undefined ? `${fmt(row.zoomErrPct, 2)}%` : '-', fmt(row.drainMs, 0), heap(row)]));
   const widths = head.map((h, i) => Math.max(h.length, ...table.map(r => r[i].length)));
   const line = (r: string[]) => r.map((c, i) => i < 2 ? c.padEnd(widths[i]) : c.padStart(widths[i])).join('  ');
   console.log(`\n${headless ? 'headless' : 'visible window'} · ${chromeVersion} · ${WINDOW.width}x${WINDOW.height}@${WINDOW.deviceScaleFactor}x · ${RUNS} runs of ${SECONDS}s at ${RATE} ev/s, median run by p95; input err = received deltas the camera did not apply; lag = input still being handled after the last send`);
   console.log(results.map(d => `${d.doc}: ${d.boards} boards, ${d.nodes} nodes, fit zoom ${d.camera.zoom.toFixed(3)}`).join(' · '));
   console.log(line(head)); console.log(widths.map(w => '-'.repeat(w)).join('  ')); table.forEach(r => console.log(line(r)));
+  for (const row of extra) console.log(`\n${row.scenario}: ${row.summary} · heap ${heap(row)} MB${row.problem ? `\nPROBLEM ${row.scenario}: ${row.problem}` : ''}`);
+  if (extra.some(row => row.problem)) failed = true;
   for (const row of results.flatMap(d => d.rows) as any[]) {
     const spread = (Math.max(...row.p95Runs) - Math.min(...row.p95Runs)) / row.p95;
     if (spread > 0.25) console.log(`variance: ${row.doc} ${row.scenario} p95 runs ${row.p95Runs.map((v: number) => v.toFixed(1)).join(' / ')} ms (${(spread * 100).toFixed(0)}% spread)`);
@@ -302,7 +420,7 @@ try {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const out = join(import.meta.dirname, '..', '.bench', `${stamp}-${sha}${label ? `-${label.replace(/[^\w.-]+/g, '_')}` : ''}.json`);
   await mkdir(join(import.meta.dirname, '..', '.bench'), { recursive: true });
-  await writeFile(out, JSON.stringify({ date: new Date().toISOString(), sha, dirty, label, mode: headless ? 'headless' : 'visible', chrome: chromeVersion, window: WINDOW, rate: RATE, seconds: SECONDS, runs: RUNS, documents: results }, null, 2));
+  await writeFile(out, JSON.stringify({ date: new Date().toISOString(), sha, dirty, label, mode: headless ? 'headless' : 'visible', chrome: chromeVersion, window: WINDOW, rate: RATE, seconds: SECONDS, runs: RUNS, documents: results, extra }, null, 2));
   console.log(`\nwrote ${out}`);
   const short = (results.flatMap(d => d.rows) as any[]).flatMap(row => row.runs.filter((run: any) => run.frames < 30).map(() => `${row.doc} ${row.scenario}`));
   if (short.length) { console.error(`fewer than 30 frames: ${[...new Set(short)].join(', ')}`); failed = true; }

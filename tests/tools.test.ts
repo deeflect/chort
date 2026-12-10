@@ -1042,6 +1042,9 @@ test('export_handoff includes System page note across pages and supports tailwin
     expect(out.notes).toBe(1);
     const md = await readFile(join(out.path, 'HANDOFF.md'), 'utf8');
     expect(md).toContain('Use 150ms ease-out motion everywhere.');
+    await h.registry.call('set_notes', { fileId, notes: [{ id: board, note: 'First line.\nSecond line.' }] }, 'Codex');
+    const multi = JSON.parse((await h.registry.call('export_handoff', { fileId, nodeId: board }, 'Codex')).text.split('\n').slice(1).join('\n'));
+    expect(await readFile(join(multi.path, 'HANDOFF.md'), 'utf8')).toContain('): First line.\n  Second line.');
     expect(md).toContain('Tailwind classes');
     const tokensCss = await readFile(join(out.path, 'tokens.css'), 'utf8');
     expect(tokensCss).toContain('@theme {');

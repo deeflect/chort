@@ -224,8 +224,7 @@ describe('document core', () => {
     const stop = file.watch();
     const external = { ...doc, nextId: 2 };
     await writeFile(path, serialize(external));
-    await new Promise(resolve => setTimeout(resolve, 250));
-    expect(seen).toEqual([external]);
+    await expect.poll(() => seen, { timeout: 2000 }).toEqual([external]);
     await writeFile(path, serialize(external));
     await new Promise(resolve => setTimeout(resolve, 250));
     expect(seen).toHaveLength(1);

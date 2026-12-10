@@ -31,7 +31,7 @@ export type PromoteDeps = {
   sanitize?: Sanitizer;
   fontSource?: FontLookup;
   emitFiles?: () => void;
-  emitComment?: (event: { file: string; kind: 'comment' | 'reply'; threadId: string; boardId: string; text: string; at: string }) => void;
+  emitComment?: (event: { file: string; kind: 'comment' | 'reply'; threadId: string; boardId: string; text: string; at: string; source?: string; fileHash?: string; edit?: { prop: string; from: string; to: string } }) => void;
   scheduleThumb?: (file: string, delay?: number) => void;
 };
 
@@ -219,7 +219,7 @@ async function writeSafeFile(root: string, rel: string, data: string | Uint8Arra
   }
 }
 
-async function mergeTokens(root: string, doc: Doc, fontImports: string[], isNew: boolean): Promise<number> {
+async function mergeTokens(root: string, doc: Doc, fontImports: string[], isNew: boolean, onWrite: (previous: string | undefined, next: string) => void): Promise<number> {
   const tokensPath = join(root, 'tokens.css');
   const existing = await readFile(tokensPath, 'utf8').catch(() => '');
   const entries = Object.entries(doc.tokens);
@@ -234,6 +234,7 @@ async function mergeTokens(root: string, doc: Doc, fontImports: string[], isNew:
       '',
     ];
     if (!await replaceFile(tokensPath, parts.join('\n'), existing || undefined)) throw Error('tokens.css changed while promoting');
+    onWrite(existing || undefined, parts.join('\n'));
     return entries.length;
   }
 
@@ -260,11 +261,55 @@ async function mergeTokens(root: string, doc: Doc, fontImports: string[], isNew:
 
   if (next !== existing) {
     if (!await replaceFile(tokensPath, next, existing || undefined)) throw Error('tokens.css changed while promoting');
+    onWrite(existing || undefined, next);
   }
   return added;
 }
 
-async function inspectSourceNode(deps: PromoteDeps, sourceFile: string, doc: Doc, byParent: Map<string, Node[]>, nodeId: string) {
+export type PortEdit = { nodeId: string; name: string; prop: string; from: string; to: string };
+
+const JSON_STRING = '"(?:[^"\\\\]|\\\\.)*"';
+const NODE_ATTR = /data-node-id="([^"]+)"/;
+const NAME_ATTR = new RegExp(`data-name=(${JSON_STRING})`);
+const STYLE_ATTR = /style=\{(\{.*?\})\}(?=[\s>/])/;
+const TEXT_CHILD = new RegExp(`>\\{(${JSON_STRING})\\}</`);
+
+function parsePortJsx(jsx: string) {
+  const nodes = new Map<string, { name: string; style: Record<string, string>; text?: string }>();
+  for (const line of jsx.split('\n')) {
+    const nodeId = NODE_ATTR.exec(line)?.[1];
+    if (!nodeId) continue;
+    const read = <T>(match: RegExpExecArray | null, fallback: T): T => { try { return match ? JSON.parse(match[1]) : fallback; } catch { return fallback; } };
+    const style = read<Record<string, unknown>>(STYLE_ATTR.exec(line), {});
+    const text = read<string | undefined>(TEXT_CHILD.exec(line), undefined);
+    nodes.set(nodeId, {
+      name: read(NAME_ATTR.exec(line), nodeId),
+      style: Object.fromEntries(Object.entries(style).map(([key, value]) => [key, String(value)])),
+      ...(text !== undefined ? { text } : {}),
+    });
+  }
+  return nodes;
+}
+
+/** Text and style changes between two Canvas port snapshots: text first, then changed, added and removed properties, capped at 25. */
+export function diffPortJsx(oldJsx: string, newJsx: string): PortEdit[] {
+  const before = parsePortJsx(oldJsx);
+  const changes: (PortEdit & { rank: number })[] = [];
+  // shortcut: layers added or removed on the Canvas are not reported, only edits to layers both snapshots share; report them if agents miss new layers.
+  for (const [nodeId, next] of parsePortJsx(newJsx)) {
+    const prev = before.get(nodeId);
+    if (!prev) continue;
+    if ((prev.text ?? '') !== (next.text ?? '')) changes.push({ rank: 0, nodeId, name: next.name, prop: 'text', from: prev.text ?? '', to: next.text ?? '' });
+    for (const prop of new Set([...Object.keys(prev.style), ...Object.keys(next.style)])) {
+      const from = prev.style[prop] ?? '', to = next.style[prop] ?? '';
+      if (from !== to) changes.push({ rank: from && to ? 1 : to ? 2 : 3, nodeId, name: next.name, prop, from, to });
+    }
+  }
+  return changes.sort((a, b) => a.rank - b.rank).slice(0, 25).map(({ rank: _rank, ...change }) => change);
+}
+
+// One flat element per layer so `chort code origin --diff` can key on node ids (board.jsx is Tailwind without them).
+async function sourceSnapshot(deps: PromoteDeps, sourceFile: string, doc: Doc, byParent: Map<string, Node[]>, nodeId: string) {
   const node = doc.nodes[nodeId];
   if (!node) throw Error(unknownNode(nodeId));
   const subtree: Node[] = [];
@@ -276,6 +321,15 @@ async function inspectSourceNode(deps: PromoteDeps, sourceFile: string, doc: Doc
   const sanitized = items.length
     ? (deps.sanitize ? await deps.sanitize(sourceFile, items) : Object.fromEntries(items.map(item => [item.id, 'text' in item ? { text: item.text } : { svg: item.svg }])))
     : {};
+  const snapshot = subtree.map(item => {
+    const text = item.type === 'text' && sanitized[item.id]?.text !== undefined ? `>{${JSON.stringify(sanitized[item.id].text)}}</div>` : ' />';
+    return `<div data-node-id=${JSON.stringify(item.id)} data-name=${JSON.stringify(item.name)} style={${JSON.stringify(Object.fromEntries(item.styles))}}${text}`;
+  }).join('\n');
+  return { node, sanitized, snapshot };
+}
+
+async function inspectSourceNode(deps: PromoteDeps, sourceFile: string, doc: Doc, byParent: Map<string, Node[]>, nodeId: string) {
+  const { node, sanitized, snapshot } = await sourceSnapshot(deps, sourceFile, doc, byParent, nodeId);
   const jsx = getJsx(doc, nodeId, sanitized, { includeNodeIds: false, includeTokens: false, includeRootPositioning: false, format: 'tailwind', pretty: true });
   let screenshot: Uint8Array | string = 'capture unavailable';
   if (deps.exporter) {
@@ -292,7 +346,7 @@ async function inspectSourceNode(deps: PromoteDeps, sourceFile: string, doc: Doc
     handoffAssetReader(deps.assets, sourceDir),
     deps.fontSource,
   );
-  return { node, jsx, screenshot, inspected };
+  return { node, jsx, snapshot, screenshot, inspected };
 }
 
 async function writePortPacket(
@@ -304,6 +358,7 @@ async function writePortPacket(
     mode: PromoteMode;
     module?: string;
     jsx: string;
+    snapshot: string;
     screenshot: Uint8Array | string;
     inspected: Awaited<ReturnType<typeof inspectBoard>>;
     doc: Doc;
@@ -326,6 +381,7 @@ async function writePortPacket(
     await writeSafeFile(bundleDir, `.chort-port/${portId}/screenshot.png`, data.screenshot);
   }
   await writeSafeFile(bundleDir, `.chort-port/${portId}/board.jsx`, `${data.jsx}\n`);
+  await writeSafeFile(bundleDir, `.chort-port/${portId}/nodes.jsx`, `${data.snapshot}\n`);
   const portManifest = {
     schema: 1,
     sourceFile: data.sourceFile,
@@ -442,6 +498,9 @@ export async function promoteToCode(
     }
   }
 
+  // Undo log for an existing project: files this call created and the tokens.css it rewrote.
+  const createdPaths: string[] = [];
+  let tokensWrite: { path: string; previous: string | undefined; next: string } | undefined;
   try {
     const rawManifest = await readFile(docPath, 'utf8');
     const current = await readManifest(docPath);
@@ -463,12 +522,19 @@ export async function promoteToCode(
       ...(current.system?.components ?? []).map(c => c.id),
     ]);
 
+    // Linked repos keep promoted files beside their existing boards (e.g. src/boards/ -> src/ui/, src/components/).
+    const prefixes = new Set(current.boards.map(b => /^(.*\/)?boards\//.exec(b.module)?.[1] ?? ''));
+    const prefix = current.linkedRoot && prefixes.size === 1 ? [...prefixes][0] : '';
     const modulePathFor = (itemId: string) =>
-      mode === 'element'
+      prefix + (mode === 'element'
         ? `ui/${itemId}.tsx`
         : mode === 'component'
           ? `components/${itemId}.tsx`
-          : `boards/${itemId}.board.tsx`;
+          : `boards/${itemId}.board.tsx`);
+    // Linked repos own their tokens: never touch repo tokens.css, leave incoming tokens in the port packet.
+    const incomingTokens = Object.keys(doc.tokens).length
+      ? `${formatTailwindTokensCss(Object.entries(doc.tokens), doc.tokenMeta, Object.entries(doc.tokens), doc.themes).css}\n`
+      : undefined;
 
     const isIdTakenOnDisk = async (candidate: string) => {
       const portExists = await access(join(dir, '.chort-port', candidate)).then(() => true, () => false);
@@ -493,13 +559,14 @@ export async function promoteToCode(
         const exists = await access(join(root, destRel)).then(() => true, () => false);
         if (!exists) {
           await writeSafeFile(root, destRel, bytes);
+          createdPaths.push(join(root, destRel));
           assetsCopied++;
         }
       }
     };
 
     for (const nodeId of nodeIds) {
-      const { node, jsx, screenshot, inspected } = await inspectSourceNode(deps, sourceFile, doc, byParent, nodeId);
+      const { node, jsx, snapshot, screenshot, inspected } = await inspectSourceNode(deps, sourceFile, doc, byParent, nodeId);
       allWarnings.push(...inspected.warnings);
       for (const font of inspected.fonts.values()) {
         const merged = allFonts.get(font.family) ?? { family: font.family, weights: [], styles: [], ...(font.source ? { source: font.source } : {}) };
@@ -526,11 +593,8 @@ export async function promoteToCode(
           ? current.boards.find(b => b.id === args.target!.targetBoardId)
           : current.boards[0]);
         if (!targetBoard) throw Error('Target Code project has no boards to attach a port pin to');
-        const incomingTokens = Object.keys(doc.tokens).length
-          ? `${formatTailwindTokensCss(Object.entries(doc.tokens), doc.tokenMeta, Object.entries(doc.tokens), doc.themes).css}\n`
-          : undefined;
         await writePortPacket(dir, portId, {
-          sourceFile, rev, mode, module: targetBoard.module, jsx, screenshot, inspected, doc, incomingTokensCss: incomingTokens,
+          sourceFile, rev, mode, module: targetBoard.module, jsx, snapshot, screenshot, inspected, doc, incomingTokensCss: incomingTokens,
         });
         const pinText = `Port "${safeNodeName}" from ${sourceFile} (rev ${rev}) into this board. Spec & screenshot: .chort-port/${portId}/PORT.md`;
         const thread = await comments(dir, 'comment', {
@@ -548,7 +612,11 @@ export async function promoteToCode(
       const relModule = modulePathFor(itemId);
       const tsx = renderSeedTsx({ sourceFile, nodeName: safeNodeName, rev, portId, exportName, jsx });
       await writeSafeFile(root, relModule, tsx, true);
-      await writePortPacket(dir, portId, { sourceFile, rev, mode, module: relModule, jsx, screenshot, inspected, doc });
+      createdPaths.push(join(root, relModule), join(dir, '.chort-port', portId));
+      await writePortPacket(dir, portId, {
+        sourceFile, rev, mode, module: relModule, jsx, snapshot, screenshot, inspected, doc,
+        ...(current.linkedRoot && args.includeTokens !== false ? { incomingTokensCss: incomingTokens } : {}),
+      });
 
       const view = clampViewport(inspected.width, inspected.height);
       if (mode === 'element') {
@@ -614,9 +682,9 @@ export async function promoteToCode(
     }
 
     let tokensAdded = 0;
-    if (mode !== 'pin' && args.includeTokens !== false) {
+    if (mode !== 'pin' && !current.linkedRoot && args.includeTokens !== false) {
       const fontImports = googleFontImports([...allFonts.values()]);
-      tokensAdded = await mergeTokens(root, doc, fontImports, created);
+      tokensAdded = await mergeTokens(root, doc, fontImports, created, (previous, next) => { tokensWrite = { path: join(root, 'tokens.css'), previous, next }; });
     }
 
     if (mode !== 'pin') {
@@ -640,6 +708,14 @@ export async function promoteToCode(
       await rm(dir, { recursive: true, force: true }).catch(() => {});
       await deps.state.update(s => { if (s.codeTrust) delete s.codeTrust[stamp]; }).catch(() => {});
       deps.emitFiles?.();
+    } else {
+      for (const path of createdPaths.reverse()) await rm(path, { recursive: true, force: true }).catch(() => {});
+      if (tokensWrite) {
+        // Compare-and-swap so a tokens.css edited after our write is never clobbered.
+        const { path, previous, next } = tokensWrite;
+        if (previous !== undefined) await replaceFile(path, previous, next).catch(() => {});
+        else if (await readFile(path, 'utf8').catch(() => undefined) === next) await rm(path, { force: true }).catch(() => {});
+      }
     }
     throw err;
   }
@@ -647,8 +723,8 @@ export async function promoteToCode(
 
 export async function updateOrigin(
   deps: PromoteDeps,
-  args: { file: string; id: string; action: 'refresh' | 'clear-seeded' | 'unlink' },
-): Promise<{ ok: true; origin?: Origin }> {
+  args: { file: string; id: string; action: 'refresh' | 'clear-seeded' | 'unlink' | 'diff' },
+): Promise<{ ok: true; origin?: Origin; created?: number; skipped?: number; threads?: unknown[] }> {
   const { dir: rawDir, docPath } = await deps.files.located(args.file);
   const dir = await realpath(rawDir);
   const rawManifest = await readFile(docPath, 'utf8');
@@ -661,6 +737,38 @@ export async function updateOrigin(
   if (!entry) throw Error(`Unknown board or system item "${args.id}"`);
   if (!entry.origin) throw Error(`"${args.id}" has no Canvas origin`);
 
+  if (args.action === 'diff') {
+    const origin = entry.origin;
+    const portId = boardIdSchema.parse(origin.portId ?? entry.id);
+    const saved = await readFile(join(dir, '.chort-port', portId, 'nodes.jsx'), 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      throw Error(`No saved Canvas snapshot for "${entry.id}" (.chort-port/${portId}/nodes.jsx); run \`chort code origin ${entry.id} --refresh\` or promote it again`);
+    });
+    const sourceFile = await deps.files.resolveFileId(origin.file);
+    const doc = (await deps.open.get(sourceFile)).store.snapshot();
+    const { snapshot } = await sourceSnapshot(deps, sourceFile, doc, buildByParent(doc), origin.nodeId);
+    const open = (await comments(dir, 'comments', { boardId: entry.id }) as { status: string; edit?: { prop: string; to: string }; messages: { text: string }[] }[])
+      .filter(thread => thread.status === 'open' && thread.edit);
+    const threads: unknown[] = [];
+    let skipped = 0;
+    for (const diff of diffPortJsx(saved, snapshot)) {
+      const label = `Canvas tweak on ${JSON.stringify(diff.name)}`;
+      if (open.some(thread => thread.edit!.prop === diff.prop && thread.edit!.to === diff.to && thread.messages[0]?.text.startsWith(label))) { skipped++; continue; }
+      const clip = (value: string, fallback: string) => value ? (value.length > 500 ? `${value.slice(0, 500)}…` : value) : fallback;
+      const edit = { prop: diff.prop, from: diff.from, to: diff.to };
+      const thread = await comments(dir, 'comment', {
+        boardId: entry.id,
+        source: `${entry.module}:1:1`,
+        text: `${label}: ${diff.prop} changed from ${clip(diff.from, '(unset)')} to ${clip(diff.to, '(removed)')}`,
+        edit,
+      }) as { id: string; boardId: string; source: string; messages: { text: string; at: string }[] };
+      const last = thread.messages.at(-1)!;
+      deps.emitComment?.({ file: args.file, kind: 'comment', threadId: thread.id, boardId: thread.boardId, text: last.text, at: last.at, source: thread.source, edit });
+      threads.push(thread);
+    }
+    return { ok: true, origin, created: threads.length, skipped, threads };
+  }
+
   if (args.action === 'unlink') {
     delete entry.origin;
   } else if (args.action === 'clear-seeded') {
@@ -670,7 +778,7 @@ export async function updateOrigin(
     const openDoc = await deps.open.get(sourceFile);
     const doc = openDoc.store.snapshot();
     const byParent = buildByParent(doc);
-    const { node, jsx, screenshot, inspected } = await inspectSourceNode(deps, sourceFile, doc, byParent, entry.origin.nodeId);
+    const { node, jsx, snapshot, screenshot, inspected } = await inspectSourceNode(deps, sourceFile, doc, byParent, entry.origin.nodeId);
     const portId = entry.origin.portId ?? boardIdSchema.parse(entry.id);
     const mode: PromoteMode = manifest.system?.elements?.some(e => e.id === entry.id)
       ? 'element'
@@ -683,6 +791,7 @@ export async function updateOrigin(
       mode,
       module: entry.module,
       jsx,
+      snapshot,
       screenshot,
       inspected,
       doc,

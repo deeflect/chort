@@ -93,9 +93,10 @@ export async function createApplication(options: { workspace: string; port: numb
     open: () => open, assets, exporter, sanitize, fontSource, importer,
     emitFiles: () => events.emit('files', {}),
     emitComment: event => events.emit('codeComment', event),
+    emitSelection: event => events.emit('codeSelection', event),
     emitEdit: event => events.emit('codeEdit', event),
   });
-  const rawApi = createApi({ code, events, root: workspace, assets, port: fixedPort, version, system, files, open, agents, fonts, exporter, importer, sanitize, captureDoc: (file, doc, nodeId, scale) => workers.captureDoc(file, doc, nodeId, scale) });
+  const rawApi = createApi({ code, events, root: workspace, assets, port: fixedPort, version, system, files, open, agents, turns, fonts, exporter, importer, sanitize, captureDoc: (file, doc, nodeId, scale) => workers.captureDoc(file, doc, nodeId, scale) });
   const api: typeof rawApi = async (method, args, signal) => {
     const result = await rawApi(method, args, signal);
     if (method === 'info.get' && result.body && typeof result.body === 'object') {

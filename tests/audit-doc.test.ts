@@ -6,6 +6,10 @@ import type { Actor, Commit } from '../src/shared/types.ts';
 import { emptyDoc } from '../src/core/doc/migrate.ts';
 import { createStore } from '../src/core/doc/store.ts';
 import { createHistory } from '../src/core/doc/history.ts';
+import { createEvents } from '../src/core/events.ts';
+import { createWorkspaceState } from '../src/core/workspace/state.ts';
+import { createFiles } from '../src/core/workspace/files.ts';
+import { createOpenDocuments } from '../src/core/workspace/open.ts';
 
 const human: Actor = { kind: 'human', id: 'local', name: 'You' };
 const agent: Actor = { kind: 'agent', id: 'codex', name: 'Codex' };
@@ -93,5 +97,39 @@ describe('page copy (#15)', () => {
     await store.commit(human, 'd', { name: 'duplicatePage', args: { id: page } });
     const copy = Object.values(store.snapshot().pages).find(item => item.id !== page)!;
     expect(copy.note).toBe('Launch page');
+  });
+});
+
+describe('open file deleted outside chort (CORE-1)', () => {
+  async function opened() {
+    const root = await temp();
+    const events = createEvents(), state = createWorkspaceState(root); await state.load();
+    const files = createFiles({ root, events, state });
+    const open = createOpenDocuments({ files, events, state });
+    const file = (await files.create('Gone')).file;
+    const entry = await open.get(file);
+    const moved: unknown[] = [];
+    events.on('fileMoved', event => moved.push(event));
+    return { open, file, entry, folder: files.path(file), moved };
+  }
+  const exists = (path: string) => access(path).then(() => true, () => false);
+
+  it('lets close resolve and drops the file without recreating its folder', async () => {
+    const { open, file, folder, moved } = await opened();
+    await rm(folder, { recursive: true, force: true });
+    await expect(open.close()).resolves.toBeUndefined();
+    expect(await exists(folder)).toBe(false);
+    expect(open.list()).toEqual([]);
+    expect(moved).toEqual([{ from: file, to: null }]);
+  });
+
+  it('does not recreate the folder from a pending save', async () => {
+    const { open, entry, folder } = await opened();
+    await entry.store.commit(human, 'p', { name: 'addPage', args: { name: 'Second' } });
+    await rm(folder, { recursive: true, force: true });
+    await expect(entry.disk.flush()).rejects.toThrow('Document was moved or deleted outside chort');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(await exists(join(folder, 'doc.json'))).toBe(false);
+    await expect(open.close()).rejects.toThrow('Document was moved or deleted outside chort');
   });
 });

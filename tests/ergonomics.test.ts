@@ -258,6 +258,20 @@ describe('fit_to_content & contact sheets', () => {
     } finally { await h.close(); }
   });
 
+  it('caps design-check warnings so a write result keeps its rev', async () => {
+    const h = await setupTools();
+    try {
+      await h.call('open_file', { name: 'Cap' });
+      const boardId = json((await h.call('create_artboard', { name: 'Landing', styles: { width: '320px', height: '180px' } })).text).created[0].id as string;
+      const textId = json((await h.call('write_html', { targetNodeId: boardId, html: '<p>Hi</p>' })).text).created[0].id as string;
+      h.stage.check.mockImplementationOnce((async () => ({ issues: Array.from({ length: 50 }, (_, i) => ({ rule: 'tiny-text', nodeId: textId, message: `Tiny text ${i}` })) })) as any);
+      const styled = json((await h.call('update_styles', { updates: [{ nodeIds: [textId], styles: { color: '#eee' } }] })).text);
+      expect(styled.warnings).toHaveLength(9);
+      expect(styled.warnings.at(-1)).toBe('42 more; run check_design to inspect all.');
+      expect(styled.rev).toEqual(expect.any(Number));
+    } finally { await h.close(); }
+  });
+
   it('captures component state and token theme contact sheets via get_screenshot', async () => {
     const h = await setupTools();
     try {

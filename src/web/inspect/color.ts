@@ -86,7 +86,7 @@ export function parseCss(value: string): Colour | null {
     return { rgb: hexToRgb(hex), alpha: hex.length === 8 ? Number.parseInt(hex.slice(6), 16) / 255 : 1, format: 'hex', gamut: 'srgb' };
   }
   if ((m = RGB_FN.exec(text))) return { rgb: [m[1], m[2], m[3]].map(c => clamp01(num(c, 255) / 255)) as Rgb, alpha: alphaOf(m[4]), format: 'rgb', gamut: 'srgb' };
-  if ((m = HSL_FN.exec(text))) return { rgb: fromHsl([Number(m[1]) % 360, clamp01(Number(m[2]) / 100), clamp01(Number(m[3]) / 100)]), alpha: alphaOf(m[4]), format: 'hsl', gamut: 'srgb' };
+  if ((m = HSL_FN.exec(text))) return { rgb: fromHsl([((Number(m[1]) % 360) + 360) % 360, clamp01(Number(m[2]) / 100), clamp01(Number(m[3]) / 100)]), alpha: alphaOf(m[4]), format: 'hsl', gamut: 'srgb' };
   if ((m = OKLCH_FN.exec(text))) {
     const rgb = fromOklch([clamp01(num(m[1])), Math.max(0, num(m[2], 0.4)), Number(m[3])]);
     return { rgb, alpha: alphaOf(m[4]), format: 'oklch', gamut: inGamut(rgb, 'srgb') ? 'srgb' : 'p3' };

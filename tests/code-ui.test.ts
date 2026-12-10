@@ -1,4 +1,6 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { manifestSchema, type Board } from '../src/shared/code.ts';
 import { isCodePath } from '../src/shared/document-path.ts';
 import {
@@ -8,6 +10,7 @@ import {
   flows,
   guardHeightMetric,
   layout,
+  referenceOverlay,
   resolveBoardHeights,
   sameAnchor,
   snapBoardDrag,
@@ -18,6 +21,11 @@ import {
 } from '../src/web/app/code/model.ts';
 import { snapMove } from '../src/web/app/editor/logic.ts';
 import { buildOutlineTree } from '../src/web/app/code/OutlineTree.tsx';
+// store.ts builds the off-DOM canvas at import; the cards only need openTab.
+vi.mock('../src/web/app/store.ts', () => ({ openTab: () => {} }));
+import { agentPortPrompt } from '../src/web/app/code/OriginPill.tsx';
+import { SystemComponentCard } from '../src/web/app/code/SystemComponentCard.tsx';
+import { SystemElementCard } from '../src/web/app/code/SystemElementCard.tsx';
 
 const board = (id: string, group?: string): Board => ({
   id,
@@ -222,4 +230,21 @@ it('lays out parent/subpage trees left-to-right, stacks variants and All-flows s
   const bSnap = snapBoardDrag('about', beforeNodes, { x: 0, y: 0 }, cam0.scale, 4, 0, false);
   expect(bSnap.offset.x).toBe(0); // magnetically snaps back to column alignment
   expect(bSnap.guides.length).toBeGreaterThan(0);
+});
+
+it('draws Canvas references at their own width and explains a viewport mismatch', () => {
+  expect(referenceOverlay(undefined, 390, 0.5)).toEqual({ width: 195, note: undefined });
+  expect(referenceOverlay(390, 390, 0.5)).toEqual({ width: 195, note: undefined });
+  expect(referenceOverlay(1280, 390, 0.5)).toEqual({ width: 640, note: 'Reference is 1280px; this view is 390px' });
+});
+
+it('shows the Canvas origin pill on seeded system element and component cards', () => {
+  const origin = { file: 'Concepts.chort', nodeId: 'n1', rev: 3, portId: 'cta', seeded: true };
+  const noop = () => {};
+  const shared = { file: 'App.chort-code', state: {} as never, boards: [], usedBy: [], selected: false, solo: false, running: false, interact: false, onSelect: noop, onJumpBoard: noop, onToggleSolo: noop, register: noop, send: noop };
+  const element = renderToStaticMarkup(createElement(SystemElementCard, { ...shared, element: { id: 'cta', name: 'CTA', module: 'ui/cta.tsx', export: 'Cta', origin }, activeState: 'rest', onCardState: noop }));
+  const component = renderToStaticMarkup(createElement(SystemComponentCard, { ...shared, component: { id: 'nav', name: 'Nav', module: 'components/nav.tsx', export: 'Nav', origin }, globalState: 'rest' }));
+  for (const html of [element, component]) expect(html).toMatch(/class="[^"]*code-origin-pill[^"]*is-seeded[^"]*"[^>]*>.*<span>Seed<\/span>/);
+  expect(renderToStaticMarkup(createElement(SystemElementCard, { ...shared, element: { id: 'plain', name: 'Plain', module: 'ui/plain.tsx', export: 'Plain' }, activeState: 'rest', onCardState: noop }))).not.toContain('code-origin-pill');
+  expect(agentPortPrompt('App.chort-code', { id: 'cta', name: 'CTA', module: 'ui/cta.tsx', origin }, 'element')).toMatch(/^Port element "CTA" \(ui\/cta\.tsx\)[\s\S]*clean ui\/ primitive/);
 });

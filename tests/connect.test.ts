@@ -58,6 +58,8 @@ describe('one-click connect', () => {
     expect(((exec.mock.calls[0] as unknown[])[2] as { env: { PATH: string } }).env.PATH.startsWith(join(home, '.local/bin') + delimiter)).toBe(true);
     expect(await run(fail({ code: 1, stderr: 'MCP server chort already exists in local config\n' }))).toEqual({ outcome: 'failed', message: 'Could not verify existing Claude Code MCP server' });
     expect(await runConnect(spec, { env, home, exists: () => false, exec: vi.fn() })).toEqual({ outcome: 'missing' });
+    // A non-Claude CLI reporting an existing server is already connected, not a failed Claude Code check (CORE-4).
+    expect(await runConnect({ bin: 'gemini', args: ['mcp', 'add', 'chort', 'http://127.0.0.1:1/mcp/gemini'] }, { env, home, exists: () => true, exec: fail({ code: 1, stderr: 'MCP server chort already exists\n' }) })).toEqual({ outcome: 'already' });
     expect(await run(fail({ code: 'ENOENT' }))).toEqual({ outcome: 'missing' });
     expect(await run(fail({ code: 2, stderr: '\nerror: unknown option --transport\nusage: ...' }))).toEqual({ outcome: 'failed', message: 'error: unknown option --transport' });
     expect(await run(fail({ killed: true, signal: 'SIGTERM', stderr: '' }))).toEqual({ outcome: 'failed', message: 'Timed out' });

@@ -4,18 +4,18 @@ import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const help = `chort files
-chort wait [FILE] [--timeout SEC] [--since ISO] [--any-edit]
+chort wait [FILE] [--timeout SEC] [--since ISO] [--any-edit] [--pick] [--screenshot]
 chort comments FILE [--status open|resolved|all]
 chort tokens FILE [--format json|css|tailwind|shadcn] [--out PATH]
 chort screenshot FILE NODE_ID [--format png|webp|jpg] [--scale N] [--state NAME] [--theme NAME] [--out PATH]
 chort export FILE NODE_ID [--format png|jpg|webp|pdf|svg] [--scale N] [--state NAME] [--theme NAME] [--out PATH]
 chort code init NAME
 chort code promote SOURCE.chort [--to TARGET.chort-code] [--node ID] [--mode board|element|component|pin] [--board BOARD_ID] [--name NAME]
-chort code origin ID [--done|--refresh|--unlink] [--file FILE]
+chort code origin ID [--done|--refresh|--unlink|--diff] [--file FILE]
 chort code to-canvas BOARD_ID [--to TARGET.chort] [--name NAME] [--file FILE]
 chort code trust|boards|comments|status|stop|restart [FILE]
 chort code link REPO [--file FILE]
-chort code capture BOARD|SYSTEM_ID [--state NAME] [--width PX] [--height PX] [--full-page] [--format png|webp] [--steps JSON]
+chort code capture BOARD|SYSTEM_ID [--state NAME] [--width PX] [--height PX] [--full-page] [--format png|webp] [--steps JSON] [--matrix]
 chort code check [BOARD|SYSTEM_ID] [--state NAME] [--width PX] [--height PX] [--steps JSON]
 chort code resolve THREAD [--note TEXT] [--file FILE]
 Use --file for a workspace-relative or absolute project path, or run inside a .chort-code folder.
@@ -33,7 +33,8 @@ try {
       status: { type: 'string' }, timeout: { type: 'string' }, since: { type: 'string' }, note: { type: 'string' },
       to: { type: 'string' }, node: { type: 'string', multiple: true }, mode: { type: 'string' },
       board: { type: 'string' }, name: { type: 'string' },
-      done: { type: 'boolean' }, refresh: { type: 'boolean' }, unlink: { type: 'boolean' },
+      done: { type: 'boolean' }, refresh: { type: 'boolean' }, unlink: { type: 'boolean' }, diff: { type: 'boolean' },
+      pick: { type: 'boolean' }, screenshot: { type: 'boolean' }, matrix: { type: 'boolean' },
       'any-edit': { type: 'boolean' }, 'full-page': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
@@ -82,7 +83,7 @@ try {
       const timeoutSec = values.timeout === undefined ? 1800 : Number(values.timeout);
       if (!Number.isFinite(timeoutSec) || timeoutSec <= 0) throw Error('Invalid --timeout');
       const file = await normalizeFile(values.file ?? arg1);
-      const res = await post('wait', { ...(file ? { file } : {}), timeoutMs: Math.round(timeoutSec * 1000), ...(values.since ? { since: values.since } : {}), ...(values['any-edit'] ? { anyEdit: true } : {}) });
+      const res = await post('wait', { ...(file ? { file } : {}), timeoutMs: Math.round(timeoutSec * 1000), ...(values.since ? { since: values.since } : {}), ...(values['any-edit'] ? { anyEdit: true } : {}), ...(values.pick ? { includePick: true } : {}), ...(values.screenshot ? { screenshot: true } : {}) });
       print(res);
       if (res.timedOut) process.exitCode = 6;
     } else if (group === 'comments') {
@@ -141,8 +142,8 @@ try {
           if (!basename(dir).endsWith('.chort-code') || isAbsolute(path) || path.split(sep).includes('..')) throw Error('Pass --file FILE');
           file = path.split(sep).join('/');
         }
-        const originFlags = [values.done && 'clear-seeded', values.refresh && 'refresh', values.unlink && 'unlink'].filter(Boolean);
-        if (command === 'origin' && originFlags.length > 1) throw Error('Pass only one of --done, --refresh, or --unlink');
+        const originFlags = [values.done && 'clear-seeded', values.refresh && 'refresh', values.unlink && 'unlink', values.diff && 'diff'].filter(Boolean);
+        if (command === 'origin' && originFlags.length > 1) throw Error('Pass only one of --done, --refresh, --unlink, or --diff');
         const originAction = originFlags[0] || 'clear-seeded';
         const targetCanvas = command === 'to-canvas' ? await normalizeFile(values.to) : undefined;
         const body = {
@@ -157,6 +158,7 @@ try {
             width: values.width && Number(values.width), height: values.height && Number(values.height),
             steps: values.steps && JSON.parse(values.steps), format: values.format,
             ...(command === 'capture' && values['full-page'] ? { fullPage: true } : {}),
+            ...(command === 'capture' && values.matrix ? { matrix: true } : {}),
           }),
         };
         const result = await post('code/' + (command === 'init' ? 'create' : command), body);

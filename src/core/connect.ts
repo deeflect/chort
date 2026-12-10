@@ -200,7 +200,8 @@ export async function runConnect(spec: { bin: string; args: string[] }, deps: De
     if (error.killed || error.signal) return { outcome: 'failed', message: 'Timed out' };
     const text = `${error.stderr ?? ''}\n${error.stdout ?? ''}`;
     if (/already exists/i.test(text)) {
-      try {
+      // Only Claude Code's config is read back here; other CLIs had their config checked before the add.
+      if (spec.bin === 'claude') try {
         const saved = JSON.parse(await readFile(claudeConfigFile(env, home), 'utf8')) as { mcpServers?: Record<string,{ url?: string }> };
         if (!sameEndpoint(saved.mcpServers?.[names[0]]?.url, targetUrl)) return { outcome: 'failed', message: 'Existing chort URL differs. Run claude mcp remove chort -s user, then retry Add.' };
       } catch { return { outcome: 'failed', message: 'Could not verify existing Claude Code MCP server' }; }

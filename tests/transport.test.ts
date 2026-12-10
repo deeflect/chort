@@ -65,6 +65,17 @@ describe('workspace transports', () => {
     } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   });
 
+  it('marks thumbnail bytes same-site so other sites cannot probe which files exist (CORE-3)', async () => {
+    const server = await createHttp({ port: 0, thumb: async () => ({ bytes: Uint8Array.from([1]), mime: 'image/webp' }) });
+    try {
+      const port = (server.address() as AddressInfo).port;
+      for (const query of ['file=A.chort', 'file=Missing.chort&board=x']) {
+        const response = await fetch(`http://127.0.0.1:${port}/api/thumb?${query}`);
+        expect(response.headers.get('cross-origin-resource-policy')).toBe('same-site');
+        await response.arrayBuffer();
+      }
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
   it('replays authoritative save failures on reconnect, including resolved closed files', async () => {
     const app = await setup();
     const file = (await app.files.create('Unsaved')).file;

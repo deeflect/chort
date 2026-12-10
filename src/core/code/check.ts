@@ -2,18 +2,20 @@ import type ts from 'typescript';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { localFile, type Manifest, type SystemUsage } from './manifest.ts';
 import { sourceFiles } from './source.ts';
+import { readTsconfig, tsconfigRef } from './graph.ts';
 
 const require = createRequire(import.meta.url);
 const run = promisify(execFile);
 export async function projectRevision(root: string) {
   const hash = createHash('sha256');
+  // shortcut: size+mtime misses a same-size rewrite within the filesystem's mtime granularity; hash bytes if that bites.
   for (const name of await sourceFiles(root)) {
-    const bytes = await readFile(await localFile(root, name));
-    hash.update(JSON.stringify([name,bytes.length])).update(bytes);
+    const info = await stat(await localFile(root, name));
+    hash.update(JSON.stringify([name, info.size, info.mtimeMs]));
   }
   return hash.digest('hex');
 }
@@ -48,6 +50,7 @@ const MESSAGES: Record<string, string> = {
   'unused-system-item': 'Remove unused or missing system items, or use them in a board.',
   'orphan-module': 'Remove or use unreferenced ui/components/sections modules.',
   'unported-seed': 'Finish porting Canvas seed into clean 3-tier Code Mode and run "chort code origin <id> --done".',
+  'port-drift': 'Rendered board drifts visually from its Canvas reference; align layout, typography, colors and spacing before clearing seeded.',
 };
 export type Issue = { file: string; line: number; rule: string; message: string };
 const issue = (file: string, line: number, rule: string, message?: string): Issue => ({ file, line, rule, message: message ?? MESSAGES[rule] });
@@ -253,8 +256,17 @@ export function projectChecks() {
     const bin = await localFile(root, 'node_modules/typescript/bin/tsc').catch(() =>
       createRequire(import.meta.url).resolve('typescript/bin/tsc'),
     );
-    const diagnostics = await run(process.execPath, [bin, '--noEmit','--pretty','false'], { cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 60000, maxBuffer: 1024*1024 })
-      .then(() => '', (e: { stdout?: string; stderr?: string; message: string }) => e.stdout || e.stderr || e.message);
+    // A solution tsconfig (`files: []` + references, as in Vite templates) checks nothing itself: check each referenced project.
+    const config = await readTsconfig(root, 'tsconfig.json');
+    const refs = Array.isArray(config?.files) && !config.files.length && Array.isArray(config.references)
+      ? config.references.map(r => tsconfigRef('tsconfig.json', (r as { path?: unknown } | null)?.path, false)).filter((r): r is string => !!r)
+      : [];
+    const outputs = [];
+    for (const project of refs.length ? refs : [null]) {
+      outputs.push(await run(process.execPath, [bin, ...(project ? ['-p', project] : []), '--noEmit','--pretty','false'], { cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 60000, maxBuffer: 1024*1024 })
+        .then(() => '', (e: { stdout?: string; stderr?: string; message: string }) => e.stdout || e.stderr || e.message));
+    }
+    const diagnostics = outputs.filter(Boolean).join('\n');
     const sources = new Map<string, string>();
     for (const name of await sourceFiles(root)) if (/\.(?:[jt]sx?|css)$/.test(name)) {
       sources.set(name, await readFile(await localFile(root, name), 'utf8'));

@@ -10,7 +10,18 @@ const CHECK = '<path d="M20 6 9 17l-5-5"/>';
 const SPARK = '<path d="M12 3v18M3 12h18"/>';
 const RELEASES = [
   {
-    id: 'v0-1-19', version: '0.1.19', status: 'Latest beta', date: '2026-12-09',
+    id: 'v0-1-20', version: '0.1.20', status: 'Latest beta', date: '2026-12-10',
+    title: 'Code Mode verification and reliability',
+    summary: 'This release improves linked-repo Code Mode onboarding and verification, adds agent inbox and screenshot tooling, speeds up canvas and worker checks, and fixes reliability, security, and editor issues.',
+    items: [
+      'Code Mode linked-repo onboarding scopes lints to reachable files, follows tsconfig extends and references, promotes tokens to .chort-port/, honors src/ prefixes, rolls back on failure, and edits non-Tailwind repos with inline styles.',
+      'New verification and agent inbox tools include pixelmatch port-drift gating at 15 percent or more, matrix contact sheets, origin diff comments, human selection wakeups, cropped WebP screenshots, source anchors, and file hashes.',
+      'Canvas and worker performance adds scoped check_design skips, subtree reconciliation, persistent WebGL contexts, memoized color readback, parallel board checks, stat-based revision hashes, and new benchmarks.',
+      'Reliability, security, and editor polish fixes include open file deletion, agent turn splitting, same-site byte routes, non-Claude config access, capped MCP warnings, component origin pills, aspect ratio overlays, HSL hues, text shadows, Layers navigation, and HANDOFF notes.',
+    ],
+  },
+  {
+    id: 'v0-1-19', version: '0.1.19', status: 'Beta', date: '2026-12-09',
     title: 'Canvas to Code workflow and mechanical enforcement',
     summary: 'This release adds the Canvas to Code pipeline, strict design system checks, new browser lints, and MCP and reliability hardening.',
     items: [
@@ -148,7 +159,7 @@ const jsonld = {
   ],
 };
 ---
-<Doc path="/changelog" title="Changelog · chort" description={description} ogImage="/og/changelog.png" imageAlt="chort 0.1.19 Changelog" jsonld={jsonld}>
+<Doc path="/changelog" title="Changelog · chort" description={description} ogImage="/og/changelog.png" imageAlt="chort 0.1.20 Changelog" jsonld={jsonld}>
   <header class="head changelog-head">
     <Crumbs href="/" label="chort" current="Changelog" />
     <div class="head-row"><h1>Changelog</h1></div>

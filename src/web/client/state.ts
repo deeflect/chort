@@ -83,7 +83,7 @@ export class WorkspaceClient {
   async refreshFiles(): Promise<void> { try { this.files = await api('files.list', {}); this.filesLoaded = true; this.emit(); } catch (error) { this.fail(error); } }
   async refreshAgents(): Promise<void> { try { this.agents = await api('agents.list', {}); this.emit(); } catch (error) { this.fail(error); } }
   async refreshHistory(file: string): Promise<void> { try { this.history.set(file, await api('history.list', { file })); this.emit(); } catch (error) { this.fail(error); } }
-  destroy(): void { this.socket.close(); this.listeners.clear(); for (const { timer } of this.throttled.values()) clearTimeout(timer); this.throttled.clear(); }
+  destroy(): void { this.socket.close(); this.mirror.dispose(); this.listeners.clear(); for (const { timer } of this.throttled.values()) clearTimeout(timer); this.throttled.clear(); }
   // At most one request per key a second; calls inside that second run once at its end, so the result is still current.
   private throttle(key: string, run: () => Promise<void>): void {
     const pending = this.throttled.get(key);

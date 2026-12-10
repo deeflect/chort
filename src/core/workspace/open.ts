@@ -73,6 +73,20 @@ export function createOpenDocuments(deps: Deps) {
           deps.events.emit('reloaded', { file: currentFile });
         },
         onCheckExternal: check => store.exclusive(check),
+        // Runs inside store.exclusive, so it drops the entry directly instead of going through unload().
+        onMissing: async () => {
+          const file = currentFile;
+          if (ready.get(file)?.store !== store) return;
+          store.seal();
+          stop();
+          // The folder is gone: history has nothing to flush into, so it is not closed (its flush would recreate the folder).
+          try { await stage?.close?.(); } catch (error) { console.error(`chort close stage ${file}:`, error); }
+          loaded.delete(file); ready.delete(file); watchers.delete(file); activity.delete(file);
+          const timer = timers.get(file); if (timer) clearTimer(timer); timers.delete(file);
+          saved(file);
+          deps.events.emit('fileMoved', { from: file, to: null });
+          deps.events.emit('files', {});
+        },
         onError: error => { if (!store.isClosing()) report(currentFile, error); },
         onSaved: () => { checkInitial = false; saved(currentFile); },
       });
@@ -153,6 +167,7 @@ export function createOpenDocuments(deps: Deps) {
       entry.store.seal();
       try {
         await entry.disk.retryInExclusive();
+        if (ready.get(file) !== entry) return; // dropped by onMissing
         if (saveErrors.has(file)) throw Error(`Unresolved save/watch error for ${file}: ${saveErrors.get(file)!.message}`);
         await entry.close(); loaded.delete(file); ready.delete(file); watchers.delete(file); activity.delete(file); saved(file);
       } catch (error) { entry.store.unseal(); throw error; }

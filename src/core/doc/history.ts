@@ -17,7 +17,8 @@ export function createHistory(deps: { folder: string; now?: () => Date }) {
   let indexDirty = false;
   let indexSaving: Promise<void> = Promise.resolve();
   async function safeDir() {
-    await mkdir(dir, { recursive: true });
+    // Non-recursive: never recreate a deleted .chort bundle folder just to flush .history/.
+    await mkdir(dir).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; });
     if ((await lstat(dir)).isSymbolicLink()) throw Error('Unsafe history path');
   }
   async function safeRead(path: string) {

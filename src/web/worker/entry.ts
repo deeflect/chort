@@ -46,7 +46,7 @@ const bridge: WorkerBridge = {
     finally { style.cssText = previous; }
   },
   computed: ids => computed(renderer, ids),
-  check: (id, fonts, widths) => check(renderer, id, fonts, widths),
+  check: (id, fonts, widths, only) => check(renderer, id, fonts, widths, only),
   rect: id => rect(renderer, id),
   measureContent: (id, axes) => measureContent(renderer, id, axes),
   previewState: (mainId, state) => renderer.previewState(mainId, state),

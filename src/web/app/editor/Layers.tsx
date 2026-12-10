@@ -103,6 +103,7 @@ export function Layers({ doc, rev, page, selection, turn, rename }: { doc: Doc; 
   const start = virtual ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN) : 0;
   const end = virtual ? Math.min(rows.length, Math.ceil((scrollTop + viewHeight) / ROW_HEIGHT) + OVERSCAN) : rows.length;
   const visible = virtual ? rows.slice(start, end) : rows;
+  const anySelected = visible.some(row => selection.includes(row.node.id));
   const touched = useDots(turn);
   const dots = useMemo(() => dotRows(doc, page, touched, expanded, kids), [doc, page, touched, expanded, kids]);
 
@@ -166,14 +167,20 @@ export function Layers({ doc, rev, page, selection, turn, rename }: { doc: Doc; 
       target = dropTarget(doc, rows, Number(row.dataset.row), (e.clientY - box.top) / box.height, ids);
       setDrop(target);
     };
-    const up = () => {
+    const stop = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
       setDrop(null);
+    };
+    const up = () => {
+      stop();
       if (dragging && target) void run({ name: 'moveNodes', args: { ids, parent: target.parent, before: target.before } });
     };
+    const cancel = () => { target = null; stop(); };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
   }
 
   function key(event: React.KeyboardEvent, index: number) {
@@ -191,7 +198,10 @@ export function Layers({ doc, rev, page, selection, turn, rename }: { doc: Doc; 
     if (event.key === 'ArrowDown') focus(Math.min(rows.length - 1, index + 1));
     else if (event.key === 'ArrowUp') focus(Math.max(0, index - 1));
     else if (event.key === 'ArrowRight' && row.hasChildren && !row.expanded) toggle(row.node.id);
+    else if (event.key === 'Home') focus(0);
+    else if (event.key === 'End') focus(rows.length - 1);
     else if (event.key === 'ArrowLeft' && row.expanded) toggle(row.node.id);
+    else if (event.key === 'ArrowLeft') { const parent = rows.findIndex(item => item.node.id === row.node.parent); if (parent < 0) return; focus(parent); }
     else if (event.key === 'Enter' || event.key === ' ') select([row.node.id]);
     else if (event.key === 'F2') setRenaming(row.node.id);
     else if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) { select(selection.includes(row.node.id) ? selection : [row.node.id]); setMenu((event.currentTarget as HTMLElement).getBoundingClientRect()); }
@@ -226,8 +236,10 @@ export function Layers({ doc, rev, page, selection, turn, rename }: { doc: Doc; 
       const writing = !doc.pages[node.parent] && !!live?.targets.includes(node.id);
       const indicator = drop && drop.index === index && !drop.inside ? ' drop-before' : drop && drop.index === index + 1 && !drop.inside && !(rows[index + 1]) ? ' drop-after' : '';
       const selected = selection.includes(node.id);
+      // Tab must always enter the tree: when no rendered row is selected the first rendered one takes the stop.
+      const focusable = selected || (!anySelected && offset === 0);
       return <Row key={node.id} doc={doc} rev={rev} node={node} index={index} depth={row.depth} hasChildren={row.hasChildren} expanded={row.expanded}
-        selected={selected} focusable={selected || (!selection.length && index === 0)} status={writing ? live!.status : null} actor={live?.actor.name}
+        selected={selected} focusable={focusable} status={writing ? live!.status : null} actor={live?.actor.name}
         touched={!writing && dots.has(node.id)} drop={`${drop?.inside && drop.parent === node.id ? ' drop-inside' : ''}${indicator}`} renaming={renaming === node.id} on={actions} />;
     })}
     {virtual && end < rows.length && <div style={{ height: (rows.length - end) * ROW_HEIGHT }} aria-hidden />}

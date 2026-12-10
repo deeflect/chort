@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createEvents } from '../src/core/events.ts';
 import { createTurns } from '../src/core/turns.ts';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createWorkspaceState } from '../src/core/workspace/state.ts';
+import { createFiles } from '../src/core/workspace/files.ts';
+import { createOpenDocuments } from '../src/core/workspace/open.ts';
+import { createAgents } from '../src/core/agents.ts';
+import { createApi } from '../src/core/api.ts';
 import type { Actor, Commit } from '../src/shared/types.ts';
 
 const agent: Actor = { kind: 'agent', id: 'codex', name: 'Codex' };
@@ -111,5 +119,25 @@ describe('turn tracking', () => {
     time = 15_001;
     expect(() => turns.begin({ actor: agent, file: 'renamed.chort', kind: 'write', sessionId: 'sess-1' })).not.toThrow();
     turns.close();
+  });
+});
+
+describe('API imports and turns (CORE-2)', () => {
+  it('a CSS token import between two agent writes splits the agent turn', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chort-turns-import-'));
+    const events = createEvents(), state = createWorkspaceState(root); await state.load();
+    const files = createFiles({ root, events, state });
+    const open = createOpenDocuments({ files, events, state });
+    const turns = createTurns({ events, now: () => 0 });
+    const api = createApi({ root, port: 0, files, open, agents: createAgents({ events, state }), turns });
+    try {
+      const file = (await files.create('Import')).file;
+      await open.get(file);
+      const a = turns.begin({ actor: agent, file, kind: 'write' }); turns.end(agent, file, a.callId, commit(a.turnId, agent));
+      await api('tokens.importCss', { file, css: ':root { --brand: #f00; }' });
+      const b = turns.begin({ actor: agent, file, kind: 'write' });
+      expect(b.turnId).not.toBe(a.turnId);
+      turns.end(agent, file, b.callId);
+    } finally { turns.close(); await open.close(); await rm(root, { recursive: true, force: true }); }
   });
 });

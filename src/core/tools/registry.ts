@@ -101,8 +101,9 @@ const issueWarnings = (issues: DesignIssue[]) => {
     const line = `[${issue.nodeId}] ${issue.message}${issue.status === 'unchecked' ? ' (unchecked)' : ''}`;
     (issue.status === 'unchecked' ? unchecked : checked).push(line);
   }
-  if (unchecked.length > 3) return [...checked, ...unchecked.slice(0, 2), `${unchecked.length - 2} more unchecked contrast/font notices; run check_design to inspect all.`];
-  return [...checked, ...unchecked];
+  const shown = checked.length > 8 ? [...checked.slice(0, 8), `${checked.length - 8} more; run check_design to inspect all.`] : checked;
+  if (unchecked.length > 3) return [...shown, ...unchecked.slice(0, 2), `${unchecked.length - 2} more unchecked contrast/font notices; run check_design to inspect all.`];
+  return [...shown, ...unchecked];
 };
 const NAMING_HINT = 'Name the work before designing: check list_resources first — another screen for the same product goes on a new page (create_page) in its existing file, while a new project gets its own file (open_file({name})); rename Untitled files (manage_resources) and "Page N" pages (update_pages).';
 const TASTE_HINT = 'This file has no tokens or designs yet. If the person gave no brand, reference or style, read get_guide({topic: "taste"}) before designing.';

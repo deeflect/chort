@@ -22,7 +22,7 @@ export type WorkerBridge = {
   measure(ids: string[]): Record<string, Box | null>;
   measureCanvas(ids: string[]): Record<string, Box | null>;
   computed(ids: string[]): Record<string, Computed | null>;
-  check(rootId: string, platformFonts?: Record<string, string[]>, widths?: number[]): DesignReport;
+  check(rootId: string, platformFonts?: Record<string, string[]>, widths?: number[], only?: string[]): DesignReport;
   rect(id: string): Box | null;
   measureContent(id: string, axes: 'height' | 'width' | 'both'): { width: number; height: number } | null;
   previewState(mainId: string | null, state?: string): void;

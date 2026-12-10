@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
@@ -8,6 +8,7 @@ import { createApplication } from '../src/core/main.ts';
 import { attributeSource, digest, editStyle, editText, editToken } from '../src/core/code/source.ts';
 import { lintManifest, lintProjectArchitecture, lintSource, lintSystemGraph, projectRevision, sortLintIssues } from '../src/core/code/check.ts';
 import { analyzeSystemUsage } from '../src/core/code/graph.ts';
+import { promoteToCode } from '../src/core/code/promote.ts';
 import { frameTarget } from '../src/core/code/frame.ts';
 import { identity, readManifest } from '../src/core/code/manifest.ts';
 import { guard } from '../src/core/http.ts';
@@ -262,6 +263,7 @@ it('lints Code Mode copy without color false positives and catches palette, hove
 
 it('keeps Tailwind v4 size/leading classes on color edits and replaces them on font-size edits', async () => {
   const sizes = 'text-2xl/tight text-sm/6 text-[15px]/relaxed text-[length:var(--fs)]';
+  await writeFile(join(root,'tokens.css'),'@import "tailwindcss";\n');
   await writeFile(join(root,'t.tsx'),`export const T = () => <p className="${sizes} text-muted">x</p>;\n`);
   expect((await editStyle(root,'t.tsx:1:24',{ prop:'color', value:'var(--color-primary)' })).conflict).toBe(false);
   expect(await readFile(join(root,'t.tsx'),'utf8')).toContain(`className="${sizes} text-primary"`);
@@ -797,4 +799,93 @@ it('enforces 3-tier DAG, coverage gating, UI states, arbitrary utilities, raw bo
     ['components/Orphan.tsx', 'orphan-module'],
     ['boards/b.board.tsx', 'cross-board-import'],
   ]);
+});
+
+const exists = (p: string) => access(p).then(() => true, () => false);
+const fakeRuntime = { start: async () => ({ origin: 'http://127.0.0.1:49999', bundle: 'b' }), status: () => ({ running: true, revision: 1 }), stop: async () => {}, forget: async () => {}, close: async () => {} } as never;
+const cleanReview = async () => ({ errors: [], findings: [], bytes: undefined, thumbnail: undefined, boardThumbnail: undefined });
+async function canvasWithHero() {
+  const canvas = (await app.files.create('Linked source')).file;
+  const entry = await app.open.get(canvas);
+  await entry.store.commit({ kind: 'human', id: 'local', name: 'You' }, 'seed', { name: 'batch', args: { operations: [
+    { name: 'setTokens', args: { set: { '--brand': '#194ea6' }, meta: { '--brand': { type: 'color' } } } },
+    { name: 'insertNodes', args: { parent: 'p1', nodes: [{ type: 'frame', name: 'Hero', styles: [['width', '640px'], ['height', '400px'], ['background-color', 'var(--brand)']] }] } },
+  ] } });
+  return { canvas, hero: Object.values(entry.store.snapshot().nodes).find(n => n.name === 'Hero')! };
+}
+
+it('scopes linked-repo checks to board-reachable files, follows tsconfig extends/references, and finds src/ repeats', async () => {
+  const repo = join(root, 'repo');
+  for (const d of ['src/ui', 'src/components', 'src/sections', 'src/boards']) await mkdir(join(repo, d), { recursive: true });
+  await writeFile(join(repo, 'tsconfig.json'), JSON.stringify({ files: [], references: [{ path: './tsconfig.app.json' }] }));
+  await writeFile(join(repo, 'tsconfig.base.json'), JSON.stringify({ compilerOptions: { baseUrl: '.', strict: true, noEmit: true, lib: ['ES2022', 'DOM'] } }));
+  await writeFile(join(repo, 'tsconfig.app.json'), '// app project\n' + JSON.stringify({ extends: './tsconfig.base', compilerOptions: { paths: { '@/*': ['./src/*'] } }, include: ['src/**/*.ts'] }));
+  await writeFile(join(repo, 'src/api.ts'), "export const load = () => fetch('/api/items');\n");
+  await writeFile(join(repo, 'src/sections/Feed.tsx'), 'export const Feed = () => <section>Feed</section>;\n');
+  await writeFile(join(repo, 'src/components/AppShell.tsx'), "import { Feed } from '../sections/Feed';\nexport const AppShell = () => <div><Feed /></div>;\n");
+  await writeFile(join(repo, 'src/ui/Button.tsx'), 'export function Button() { return <button>Go</button>; }\n');
+  await writeFile(join(repo, 'src/ui/Badge.tsx'), 'export function Badge() { return <span>New</span>; }\n');
+  for (const [id, name] of [['home', 'Home'], ['detail', 'Detail']]) {
+    await writeFile(join(repo, `src/boards/${id}.board.tsx`), `import { Button } from '@/ui/Button';\nimport { Badge } from '@/ui/Badge';\nexport function ${name}() { return <div><Button /><Badge /></div>; }\n`);
+  }
+  const board = (id: string, name: string) => ({ id, name, module: `src/boards/${id}.board.tsx`, export: name, viewports: [{ width: 1280, height: 800 }] });
+  const button = { id: 'button', name: 'Button', module: 'src/boards/home.board.tsx', export: 'Home', source: 'src/ui/Button.tsx' };
+
+  // @/* lives only in tsconfig.app.json (baseUrl via extends); repeats under src/ui are found; out-of-scope layer imports are ignored.
+  const usage = await analyzeSystemUsage(repo, { version: 1, linkedRoot: 'repo', boards: [board('home', 'Home'), board('detail', 'Detail')], system: { elements: [button] } });
+  expect(usage.items['button'].usedBy).toEqual(['home', 'detail']);
+  expect(usage.unregisteredRepeats).toEqual([{ source: 'src/ui/Badge.tsx', usedBy: ['home', 'detail'], suggestedKind: 'element' }]);
+  expect(usage.layerViolations).toBeUndefined();
+
+  // check on the linked repo ignores src/api.ts fetch and AppShell's layer import, and typechecks referenced projects.
+  const file = await create();
+  await writeFile(join(root, file, 'chort.json'), JSON.stringify({ version: 1, linkedRoot: 'repo', boards: [board('home', 'Home')], system: { elements: [button] } }));
+  await call('trust', { file }); await call('link', { file, root: repo });
+  const { createCode } = await import('../src/core/code/service.ts');
+  const service = createCode({ files: app.files, state: app.state, template: join(process.cwd(), 'templates/code'), parents: [], runtime: fakeRuntime, reviewBoard: cleanReview });
+  try {
+    const report = await service.call('check', { file }) as { ok: boolean; diagnostics: string; lint: { file: string; rule: string }[] };
+    expect(report.lint).toEqual([]);
+    expect(report).toMatchObject({ ok: true, diagnostics: '' });
+    await writeFile(join(repo, 'src/bad.ts'), "export const n: number = 'x';\n");
+    expect((await service.call('check', { file }) as { diagnostics: string }).diagnostics).toContain('TS2322');
+  } finally { await service.close(); }
+}, 60000);
+
+it('promotes into a linked repo beside its src/ boards without touching repo tokens.css', async () => {
+  const repo = join(root, 'repo');
+  await mkdir(join(repo, 'src/boards'), { recursive: true });
+  await writeFile(join(repo, 'src/boards/home.board.tsx'), 'export function Home() { return <main>Home</main>; }\n');
+  const file = await create();
+  await writeFile(join(root, file, 'chort.json'), JSON.stringify({ version: 1, linkedRoot: 'repo', boards: [{ id: 'home', name: 'Home', module: 'src/boards/home.board.tsx', export: 'Home', viewports: [{ width: 1280, height: 800 }] }] }));
+  await call('trust', { file }); await call('link', { file, root: repo });
+  const { canvas, hero } = await canvasWithHero();
+  const promoted = await call('promote', { sourceFile: canvas, nodeIds: [hero.id], target: { file, mode: 'board' } }) as { tokensAdded: number; items: { module: string; portId: string }[] };
+  expect(promoted.items[0].module).toBe('src/boards/hero.board.tsx');
+  expect(await readFile(join(repo, 'src/boards/hero.board.tsx'), 'utf8')).toContain('export function Hero()');
+  expect(promoted.tokensAdded).toBe(0);
+  expect(await exists(join(repo, 'tokens.css'))).toBe(false);
+  expect(await readFile(join(root, file, '.chort-port', promoted.items[0].portId, 'tokens.incoming.css'), 'utf8')).toContain('--color-brand: #194ea6');
+});
+
+it('rolls back the written module, port packet and tokens.css when the manifest swap fails', async () => {
+  const file = await create(), dir = join(root, file), manifestPath = join(dir, 'chort.json');
+  await call('trust', { file });
+  const { canvas, hero } = await canvasWithHero();
+  const tokensBefore = await readFile(join(dir, 'tokens.css'), 'utf8');
+  const exporter = { render: async () => {
+    await writeFile(manifestPath, (await readFile(manifestPath, 'utf8')) + '\n'); // concurrent edit lands mid-promote
+    return { bytes: new Uint8Array(), mime: 'image/png' };
+  } };
+  await expect(promoteToCode({ files: app.files, open: app.open, state: app.state, assets: app.assets, template: join(process.cwd(), 'templates/code'), exporter },
+    { sourceFile: canvas, nodeIds: [hero.id], target: { file, mode: 'board' } })).rejects.toThrow('Manifest changed while promoting');
+  expect(await exists(join(dir, 'boards/hero.board.tsx'))).toBe(false);
+  expect(await exists(join(dir, '.chort-port/hero'))).toBe(false);
+  expect(await readFile(join(dir, 'tokens.css'), 'utf8')).toBe(tokensBefore);
+});
+
+it('edits non-Tailwind className elements through inline style', async () => {
+  await writeFile(join(root, 'c.tsx'), 'export const C = () => <div className="card">x</div>;\n');
+  expect((await editStyle(root, 'c.tsx:1:24', { prop: 'padding', value: '16px' })).conflict).toBe(false);
+  expect(await readFile(join(root, 'c.tsx'), 'utf8')).toContain('<div className="card" style={{ padding: "16px" }}>');
 });

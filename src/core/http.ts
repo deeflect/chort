@@ -83,6 +83,8 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
       })(); return;
     }
     if (req.method === 'GET' && (req.url?.startsWith('/api/thumb?') || req.url?.startsWith('/api/port-ref?') || req.url?.startsWith('/files/') || req.url?.startsWith('/fonts/'))) {
+      // Cross-site pages cannot probe which files, boards or fonts exist through <img>/<link> loads.
+      res.setHeader('cross-origin-resource-policy', 'same-site');
       void (async () => {
         try {
           const url = new URL(req.url!, `http://127.0.0.1:${deps.port}`);

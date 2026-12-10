@@ -2,7 +2,8 @@ import type { Commit, Turn } from '../shared/types.ts';
 
 export type Events = {
   commit: { file: string; commit: Commit };
-  codeComment: { file: string; kind: 'comment' | 'reply'; threadId: string; boardId: string; text: string; at: string };
+  codeComment: { file: string; kind: 'comment' | 'reply'; threadId: string; boardId: string; text: string; at: string; source?: string; fileHash?: string; edit?: { prop: string; from: string; to: string } };
+  codeSelection: { file: string; boardId: string; source: string; rect?: { x: number; y: number; width: number; height: number }; fileHash?: string; at: string };
   codeEdit: { file: string; kind: 'token' | 'text' | 'style'; at: string };
   turn: { file: string; turn: Turn | null };
   agents: { list: { id: string; name: string; firstSeen: string; lastSeen: string; turn: { file: string } | null }[] };

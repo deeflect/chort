@@ -460,6 +460,7 @@ describe('colour formats', () => {
     expect(formatCss(red.rgb, 1, 'hsl', 'srgb')).toBe('hsl(0 100% 50%)');
     expect(formatCss(red.rgb, 0.5, 'hex', 'srgb')).toBe('#FF000080');
     expect(rgbToHex(parseCss('hsl(210 50% 40%)')!.rgb)).toBe(rgbToHex(parseCss(formatCss(parseCss('hsl(210 50% 40%)')!.rgb, 1, 'hex', 'srgb'))!.rgb));
+    expect(rgbToHex(parseCss('hsl(-90 100% 50%)')!.rgb)).toBe(rgbToHex(parseCss('hsl(270 100% 50%)')!.rgb));
     const p3 = parseCss('color(display-p3 1 0 0)')!;
     expect(p3).toMatchObject({ format: 'hex', gamut: 'p3' });
     expect(formatCss(p3.rgb, 1, 'hex', 'p3')).toBe('color(display-p3 1 0 0)');
@@ -867,6 +868,8 @@ describe('leftover CSS as fields', () => {
     expect(writeKind('scale(1.2) translate(10px, 4px)', 'offset', ['40px', '4px'])).toBe('scale(1.2) translate(40px, 4px)');
     expect(writeKind('scale(1.2) translate(10px, 4px)', 'scale', ['1', '1'])).toBe('translate(10px, 4px)');
     expect(parseTransform('matrix(1, 0, 0, 1, 0, 0)')).toBeNull();
+    expect(() => writeKind('matrix(1, 0, 0, 1, 0, 0)', 'offset', ['4px', '0px'])).toThrow('Unsupported transform');
+    expect(writeKind('none', 'offset', ['4px', '0px'])).toBe('translate(4px, 0px)');
     expect(shownExtras(node('f', 'frame', [['transform', 'matrix(1, 0, 0, 1, 0, 0)']]), 'layout').map(extra => extra.id)).toEqual(['transform']);
   });
   it('8 display: a select for values the Flex section does not imply', () => {

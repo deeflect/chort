@@ -24,7 +24,8 @@ export function readKind(fns: Fn[], kind: Kind): [string, string] | null {
 
 // Replace one kind in place (appended when new); identity values drop it.
 export function writeKind(value: string, kind: Kind, [x, y]: [string, string]): string {
-  const fns = parseTransform(value || 'none') ?? [];
+  const fns = parseTransform(value) ?? [];
+  if (!fns.length && value.trim() && value.trim() !== 'none') throw new Error('Unsupported transform');
   const none = IDENTITY[kind], zero = (part: string) => kind === 'scale' ? Number(part) === 1 : Number.parseFloat(part) === 0;
   const name = kind === 'offset' ? 'translate' : kind;
   const text = zero(x) && zero(y) ? '' : kind === 'rotate' ? `rotate(${x})` : kind === 'scale' && x === y ? `scale(${x})` : `${name}(${x}, ${y || none})`;

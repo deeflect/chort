@@ -3,7 +3,9 @@ import { Columns2, Maximize2, Minimize2, Monitor, PanelTop, RotateCcw, Smartphon
 import type { Board, CodeMethods, SystemComponent } from '../../../shared/code.ts';
 import { IconButton, PlainButton } from '../ui/controls.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
+import { OriginPill } from './OriginPill.tsx';
 import { UsageBadge } from './SystemUsagePopover.tsx';
+import type { ProjectState } from './useProject.ts';
 
 type Mount = CodeMethods['code/start']['result']['boards'][number];
 const BASE_STATES = [
@@ -86,6 +88,7 @@ function ScaledPane({
 
 export function SystemComponentCard({
   file,
+  state,
   component,
   mount,
   boards,
@@ -102,6 +105,7 @@ export function SystemComponentCard({
   send,
 }: {
   file: string;
+  state: ProjectState;
   component: SystemComponent;
   mount?: Mount;
   boards: Board[];
@@ -161,6 +165,7 @@ export function SystemComponentCard({
         <div className="code-element-title">
           <PanelTop size={13} strokeWidth={1.5} className="ins-icon" aria-hidden />
           <span>{component.name}</span>
+          {component.origin && <OriginPill file={file} item={component} kind="component" state={state} />}
           <UsageBadge usedBy={usedBy} boards={boards} onJumpBoard={onJumpBoard} />
         </div>
         <div className="code-element-controls is-component-controls">

@@ -32,7 +32,7 @@ export function serialize(doc: Doc): string {
   return `{\n  "schema": ${header.schema},\n  "nextId": ${header.nextId},\n  "pages": ${formatMap({ ...pages, ...commentedPages })},\n  "dividers": ${formatMap(dividers)},\n  "nodes": ${formatMap(nodes)},\n  "tokens": ${formatMap(tokens)},\n  "tokenMeta": ${formatMap(tokenMeta)}${themesJson},\n  "comments": ${formatMap(nodeComments)}${header.brief ? `,\n  "brief": ${JSON.stringify(header.brief)}` : ''}${header.thumbnail ? `,\n  "thumbnail": ${JSON.stringify(header.thumbnail)}` : ''}\n}\n`;
 }
 
-export function createDocumentFile(path: string, deps: { onExternal?: (doc: Doc) => Promise<void>; onError?: (error: unknown) => void; onSaved?: () => void; onCheckExternal?: (check: () => Promise<void>) => Promise<void>; baseline?: { hash: string | null; stat: string | null } } = {}) {
+export function createDocumentFile(path: string, deps: { onExternal?: (doc: Doc) => Promise<void>; onError?: (error: unknown) => void; onSaved?: () => void; onCheckExternal?: (check: () => Promise<void>) => Promise<void>; onMissing?: () => Promise<void> | void; baseline?: { hash: string | null; stat: string | null } } = {}) {
   // A rebound file (after a rename) starts from the old file's verified bytes so its first save still detects external edits.
   let lastSavedHash: string | null = deps.baseline?.hash ?? null;
   // Inode, size, mtime and ctime of the bytes lastSavedHash describes; while the file still matches, it is not read back to compare.
@@ -49,6 +49,8 @@ export function createDocumentFile(path: string, deps: { onExternal?: (doc: Doc)
   let closed = false;
   const fileName = basename(path);
   const hash = (bytes: string) => createHash('sha256').update(bytes).digest('hex');
+  const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
+  const moved = () => new Error('Document was moved or deleted outside chort');
   async function load(): Promise<Doc> {
     // Stat before reading: a write in between leaves an older fingerprint, which only costs a full check later.
     const stats = await stat(path);
@@ -59,12 +61,13 @@ export function createDocumentFile(path: string, deps: { onExternal?: (doc: Doc)
   async function save(doc: Doc): Promise<void> {
     const bytes = serialize(doc);
     const temp = join(dirname(path), `.doc-${crypto.randomUUID()}.tmp`);
-    await mkdir(dirname(path), { recursive: true });
+    // Only a brand-new file gets its folder; a saved one that vanished is not recreated as a bare folder without assets or history.
+    if (lastSavedHash === null) await mkdir(dirname(path), { recursive: true });
     try {
       try {
         const current = lastSavedHash !== null && await unchanged() ? lastSavedHash : hash(await readFile(path, 'utf8'));
         if (lastSavedHash !== null && current !== lastSavedHash) throw new Error('External edit conflicts with an unsaved commit');
-      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      } catch (error) { if (!isMissing(error)) throw error; if (lastSavedHash !== null) throw moved(); }
       const handle = await open(temp, 'wx');
       let written: Stats;
       try { await handle.writeFile(bytes); await handle.sync(); written = await handle.stat(); } finally { await handle.close(); }
@@ -105,12 +108,21 @@ export function createDocumentFile(path: string, deps: { onExternal?: (doc: Doc)
     await saving;
   }
   async function checkExternal() {
+    let missing = false;
     const previous = saving;
     saving = (async () => {
       await previous.catch(() => {});
-      if (await unchanged()) return;
-      const stats = await stat(path);
-      const bytes = await readFile(path, 'utf8');
+      let stats: Stats, bytes: string;
+      try {
+        if (await unchanged()) return;
+        stats = await stat(path);
+        bytes = await readFile(path, 'utf8');
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+        if (pending || !deps.onMissing) throw moved();
+        // A disk closed by a rename or unload is not the open document any more.
+        missing = !closed; return;
+      }
       if (hash(bytes) === lastSavedHash) { lastSavedStat = fingerprint(stats); return; }
       if (pending) throw new Error('External edit conflicts with an unsaved commit');
       const doc = migrate(JSON.parse(bytes));
@@ -119,6 +131,8 @@ export function createDocumentFile(path: string, deps: { onExternal?: (doc: Doc)
       if (!pending) deps.onSaved?.();
     })();
     await saving;
+    // Outside the save chain, so onMissing may close this file without waiting on itself.
+    if (missing) await deps.onMissing?.();
   }
   const runExternalCheck = () => deps.onCheckExternal ? deps.onCheckExternal(checkExternal) : checkExternal();
   function watch() {

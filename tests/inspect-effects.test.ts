@@ -73,6 +73,12 @@ describe('Effects and Mask rows in Chrome', () => {
     const first = apply(reloaded, toggleEffect(reloaded, 'off-shadow:1:0'));
     const second = apply(first, toggleEffect(first, 'off-shadow:0:0'));
     expect((await computed(second.styles)).shadow).toBe((await computed(dup.styles)).shadow);
+    const texts = node([['text-shadow', '1px 1px 1px red, 2px 2px 2px green']]);
+    const textsHidden = apply(texts, toggleEffect(texts, 'text:0'));
+    expect(textsHidden.off).toHaveLength(1);
+    const textRemoved = apply(textsHidden, removeEffect(textsHidden, 'off-text:0:1'));
+    expect(textRemoved.off).toEqual([['text-shadow', '1px 1px 1px red']]);
+    expect(apply(textRemoved, removeEffect(textRemoved, 'off-text:0:0')).off).toEqual([]);
     const removed = apply(hiddenBoth, removeEffect(hiddenBoth, 'shadow:0'));
     expect(removed.off?.map(([, , slot]) => slot).sort()).toEqual([0, 1]);
     const lastHidden = apply(original, toggleEffect(original, 'shadow:2'));

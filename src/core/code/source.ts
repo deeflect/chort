@@ -280,8 +280,9 @@ export async function editStyle(root: string, source: string, options: { prop?: 
     const styleObj = styleAttr?.initializer && ts.isJsxExpression(styleAttr.initializer) && styleAttr.initializer.expression && ts.isObjectLiteralExpression(styleAttr.initializer.expression)
       ? styleAttr.initializer.expression : undefined;
     const hasInlineProp = !!styleObj?.properties.some(p => ts.isPropertyAssignment(p) && p.name.getText(ast).replace(/^['"]|['"]$/g, '') === jsProp);
-    const tokensCss = await localFile(root, 'tokens.css').then(p => readFile(p, 'utf8')).catch(() => '');
-    const usesTailwind = /@import\s+["']tailwindcss["']/.test(tokensCss) || !!classAttr;
+    const projectText = async (name: string) => localFile(root, name).then(p => readFile(p, 'utf8')).catch(() => '');
+    const usesTailwind = /@import\s+["']tailwindcss["']/.test(await projectText('tokens.css'))
+      || /"(?:tailwindcss|@tailwindcss\/[\w.-]+)"\s*:/.test(await projectText('package.json'));
 
     const patchClasses = (existing: string) => {
       const { clear, next } = twRule(prop, value);

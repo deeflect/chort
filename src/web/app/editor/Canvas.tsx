@@ -1424,8 +1424,18 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       const rect = el.getBoundingClientRect();
       return { rect: screenToWorld({ x: rect.left - box.left, y: rect.top - box.top, width: rect.width, height: rect.height }, camera), width: el.offsetWidth, height: el.offsetHeight };
     };
+    // While a drag or text edit reshapes layout, only the boards it touches need fresh boxes; null means any board may change (draw, pen, points).
+    const live = (() => {
+      if (!liveLayout || !doc) return null;
+      const ids = !d ? [] : d.kind === 'move' || d.kind === 'resize' ? d.items.map(item => item.id) : d.kind === 'reorder' ? d.ids : d.kind === 'pad' || d.kind === 'gap' ? [d.id] : null;
+      return ids && new Set([...ids, ...(editing.current ? [editing.current] : [])].filter(id => doc.nodes[id]).map(id => artboardOf(doc, id)));
+    })();
+    const frame = new Map<string, WorldBox | null>(); // one measurement per node per render pass
     const cachedBox = (id: string): WorldBox | null => {
-      if (liveLayout) return measureBox(id);
+      if (liveLayout && (!live || !doc?.nodes[id] || live.has(artboardOf(doc, id)))) {
+        if (!frame.has(id)) frame.set(id, measureBox(id));
+        return frame.get(id)!;
+      }
       const hit = worldCache.current.boxes.get(id);
       if (hit) return hit;
       const measured = measureBox(id);

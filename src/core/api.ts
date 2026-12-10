@@ -23,6 +23,7 @@ import type { Actor, Doc } from '../shared/types.ts';
 import type { Operation } from '../shared/ops.ts';
 import { firstPage } from '../shared/pages.ts';
 import type { createEvents } from './events.ts';
+import type { createTurns } from './turns.ts';
 import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss } from '../shared/tokens.ts';
 import { isCodePath } from '../shared/document-path.ts';
 
@@ -30,7 +31,7 @@ import { stripDocumentSuffix } from '../shared/document-path.ts';
 const humanActor: Actor = { kind: 'human', id: 'local', name: 'You' };
 type Sanitizer = (file: string, items: { id: string; text?: string; svg?: string }[]) => Promise<Record<string, { text?: string; svg?: string }>>;
 type DocCapturer = (file: string, doc: Doc, nodeId: string, scale?: number) => Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }>;
-type Deps = { code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: { list: () => Promise<unknown>; info: (family: string) => Promise<unknown> }; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets> };
+type Deps = { code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: { list: () => Promise<unknown>; info: (family: string) => Promise<unknown> }; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets>; turns?: Pick<ReturnType<typeof createTurns>, 'noteCommit'> };
 
 export function createApi(deps: Deps) {
   const mcpUrl = `http://127.0.0.1:${deps.port}/mcp`;
@@ -129,6 +130,7 @@ export function createApi(deps: Deps) {
           const binding = bindTokens(next, Object.keys(set));
           return binding.updates.length ? { name: 'batch', args: { operations: [op, parseOperation('setStyles', { updates: binding.updates }, humanActor)] } } : op;
         });
+        deps.turns?.noteCommit(file, humanActor);
         return { body: { imported: parsed.tokens.length, warnings: parsed.warnings } };
       }
       case 'files.importFrom': {
@@ -157,6 +159,7 @@ export function createApi(deps: Deps) {
           if (!imported.operations.length) return { name: 'batch', args: { operations: [] } };
           return imported.operations.length === 1 ? imported.operations[0] : { name: 'batch', args: { operations: imported.operations } };
         }, undefined, undefined, { clonePlan: false });
+        deps.turns?.noteCommit(file, humanActor);
         return { body: summary };
       }
       case 'files.importPaper': {
@@ -210,6 +213,7 @@ export function createApi(deps: Deps) {
               if (!ops.length) throw NOOP;
               return ops.length === 1 ? ops[0] : { name: 'batch', args: { operations: ops } };
             }, undefined, undefined, { clonePlan: false });
+            deps.turns?.noteCommit(targetFile, humanActor);
           } catch (error) { if (error !== NOOP) throw error; }
         }
         return { body: { file: targetFile, pages: importedPages, tokens: tokenEntries.length, warnings } };
@@ -260,20 +264,31 @@ export function createApi(deps: Deps) {
         const timeoutMs = a.timeoutMs === undefined ? 1_800_000 : Number(a.timeoutMs);
         if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 86_400_000) throw Error('timeoutMs must be 1 to 86400000');
         const since = typeof a.since === 'string' && a.since ? a.since : undefined;
-        const anyEdit = a.anyEdit === true;
+        const anyEdit = a.anyEdit === true, includePick = a.includePick === true, screenshot = a.screenshot === true;
+        type Rect = { x: number; y: number; width: number; height: number };
+        const padRect = (r: Rect, pad: number) => ({ x: Math.max(0, r.x - pad), y: Math.max(0, r.y - pad), width: r.width + 2 * pad, height: r.height + 2 * pad });
+        // Best effort: a failed capture still returns the wakeup.
+        const withShot = async (body: Record<string, unknown>) => {
+          if (!screenshot || !deps.code || typeof body.file !== 'string' || !isCodePath(body.file) || typeof body.boardId !== 'string') return body;
+          try {
+            const shot = await deps.code.call('capture', { file: body.file, boardId: body.boardId, format: 'webp', ...(body.rect ? { clip: padRect(body.rect as Rect, 24) } : {}) }) as { path: string; mime: string };
+            return { ...body, screenshot: { path: shot.path, mime: shot.mime } };
+          } catch { return body; }
+        };
+        const codeExtras = (ev: { source?: string; fileHash?: string; edit?: unknown }) => ({ ...(ev.source ? { source: ev.source } : {}), ...(ev.fileHash ? { fileHash: ev.fileHash } : {}), ...(ev.edit ? { edit: ev.edit } : {}) });
         // Immediate check against comments created after `since` so callers never miss feedback between turns.
         if (since) {
           const codeHit = async (file: string) => {
-            const threads = await deps.code!.call('comments', { file }) as { id: string; boardId: string; status: string; messages: { text: string; at: string }[] }[];
+            const threads = await deps.code!.call('comments', { file }) as { id: string; boardId: string; status: string; source?: string; fileHash?: string; edit?: unknown; messages: { text: string; at: string }[] }[];
             for (const t of threads) {
               if (t.status !== 'open') continue;
               const msg = t.messages.find(m => m.at > since);
-              if (msg) return { timedOut: false, event: t.messages.length > 1 ? 'reply' : 'comment', file, threadId: t.id, boardId: t.boardId, text: msg.text, at: msg.at };
+              if (msg) return { timedOut: false, event: t.messages.length > 1 ? 'reply' : 'comment', file, threadId: t.id, boardId: t.boardId, text: msg.text, at: msg.at, ...codeExtras(t) };
             }
           };
           if (targetFile && isCodePath(targetFile) && deps.code) {
             const hit = await codeHit(targetFile);
-            if (hit) return { body: hit };
+            if (hit) return { body: await withShot(hit) };
           } else {
             const filesToCheck = targetFile ? [targetFile] : deps.open.list();
             for (const f of filesToCheck) {
@@ -288,13 +303,13 @@ export function createApi(deps: Deps) {
             }
             if (!targetFile && deps.code) for (const f of (await deps.files.list()).filter(x => x.kind === 'code')) {
               const hit = await codeHit(f.file).catch(() => undefined); // untrusted bundles have no readable comments
-              if (hit) return { body: hit };
+              if (hit) return { body: await withShot(hit) };
             }
           }
         }
         if (signal?.aborted) throw signal.reason ?? Error('Aborted');
         const hit = await new Promise<Record<string, unknown>>((resolve, reject) => {
-          const cleanup = () => { offCommit(); offCode(); offCodeEdit(); clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+          const cleanup = () => { offCommit(); offCode(); offCodeEdit(); offPick(); clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
           const done = (payload: Record<string, unknown>) => { cleanup(); resolve(payload); };
           const onAbort = () => { cleanup(); reject(signal?.reason ?? Error('Aborted')); };
           const timer = setTimeout(() => done({ timedOut: true }), timeoutMs);
@@ -318,14 +333,18 @@ export function createApi(deps: Deps) {
           });
           const offCode = deps.events!.on('codeComment', ev => {
             if (targetFile && ev.file !== targetFile) return;
-            done({ timedOut: false, event: ev.kind, file: ev.file, threadId: ev.threadId, boardId: ev.boardId, text: ev.text, at: ev.at });
+            done({ timedOut: false, event: ev.kind, file: ev.file, threadId: ev.threadId, boardId: ev.boardId, text: ev.text, at: ev.at, ...codeExtras(ev) });
+          });
+          const offPick = deps.events!.on('codeSelection', ev => {
+            if (!includePick || (targetFile && ev.file !== targetFile)) return;
+            done({ timedOut: false, event: 'selection', file: ev.file, boardId: ev.boardId, source: ev.source, ...(ev.rect ? { rect: ev.rect } : {}), ...(ev.fileHash ? { fileHash: ev.fileHash } : {}), at: ev.at });
           });
           const offCodeEdit = deps.events!.on('codeEdit', ev => {
             if (!anyEdit || (targetFile && ev.file !== targetFile)) return;
             done({ timedOut: false, event: 'edit', file: ev.file, kind: ev.kind, at: ev.at });
           });
         });
-        return { body: hit };
+        return { body: await withShot(hit) };
       }
       case 'export.handoff': {
         const file = str('file'), nodeId = str('nodeId');

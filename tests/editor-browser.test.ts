@@ -32,6 +32,10 @@ async function addFile(name: string) {
 }
 
 let alpha: Awaited<ReturnType<typeof addFile>>, bravo: typeof alpha;
+let baseline: Set<string>[];
+// Nodes a test added under a board; afterEach removes them so a failed or timed-out test never leaks into the next.
+const strays = (file: typeof alpha, known: Set<string>) =>
+  Object.values(file.store.snapshot().nodes).filter(node => node.parent === file.board && !known.has(node.id)).map(node => node.id);
 
 beforeAll(async () => {
   workspace = await mkdtemp(join(tmpdir(), 'chort-editor-'));
@@ -50,6 +54,7 @@ beforeAll(async () => {
   alpha = await addFile('Alpha');
   await alpha.commit({ name: 'addPage', args: { name: 'Second' } });
   bravo = await addFile('Bravo');
+  baseline = [alpha, bravo].map(file => new Set(Object.keys(file.store.snapshot().nodes)));
   browser = await launchBrowser();
 }, 30_000);
 
@@ -70,7 +75,13 @@ beforeEach(async () => {
   await page.waitForSelector('.guide-hit');
 }, 30_000);
 
-afterEach(async () => { await page?.close(); });
+afterEach(async () => {
+  await page?.close();
+  for (const [index, file] of [alpha, bravo].entries()) {
+    const ids = strays(file, baseline[index]);
+    if (ids.length) await file.commit({ name: 'removeNodes', args: { ids } });
+  }
+});
 
 afterAll(async () => {
   await browser?.close();
@@ -279,7 +290,6 @@ it.each(['keyboard', 'context menu', 'cut'])('keeps the canvas stable while a %s
   await alpha.store.undo();
   await page.waitForSelector(selector);
   expect(await page.$('.selection, .hover-outline')).toBeNull();
-  await alpha.commit({ name: 'removeNodes', args: { ids: [layer] } });
 });
 
 it('keeps the selected layer and shows the error when its deletion is rejected', async () => {
@@ -301,7 +311,6 @@ it('keeps the selected layer and shows the error when its deletion is rejected',
   expect(app.focus.getSelection(alpha.file)).toEqual([child]);
   expect(await page.$('.selection')).not.toBeNull();
   expect(alpha.store.snapshot().nodes[child]).toBeDefined();
-  await alpha.commit({ name: 'removeNodes', args: { ids: [main, instance] } });
 });
 
 it('removes an active reorder preview when the dragged layer is deleted', async () => {
@@ -326,7 +335,6 @@ it('removes an active reorder preview when the dragged layer is deleted', async 
     expect(await page.$('.ghost-slot .ghost, .drop-box, .drop-line')).toBeNull();
   } finally { await page.mouse.up(); }
   expect(alpha.store.snapshot().nodes[layer]).toBeUndefined();
-  await alpha.commit({ name: 'removeNodes', args: { ids: [group] } });
 });
 
 it('waits for a pasted screenshot before sending by button or Enter', async () => {

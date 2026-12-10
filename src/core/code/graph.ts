@@ -13,29 +13,78 @@ const parsedFileCache = new Map<string, { mtimeMs: number; size: number; specs: 
 
 type PathAlias = { prefix: string; suffix: string; targets: string[] };
 
-function parseAliases(raw: string): { baseUrl: string; aliases: PathAlias[] } {
-  if (!raw.trim()) return { baseUrl: '', aliases: [] };
+export async function readTsconfig(root: string, rel: string): Promise<Record<string, unknown> | null> {
+  const raw = await localFile(root, rel).then(path => readFile(path, 'utf8')).catch(() => '');
+  if (!raw.trim()) return null;
   try {
     const typescript = require('typescript') as typeof import('typescript');
-    const parsed = typescript.parseConfigFileTextToJson('tsconfig.json', raw);
-    const opts = (parsed.config?.compilerOptions ?? {}) as { baseUrl?: unknown; paths?: Record<string, unknown> };
-    const baseUrl = typeof opts.baseUrl === 'string' ? opts.baseUrl.replace(/^\.\/|\/$/g, '') : '';
-    const aliases: PathAlias[] = [];
-    if (opts.paths && typeof opts.paths === 'object') {
-      for (const [pat, targets] of Object.entries(opts.paths)) {
-        if (!Array.isArray(targets)) continue;
-        const star = pat.indexOf('*');
-        aliases.push({
-          prefix: star >= 0 ? pat.slice(0, star) : pat,
-          suffix: star >= 0 ? pat.slice(star + 1) : '',
-          targets: targets.filter((t): t is string => typeof t === 'string'),
-        });
-      }
-    }
-    return { baseUrl, aliases };
+    const config = typescript.parseConfigFileTextToJson(rel, raw).config;
+    return config && typeof config === 'object' ? config as Record<string, unknown> : null;
   } catch {
-    return { baseUrl: '', aliases: [] };
+    return null;
   }
+}
+
+// Root-relative path of a relative extends/references entry; package (node_modules) bases are skipped.
+export function tsconfigRef(fromRel: string, ref: unknown, fileDefault: boolean): string | null {
+  if (typeof ref !== 'string' || !/^\.\.?(?:\/|$)/.test(ref)) return null;
+  let rel = posix.normalize(posix.join(posix.dirname(fromRel), ref));
+  if (!rel.endsWith('.json')) rel = fileDefault ? rel + '.json' : posix.join(rel, 'tsconfig.json');
+  return rel.startsWith('../') ? null : rel;
+}
+
+type TsconfigScope = { baseUrl?: string; paths?: PathAlias[]; refs: string[] };
+
+async function readAliases(root: string): Promise<{ baseUrl: string; aliases: PathAlias[] }> {
+  const loaded = new Map<string, Promise<TsconfigScope>>(), loading = new Set<string>();
+  // Effective baseUrl/paths of one config after `extends` (child overrides parent); targets become root-relative.
+  const load = (rel: string): Promise<TsconfigScope> => {
+    if (loading.has(rel) || (!loaded.has(rel) && loaded.size >= 32)) return Promise.resolve({ refs: [] });
+    if (!loaded.has(rel)) loaded.set(rel, (async () => {
+      loading.add(rel);
+      try {
+        const config = await readTsconfig(root, rel);
+        if (!config) return { refs: [] };
+        const dir = posix.dirname(rel) === '.' ? '' : posix.dirname(rel);
+        let baseUrl: string | undefined, paths: PathAlias[] | undefined;
+        for (const ext of [config.extends].flat()) {
+          const parentRel = tsconfigRef(rel, ext, true);
+          if (!parentRel) continue;
+          const parent = await load(parentRel);
+          baseUrl = parent.baseUrl ?? baseUrl;
+          paths = parent.paths ?? paths;
+        }
+        const opts = (config.compilerOptions ?? {}) as { baseUrl?: unknown; paths?: Record<string, unknown> };
+        if (typeof opts.baseUrl === 'string') baseUrl = posix.normalize(posix.join(dir, opts.baseUrl)).replace(/(.)\/$/, '$1');
+        if (opts.paths && typeof opts.paths === 'object') {
+          const from = baseUrl ?? dir;
+          paths = Object.entries(opts.paths).filter(([, targets]) => Array.isArray(targets)).map(([pat, targets]) => {
+            const star = pat.indexOf('*');
+            return {
+              prefix: star >= 0 ? pat.slice(0, star) : pat,
+              suffix: star >= 0 ? pat.slice(star + 1) : '',
+              targets: (targets as unknown[]).filter((t): t is string => typeof t === 'string').map(t => posix.join(from, t)),
+            };
+          });
+        }
+        const refs = Array.isArray(config.references)
+          ? config.references.map(r => tsconfigRef(rel, (r as { path?: unknown } | null)?.path, false)).filter((r): r is string => !!r)
+          : [];
+        return { baseUrl, paths, refs };
+      } finally { loading.delete(rel); }
+    })());
+    return loaded.get(rel)!;
+  };
+  let rootBase = '';
+  const aliases: PathAlias[] = [];
+  const queue = ['tsconfig.json'];
+  for (let i = 0; i < queue.length; i++) {
+    const { baseUrl, paths, refs } = await load(queue[i]);
+    if (!rootBase && baseUrl) rootBase = baseUrl;
+    if (paths) aliases.push(...paths);
+    for (const ref of refs) if (!queue.includes(ref)) queue.push(ref);
+  }
+  return { baseUrl: rootBase, aliases };
 }
 
 function resolveImport(fromFile: string, spec: string, fileSet: Set<string>, baseUrl: string, aliases: PathAlias[]): string | null {
@@ -64,8 +113,7 @@ function resolveImport(fromFile: string, spec: string, fileSet: Set<string>, bas
     if (!spec.startsWith(alias.prefix) || !spec.endsWith(alias.suffix)) continue;
     const mid = spec.slice(alias.prefix.length, spec.length - alias.suffix.length);
     for (const target of alias.targets) {
-      const mapped = target.includes('*') ? target.replace('*', mid) : target;
-      const hit = tryBase(baseUrl ? posix.join(baseUrl, mapped) : mapped);
+      const hit = tryBase(target.includes('*') ? target.replace('*', mid) : target);
       if (hit) return hit;
     }
   }
@@ -113,13 +161,10 @@ function reachable(start: string, graph: Map<string, Set<string>>): Set<string> 
   return seen;
 }
 
-export async function analyzeSystemUsage(root: string, manifest: Manifest): Promise<SystemUsage> {
+async function importGraph(root: string) {
   const files = (await sourceFiles(root)).map(f => f.split('\\').join('/'));
   const fileSet = new Set(files);
-  const tsconfigRaw = fileSet.has('tsconfig.json')
-    ? await readFile(await localFile(root, 'tsconfig.json'), 'utf8').catch(() => '')
-    : '';
-  const { baseUrl, aliases } = parseAliases(tsconfigRaw);
+  const { baseUrl, aliases } = await readAliases(root);
 
   const importsOf = new Map<string, Set<string>>();
   for (const file of files) {
@@ -146,6 +191,27 @@ export async function analyzeSystemUsage(root: string, manifest: Manifest): Prom
     }
     importsOf.set(file, deps);
   }
+  return { files, fileSet, importsOf };
+}
+
+// Files a linked repo's boards and system items actually reach (plus tokens.css); the rest of the app is not ours to lint.
+function scopeOf(manifest: Manifest, fileSet: Set<string>, importsOf: Map<string, Set<string>>) {
+  const scope = new Set<string>(fileSet.has('tokens.css') ? ['tokens.css'] : []);
+  const items = [...manifest.boards, ...manifest.system?.elements ?? [], ...manifest.system?.components ?? []];
+  for (const start of items.flatMap(item => [item.module, ...'source' in item && item.source ? [item.source] : []])) {
+    if (fileSet.has(start) && !scope.has(start)) for (const f of reachable(start, importsOf)) scope.add(f);
+  }
+  return scope;
+}
+
+export async function linkedScope(root: string, manifest: Manifest) {
+  const { fileSet, importsOf } = await importGraph(root);
+  return scopeOf(manifest, fileSet, importsOf);
+}
+
+export async function analyzeSystemUsage(root: string, manifest: Manifest): Promise<SystemUsage> {
+  const { files, fileSet, importsOf } = await importGraph(root);
+  const scope = manifest.linkedRoot ? scopeOf(manifest, fileSet, importsOf) : null;
 
   const boardDeps = new Map<string, Set<string>>();
   for (const b of manifest.boards) {
@@ -204,14 +270,14 @@ export async function analyzeSystemUsage(root: string, manifest: Manifest): Prom
   const unregisteredRepeats: UnregisteredRepeat[] = [];
   if (manifest.boards.length >= 2) {
     for (const file of files) {
-      if (!/^(?:ui|components|sections)\/.+\.[jt]sx$/.test(file)) continue;
+      if (!/(?:^|\/)(?:ui|components|sections)\/.+\.[jt]sx$/.test(file)) continue;
       if (registeredFiles.has(file)) continue;
       const usedBy = manifest.boards.filter(b => boardDeps.get(b.id)?.has(file)).map(b => b.id);
       if (usedBy.length >= 2) {
         unregisteredRepeats.push({
           source: file,
           usedBy,
-          suggestedKind: file.startsWith('ui/') ? 'element' : 'component',
+          suggestedKind: /(?:^|\/)ui\//.test(file) ? 'element' : 'component',
         });
       }
     }
@@ -228,7 +294,7 @@ export async function analyzeSystemUsage(root: string, manifest: Manifest): Prom
   const layerViolations: LayerViolation[] = [];
   for (const [file, deps] of importsOf) {
     const fromTier = tierOf(file);
-    if (!fromTier) continue;
+    if (!fromTier || (scope && !scope.has(file))) continue;
     for (const target of deps) {
       const toTier = tierOf(target);
       if (!toTier) continue;

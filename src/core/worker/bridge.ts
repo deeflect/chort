@@ -273,7 +273,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             } catch { /* browser may not expose platform font data */ }
             finally { await session.detach(); }
           }
-          const report = await target.evaluate((id, fonts, widths) => window.chortWorker.check(id, fonts, widths), id, platformFonts, widths);
+          const report = await target.evaluate((id, fonts, widths, scope) => window.chortWorker.check(id, fonts, widths, scope), id, platformFonts, widths, nodes);
           return only ? { ...report, issues: report.issues.filter(issue => only.has(issue.nodeId)) } : report;
         });
       },

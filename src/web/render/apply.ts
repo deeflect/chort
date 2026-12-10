@@ -49,12 +49,18 @@ export class Renderer {
     }
   }
 
+  // Keeps the shared WebGL context and compiled programs for the next mount; dispose() releases them.
   clear(): void {
-    this.shaders.destroy();
+    this.shaders.clear();
     this.elements.clear();
     this.hosts.clear();
     this.measuredHeights.clear();
     this.container.replaceChildren();
+  }
+
+  dispose(): void {
+    this.clear();
+    this.shaders.destroy();
   }
 
   apply(patches: Patch[]): void {
@@ -311,9 +317,11 @@ export class Renderer {
     }
     children.forEach((node, index) => {
       let el = this.elements.get(node.id);
+      const fresh = !el;
       if (!el) el = this.makeElement(node);
       if (parent.children[index + first] !== el) parent.insertBefore(el, parent.children[index + first] ?? null);
-      this.reconcile(node.id);
+      // An existing child's own children changed only if the patch touched it, and then apply() reconciles it directly.
+      if (fresh) this.reconcile(node.id);
     });
   }
 

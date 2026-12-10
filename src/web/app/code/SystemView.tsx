@@ -262,6 +262,8 @@ export function SystemView({
                       {items.map((el) => (
                         <SystemElementCard
                           key={el.id}
+                          file={file}
+                          state={state}
                           element={el}
                           mount={elementMounts.find((m) => m.id === el.id)}
                           boards={boards}
@@ -319,6 +321,7 @@ export function SystemView({
                         <SystemComponentCard
                           key={cmp.id}
                           file={file}
+                          state={state}
                           component={cmp}
                           mount={componentMounts.find((m) => m.id === cmp.id)}
                           boards={boards}

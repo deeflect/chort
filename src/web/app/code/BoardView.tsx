@@ -5,7 +5,7 @@ import { api } from '../../client/api.ts';
 import { client, openTab } from '../store.ts';
 import { IconButton, PlainButton, Segmented, TextArea } from '../ui/controls.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
-import { sameAnchor, sourceLabel, startBoardDrag, type Draft, type FlowNode, type Pick, type Position } from './model.ts';
+import { referenceOverlay, sameAnchor, sourceLabel, startBoardDrag, type Draft, type FlowNode, type Pick, type Position } from './model.ts';
 import { OriginPill } from './OriginPill.tsx';
 import { ThreadCard } from './Panels.tsx';
 import type { ProjectState } from './useProject.ts';
@@ -197,6 +197,7 @@ function ReviewClock({ paused, speed }: { paused: boolean; speed: number }) {
 export function BoardView(p: Props) {
   const { row, state, scale, positions, draft, thread, interact, pick, hover } = p;
   const [overlay, setOverlay] = useState(false);
+  const [refWidth, setRefWidth] = useState<number>();
   const [snapshotting, setSnapshotting] = useState(false);
   const portId = row.board.origin?.portId;
   const refUrl = portId ? state.project?.portRefs?.[portId] : undefined;
@@ -256,6 +257,7 @@ export function BoardView(p: Props) {
           fontWeight: draft.pick.styles['font-weight'],
         }
       : {};
+  const reference = referenceOverlay(refWidth, row.size.width, scale);
   const compact = row.width < 480;
   const expanded = row.size.height > row.baseHeight + 4;
   return (
@@ -283,7 +285,7 @@ export function BoardView(p: Props) {
         {row.board.origin && projectFile && (
           <OriginPill
             file={projectFile}
-            board={row.board}
+            item={row.board}
             state={state}
             refUrl={refUrl}
             overlay={overlay}
@@ -309,7 +311,7 @@ export function BoardView(p: Props) {
             </Tooltip>
           )}
           {refUrl && (
-            <Tooltip label={overlay ? 'Hide Canvas reference overlay' : 'Compare against Canvas reference'}>
+            <Tooltip label={(overlay ? 'Hide Canvas reference overlay' : 'Compare against Canvas reference') + (reference.note ? ` (${reference.note})` : '')}>
               <IconButton
                 icon={overlay ? EyeOff : Eye}
                 size={13}
@@ -375,7 +377,7 @@ export function BoardView(p: Props) {
           )}
           {overlay && refUrl && (
             <div className="code-ref-overlay" style={{ left: 0, width: row.width, height: row.height }} aria-hidden>
-              <img src={refUrl} alt="" />
+              <img src={refUrl} alt="" style={{ width: reference.width }} onLoad={(e) => setRefWidth(e.currentTarget.naturalWidth)} />
             </div>
           )}
           {p.canFocusInteract && (
