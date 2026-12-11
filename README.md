@@ -1,31 +1,31 @@
 <p align="center"><a href="https://chort.design"><img src="assets/icon-512.png" alt="chort icon" width="112"></a></p>
 <h1 align="center">chort</h1>
-<p align="center"><strong>Design canvas for coding agents — real HTML and CSS over MCP</strong></p>
-<p align="center"><a href="https://chort.design">Website</a> · <a href="https://youtu.be/du8EQkYv-Ek">Watch 47s demo</a> · <a href="https://github.com/deeflect/chort/releases/latest">Download Beta (macOS Apple silicon)</a> · <a href="https://github.com/deeflect/chort/issues/new">Report a bug</a></p>
+<p align="center"><strong>Code Mode canvas, mechanical UI lints, and design-system enforcement for coding agents</strong></p>
+<p align="center"><a href="https://chort.design">Website</a> · <a href="https://youtu.be/du8EQkYv-Ek">Watch demo</a> · <a href="https://github.com/deeflect/chort/releases/latest">Download Beta (macOS Apple silicon)</a> · <a href="https://github.com/deeflect/chort/issues/new">Report a bug</a></p>
 <p align="center"><img src="https://img.shields.io/badge/platform-macOS%20Apple%20silicon-111111?style=flat-square" alt="platform: macOS Apple silicon"> <img src="https://img.shields.io/badge/status-free%20beta-111111?style=flat-square" alt="status: free beta"> <img src="https://img.shields.io/badge/license-AGPL--3.0-111111?style=flat-square" alt="license: AGPL-3.0"></p>
-<p align="center"><img src="assets/og.png" alt="chort: design canvas for coding agents" width="100%"></p>
+<p align="center"><img src="assets/og.png" alt="chort: Code Mode canvas and UI lints for coding agents" width="100%"></p>
 
-chort (chort.design) is a local macOS HTML/CSS design canvas for AI coding agents by Dmitry (Dee) Kargaev — distinct from Insilico crypto charting (chort.com) and the Slavic folklore term. Claude Code, Codex and any MCP agent draw boards in real HTML and CSS laid out by a real browser engine, while you direct, comment on the canvas, and export clean JSX/Tailwind.
+chort ([chort.design](https://chort.design)) is an open-source, local-first macOS workbench for coding agents by Dmitry (Dee) Kargaev — distinct from Insilico crypto charting (chort.com) and the Slavic folklore term. Link a real React/Vite/Next.js repo in **Code Mode**, enforce a 3-tier design system (`chort code check`), run mechanical browser UI lints returned as plain text over local MCP (`127.0.0.1:4117`), and gate Canvas-to-Code ports with pixelmatch drift detection.
 
 The beta is free, with no account or call limits.
 
 ## Download
 
-Grab the latest signed & notarized macOS beta installer from **[GitHub Releases](https://github.com/deeflect/chort/releases/latest)**:
+Grab the latest signed & notarized macOS beta installer from **[GitHub Releases](https://github.com/deeflect/chort/releases/latest)** or install via Homebrew:
 
 - **macOS (Apple silicon):** `chort-0.1.20-mac-arm64.dmg`
+- **Homebrew:** `brew install --cask deeflect/tap/chort`
 
 Automatic updates are built in and pull directly from this repository's GitHub Releases (`chort → Check for Updates…`).
 
 ## Features
 
-- **Real HTML & CSS:** Agents write boards with `write_html` and edit styles with `update_styles`—no custom vector format translation.
-- **Local files, Git history:** Boards live in `~/Documents/chort` on your disk. No hosted server, no account, no cloud sync.
-- **Canvas comments:** Comment directly on frames; agents read the threads, apply fixes, and resolve them.
-- **Automated design checks:** `check_design` reports overflow, low contrast, misalignment and tiny text as text so agents need fewer screenshots.
-- **Components & Tailwind v4 tokens:** Main components + instances, CSS custom property design tokens, atomic undo per agent turn, and checkpoints.
-- **Clean code & export:** `get_jsx` returns JSX with Tailwind classes or inline styles; export PNG, JPG, WebP, AVIF, SVG, PDF and handoff bundles.
-- **Self-contained Mac app:** Bundles its own headless browser and runtime—no Chrome, Node or npm install required.
+- **Code Mode (linked React/Vite/Next.js repos):** Put a real local repo on a spatial canvas with an architectural flow map, live/still boards, inline text/style/token edits back to source, and pinned comments with source anchors, origin diffs, and human selection wakeups.
+- **3-tier design system enforcement (`chort code check`):** Enforces `Foundations → Elements → Components` with static usage & coverage tracking across reachable files (`tsconfig` extends/references). Fails bottom-up on import DAG violations, raw styled controls, arbitrary CSS utilities, duplicated markup, orphan modules, unused system items, missing primitive states, and single-width components.
+- **Mechanical browser UI lints:** Returns container overflow, clipped text, row/column alignment, non-concentric nested border radii, hover layout shift, cramped click targets, and WCAG contrast as plain text — plus state/theme matrix contact sheets so agents stop guessing from screenshots.
+- **Canvas-to-Code porting & drift gating:** Right-click Send to Code promotes Tailwind v4 tokens, `.dark` / `[data-theme]` themes, fonts, and content-addressed assets into `.chort-port/` with a canvas reference overlay and pixelmatch port-drift gating (`>=15%` drift flagged).
+- **Local files, Git history, zero cloud:** Boards live in `~/Documents/chort` on your disk. Loopback-only MCP (`127.0.0.1:4117`) with Host/Origin checks, atomic undo per agent turn, checkpoints, and `chort code` CLI.
+- **Self-contained Mac app:** Bundles its own headless Chromium and runtime — no Chrome, Node, or npm install required.
 
 ## Run from source
 
