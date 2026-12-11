@@ -63,6 +63,7 @@ const gif = `https://chort.design${basePath}.gif?v=${v}`;
 </>}
 <meta name="twitter:image" content={gif}>
 <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+<link rel="alternate" type="application/atom+xml" href="https://github.com/deeflect/chort/releases.atom" title="chort releases">
 {jsonld && <script is:inline type="application/ld+json" set:html={JSON.stringify(jsonld)} />}
 <slot name="head" />
 <script is:inline defer src="https://tail.deeflect.com/script.js" data-website-id="ff1595ea-c77d-4e76-b43b-24a44d377394" data-domains="chort.design,www.chort.design"></script>
