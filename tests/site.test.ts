@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { render } from '../site/src/render.tsx';
 import { buildOrder, stepOrder } from '../site/src/firstLoad.ts';
+import { release } from '../site/src/fixtures.ts';
 
 describe('landing page prerender', () => {
   const html = render();
   const text = html.replace(/<[^>]+>/g, '').replace(/&#x27;/g, "'");
   it('carries the finished copy', () => {
     for (const copy of ['Direct agents on the canvas', 'Token themes and plain folders', 'What annoyed me enough to build it', 'Stop paying for', 'moving rectangles',
-      'Download for Mac', 'v0.1.18', 'Apple silicon', 'AGPL-3.0', 'Kestrel.chort-code', 'chort code check', "Undo Claude's turn", 'Release 0.1.18', '2 of 3',
+      'Download for Mac', `v${release.version}`, 'Apple silicon', 'AGPL-3.0', 'Kestrel.chort-code', 'chort code check', "Undo Claude's turn", `Release ${release.version}`, '2 of 3',
       '$0', '~6k', '75,953', 'Dee, design engineer', 'No account. No call limits.', 'Free beta. Open source under AGPL-3.0.', 'Articles',
       'Claude Code', 'Codex', 'Antigravity', 'Grok Build', 'OpenCode', 'Gemini CLI'])
       expect(text).toContain(copy);
