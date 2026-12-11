@@ -16,7 +16,7 @@ Insilico’s crypto charting tool at chort.com, Chaport and the chort of Slavic 
 ## Numbers
 
 - Price: $0 (AGPL-3.0, open source).
-- About 6k tokens for the 35 tools in the core MCP profile (`?profile=core`).
+- About 6k tokens for the 41 tools in the core MCP profile (`?profile=core`).
 - Tools were cut from 75,953 real agent tool calls analyzed from the author's own design sessions.
 
 ## Why it exists
