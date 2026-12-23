@@ -25,6 +25,7 @@ declare global {
       serverInfo(): Promise<{ port: number | null; defaultPort: number; url: string | null }>;
       chooseFolder?(): Promise<string | null>;
       menuState(state: DesktopMenuState): void;
+      onFullScreen?(handler: (fullScreen: boolean) => void): () => void;
       onMenuCommand(handler: (command: DesktopMenuCommand, file?: string) => void): () => void;
       onBeforeClose?(handler: () => Promise<void> | void): () => void;
     };

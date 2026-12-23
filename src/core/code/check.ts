@@ -39,6 +39,7 @@ const MESSAGES: Record<string, string> = {
   'system-element-section': 'System elements must be ui/ primitives, not sections or boards.',
   'system-element-wrapper': 'Register the repeated item as the element, not its list/section/page wrapper.',
   'system-component-board': 'System components must come from components/, not boards/.',
+  'system-flow-name': 'Flow "System" duplicates Chort\'s built-in System view; put primitives in ui/ and shared components in components/ instead of static showcase pages.',
   'component-single-width': 'System components must declare at least 2 responsive widths (e.g. [1280, 390]).',
   'arbitrary-css-utility': 'Use semantic tokens.css utilities instead of arbitrary CSS property utilities or raw inline color/type/padding literals.',
   'missing-ui-states': 'Interactive ui/ primitives must define hover, focus-visible, and disabled states.',
@@ -57,7 +58,7 @@ export type Issue = { file: string; line: number; rule: string; message: string 
 const conventions = new Set([
   'file-length', 'raw-color', 'tailwind-palette-color', 'arbitrary-css-utility', 'banned-dependency',
   'timer-animation', 'viewport-height', 'ui-viewport-shell', 'system-element-section', 'system-element-wrapper',
-  'system-component-board', 'component-single-width', 'raw-control-in-board', 'duplicate-board-markup',
+  'system-component-board', 'system-flow-name', 'component-single-width', 'raw-control-in-board', 'duplicate-board-markup',
   'layer-violation', 'cross-board-import', 'unregistered-repeat', 'unused-system-item', 'orphan-module',
 ]);
 export function splitLint(issues: Issue[], linked: boolean) {
@@ -70,18 +71,30 @@ const HEX = /(?<![\w&])#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b/gi;
 // Digits-only hex (#1042) is copy unless it sits in an arbitrary value or after a color-ish property.
 const COLOR_CONTEXT = /(?:-\[[^\]\s]*|\b(?:color|fill|stroke|background|bg|shadow|outline|ring|border|gradient)[\w-]*['"]?\s*[:=][^;,}]*)$/i;
 
+// Mask frontmatter, <style>, and <script> in .astro files while preserving newlines so line numbers stay exact.
+const blankKeepLines = (s: string) => s.replace(/[^\r\n]/g, ' ');
+function astroMarkup(source: string) {
+  return source
+    .replace(/^\s*---[ \t]*\r?\n[\s\S]*?^---[ \t]*\r?$/m, blankKeepLines)
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, blankKeepLines)
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, blankKeepLines);
+}
+
 export function lintSource(file: string, source: string, tokensCss = '', isTokenFile = false) {
   const issues: Issue[] = [];
   const lines = source.split(/\r?\n/);
-  const ui = /(?:^|\/)ui\//.test(file), css = file.endsWith('.css'), tokens = isTokenFile || /(?:^|\/)tokens\.css$/.test(file);
+  const ui = /(?:^|\/)ui\//.test(file), css = file.endsWith('.css'), astro = file.endsWith('.astro'), tokens = isTokenFile || /(?:^|\/)tokens\.css$/.test(file);
   const cap = ui ? 180 : 400;
   if (!/(?:^|\/)fixtures\.ts$/.test(file) && !tokens && lines.filter((_,i) => i < lines.length-1 || lines[i]).length > cap) issues.push(issue(file, cap+1, 'file-length'));
+  let inStyle = false;
   for (const [i,line] of lines.entries()) {
+    if (astro && /<style\b/i.test(line)) inStyle = true;
+    const lineCss = css || inStyle;
     const add = (rule: string) => issues.push(issue(file, i+1, rule));
     const text = line.replace(/&#x?[\da-f]+;?/gi, '').replace(/\bhref\s*=\s*(?:"#[a-zA-Z0-9_-]*"|'#[a-zA-Z0-9_-]*')/g, '').replace(/\burl\(\s*['"]?#[a-zA-Z0-9_-]+['"]?\s*\)/gi, '');
-    if (!tokens && ([...text.matchAll(HEX)].some(m => css || /[a-f]/i.test(m[0]) || COLOR_CONTEXT.test(text.slice(0, m.index))) || /\b(?:rgba?|hsla?|ok(?:lch|lab)|lab|lch|hwb)\(/i.test(text))) add('raw-color');
+    if (!tokens && ([...text.matchAll(HEX)].some(m => lineCss || /[a-f]/i.test(m[0]) || COLOR_CONTEXT.test(text.slice(0, m.index))) || /\b(?:rgba?|hsla?|ok(?:lch|lab)|lab|lch|hwb)\(\s*(?!from\s+var\()/i.test(text))) add('raw-color');
     if (!tokens && /(?<![\w-])(?:bg|text|border|ring|outline|fill|stroke|from|via|to)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|[1-9]00|950)\b/.test(line)) add('tailwind-palette-color');
-    if (!tokens && !css && (/\[(?:color|background(?:-color)?|padding(?:-[a-z]+)?|margin(?:-[a-z]+)?|font-size|border-radius):[^\]]+\]/.test(line) || /\bstyle\s*=\s*\{\{[^}]*\b(?:color|backgroundColor|background|fontSize|borderRadius)\s*:\s*['"](?!var\()[^'"]+['"]/.test(line))) add('arbitrary-css-utility');
+    if (!tokens && !lineCss && (/\[(?:color|background(?:-color)?|padding(?:-[a-z]+)?|margin(?:-[a-z]+)?|font-size|border-radius):[^\]]+\]/.test(line) || /\bstyle\s*=\s*\{\{[^}]*\b(?:color|backgroundColor|background|fontSize|borderRadius)\s*:\s*['"](?!var\()[^'"]+['"]/.test(line))) add('arbitrary-css-utility');
     if (/(?:from\s*|import\s*\(?\s*|require\(\s*)['"](?:chort|react-router(?:-dom)?|next\/(?:auth|navigation|router)|next-auth|@auth\/[^'"]+|@clerk\/[^'"]+|firebase\/auth|axios|swr|@tanstack\/react-query|zustand|redux|react-redux|@reduxjs\/toolkit|node-fetch|react-hook-form|formik)(?:\/|['"])|\bfetch\s*\(/.test(line)) add('banned-dependency');
     if (/transition(?:-property)?\s*:\s*(?:all\b|[^;}]*\b(?:width|height|top|left|margin|padding)\b)|transition-(?:all\b|\[[^\]]*\b(?:width|height|top|left|margin|padding)\b)/.test(line)) add('layout-transition');
     if (/(?:hover|focus(?:-visible)?|active):(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|border(?:-[trblxy])?-(?:0|2|4|8)|border(?![-\w])|[wh]-[\w.[\]/]+|tracking-[\w.[\]-]+|p[trblxy]?-\d|m[trblxy]?-\d|text-(?:xs|sm|base|lg|xl|\d+xl))\b/.test(line)) add('hover-layout-class');
@@ -93,21 +106,26 @@ export function lintSource(file: string, source: string, tokensCss = '', isToken
     if (/\b(?:min-|max-)?h-screen\b|\b100vh\b/.test(line)) add('viewport-height');
     if (ui && /\b(?:min-)?h-[dsl]vh\b/.test(line)) add('ui-viewport-shell');
     if (/\bwill-change(?:\s*:|-(?:auto|scroll|contents|transform))\b|\bwillChange\s*:|transition(?:-property)?\s*:[^;}]*\b(?:backdrop-)?filter\b|transition-\[[^\]]*\b(?:backdrop-)?filter\b/.test(line)) add('expensive-animation');
+    if (astro && /<\/style>/i.test(line)) inStyle = false;
   }
-  if (/\.[jt]sx$/.test(file)) {
-    const lineAt = (index: number) => source.slice(0, index).split(/\r?\n/).length;
+  if (/\.(?:[jt]sx|astro)$/.test(file)) {
+    const markup = astro ? astroMarkup(source) : source;
+    const lineAt = (index: number) => markup.slice(0, index).split(/\r?\n/).length;
     const attrs = String.raw`(?:[^>{}]|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*`;
-    for (const m of source.matchAll(new RegExp(`<(?:div|span)\\b(${attrs})>`, 'g'))) {
-      if (/\bonClick\s*=/.test(m[1]) && !/\brole\s*=/.test(m[1])) issues.push(issue(file, lineAt(m.index!), 'clickable-non-button'));
+    for (const m of markup.matchAll(new RegExp(`<(?:div|span)\\b(${attrs})>`, 'g'))) {
+      if (/\bon[Cc]lick\s*=/.test(m[1]) && !/\brole\s*=/.test(m[1])) issues.push(issue(file, lineAt(m.index!), 'clickable-non-button'));
     }
-    for (const m of source.matchAll(new RegExp(`<([bB]utton)\\b(${attrs})>\\s*(?:<[A-Z][\\w.]*\\b${attrs}\\/>|<svg\\b${attrs}\\/>|<svg\\b[\\s\\S]*?<\\/svg>)\\s*<\\/\\1>`, 'g'))) {
-      if (!/\b(?:aria-label|aria-labelledby|title)\s*=/.test(m[2])) issues.push(issue(file, lineAt(m.index!), 'unlabeled-icon-button'));
+    for (const m of markup.matchAll(new RegExp(`<([bB]utton)\\b(${attrs})>\\s*(?:<[A-Z][\\w.]*\\b(${attrs})\\/>|<svg\\b${attrs}\\/>|<svg\\b[\\s\\S]*?<\\/svg>)\\s*<\\/\\1>`, 'g'))) {
+      if (!/\b(?:aria-label|aria-labelledby|title)\s*=/.test(m[2]) && !(m[3] && /\b(?:label|text|title|heading)\s*=/.test(m[3]))) {
+        issues.push(issue(file, lineAt(m.index!), 'unlabeled-icon-button'));
+      }
     }
-    if (ui && /\bexport\b/.test(source)) {
-      const interactive = [...source.matchAll(new RegExp(`<(button|input|select|a)\\b(${attrs})>`, 'g'))].find(m => /\bclassName\s*=/.test(m[2]));
+    if (ui && (astro || /\bexport\b/.test(source))) {
+      const interactive = [...markup.matchAll(new RegExp(`<(button|input|select|a)\\b(${attrs})>`, 'g'))].find(m => /\b(?:className|class(?::list)?)\s*=/.test(m[2]));
       if (interactive) {
         const tag = interactive[1];
-        const cssHas = (pseudo: string) => new RegExp(`\\b${tag}:${pseudo}\\b`).test(tokensCss);
+        const styles = astro ? [...source.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(s => s[1]).join('\n') + '\n' + tokensCss : tokensCss;
+        const cssHas = (pseudo: string) => new RegExp(`(?:^|[\\s,>+~(])(?:${tag}|\\*|[.#\\[\\w-]+)?:${pseudo}\\b`, 'm').test(styles);
         const missing: string[] = [];
         if ((tag === 'button' || tag === 'a') && !/\bhover:/.test(source) && !cssHas('hover')) missing.push('hover');
         if (!/\bfocus-visible:/.test(source) && !cssHas('focus-visible')) missing.push('focus-visible');
@@ -125,7 +143,7 @@ export function lintManifest(manifest: Manifest) {
   const issues: Issue[] = [];
   for (const [i, el] of (manifest.system?.elements ?? []).entries()) {
     const line = i + 1;
-    if (/^(?:sections|boards)\//.test(el.source ?? '') || /^(?:sections|boards)\//.test(el.module)) {
+    if (/^(?:sections|boards|src\/pages|src\/components\/screens)\//.test(el.source ?? '') || /^(?:sections|boards|src\/pages|src\/components\/screens)\//.test(el.module)) {
       issues.push(issue('chort.json', line, 'system-element-section'));
     }
     if (/(?:^|[-_\s])(?:list|shelf|section|footer|page)s?$/i.test(el.id) || /(?:^|[-_\s])(?:list|shelf|section|footer|page)s?$/i.test(el.name.trim())) {
@@ -134,12 +152,15 @@ export function lintManifest(manifest: Manifest) {
   }
   for (const [i, cmp] of (manifest.system?.components ?? []).entries()) {
     const line = i + 1;
-    if (/^boards\//.test(cmp.source ?? '') || /^boards\//.test(cmp.module)) {
+    if (/^(?:boards|src\/pages)\//.test(cmp.source ?? '') || /^(?:boards|src\/pages)\//.test(cmp.module)) {
       issues.push(issue('chort.json', line, 'system-component-board'));
     }
     if (cmp.widths && cmp.widths.length < 2) {
       issues.push(issue('chort.json', line, 'component-single-width', `Component "${cmp.id}" declares only 1 width (${cmp.widths[0]}px); add desktop + mobile widths (e.g. [1280, 390]).`));
     }
+  }
+  if (manifest.boards.some(b => b.group?.trim().toLowerCase() === 'system')) {
+    issues.push(issue('chort.json', 1, 'system-flow-name'));
   }
   return issues;
 }
@@ -228,7 +249,7 @@ function fingerprintBoards(boardSources: Map<string, string>): Issue[] {
 
 export function lintProjectArchitecture(files: Map<string, string>, manifest: Manifest, seededModules: Set<string>): Issue[] {
   const issues: Issue[] = [];
-  const hasUi = [...files.keys()].some(f => /^ui\/.+\.[jt]sx$/.test(f)) || (manifest.system?.elements?.length ?? 0) > 0;
+  const hasUi = [...files.keys()].some(f => /(?:^|\/)ui\/.+\.(?:[jt]sx|astro)$/.test(f)) || (manifest.system?.elements?.length ?? 0) > 0;
   const checkRawControls = !manifest.linkedRoot && (hasUi || manifest.boards.length >= 2);
   const boardSources = new Map<string, string>();
   const attrs = String.raw`(?:[^>{}]|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*`;
@@ -236,10 +257,13 @@ export function lintProjectArchitecture(files: Map<string, string>, manifest: Ma
   for (const [file, source] of files) {
     if (seededModules.has(file)) continue;
     if (/^boards\/.+\.[jt]sx$/.test(file)) boardSources.set(file, source);
-    if (checkRawControls && /^(?:boards|sections)\/.+\.[jt]sx$/.test(file)) {
-      const lineAt = (index: number) => source.slice(0, index).split(/\r?\n/).length;
-      for (const m of source.matchAll(new RegExp(`<(button|input|select)\\b(${attrs})>`, 'g'))) {
-        if (/\bclassName\s*=/.test(m[2])) {
+    const isTsxBoard = /^(?:boards|sections)\/.+\.[jt]sx$/.test(file);
+    const isAstroBoard = /^(?:src\/pages|src\/components\/screens)\/.+\.astro$/.test(file);
+    if (checkRawControls && (isTsxBoard || isAstroBoard)) {
+      const markup = isAstroBoard ? astroMarkup(source) : source;
+      const lineAt = (index: number) => markup.slice(0, index).split(/\r?\n/).length;
+      for (const m of markup.matchAll(new RegExp(`<(button|input|select)\\b(${attrs})>`, 'g'))) {
+        if (/\b(?:className|class(?::list)?)\s*=/.test(m[2])) {
           issues.push(issue(file, lineAt(m.index!), 'raw-control-in-board', `Styled raw <${m[1]}> in ${file}; use a shared ui/ primitive instead.`));
           break; // One clear signal per board/section file.
         }
@@ -252,11 +276,11 @@ export function lintProjectArchitecture(files: Map<string, string>, manifest: Ma
 
 export function sortLintIssues(issues: Issue[]): Issue[] {
   const rank = (file: string) => {
-    if (file === 'tokens.css' || file === 'motion.ts' || file === 'chort.json') return 0;
+    if (/(?:^|\/)tokens\.css$/.test(file) || file === 'motion.ts' || file === 'chort.json') return 0;
     if (/^(?:.*\/)?ui\//.test(file)) return 1;
     if (/^(?:.*\/)?components\//.test(file)) return 2;
-    if (/^(?:.*\/)?sections\//.test(file)) return 3;
-    if (/^(?:.*\/)?boards\//.test(file)) return 4;
+    if (/^(?:.*\/)?(?:sections|screens)\//.test(file)) return 3;
+    if (/^(?:.*\/)?(?:boards|pages)\//.test(file)) return 4;
     return 5;
   };
   return [...issues].sort((a, b) => rank(a.file) - rank(b.file) || a.file.localeCompare(b.file) || a.line - b.line);
@@ -306,14 +330,14 @@ export function projectChecks() {
     }
     const diagnostics = outputs.filter(Boolean).join('\n');
     const sources = new Map<string, string>();
-    for (const name of await sourceFiles(root)) if (/\.(?:[jt]sx?|css)$/.test(name)) {
+    for (const name of await sourceFiles(root)) if (/\.(?:[jt]sx?|astro|css)$/.test(name)) {
       sources.set(name, await readFile(await localFile(root, name), 'utf8'));
     }
     const sheet = tokenSources.find(name => sources.has(name));
-    const tokensCss = sheet ? sources.get(sheet)! : '';
+    const allCss = [...sources.entries()].filter(([name]) => name.endsWith('.css')).map(([, content]) => content).join('\n');
     const lint = [];
     for (const [name, content] of sources) {
-      lint.push(...lintSource(name, content, tokensCss, name === sheet));
+      lint.push(...lintSource(name, content, allCss, name === sheet));
     }
     return { diagnostics, lint, sources, missing };
   }

@@ -103,8 +103,12 @@ export function LeftPanel({
   const flowsRef = useRef<HTMLDivElement>(null);
   const name = fileName(file);
   const issues = systemIssueCount(state.project?.systemUsage, state.report);
-  // Counted as the Draft project list counts it (files.ts): elements, components and the shared elements the System shows.
-  const systemCount = elements.length + components.length + (state.project?.manifest ? sharedElements(state.project.manifest).length : 0);
+  // Counted as the Draft project list counts it (files.ts): elements, components and any unmounted Astro components System will show.
+  const shownSources = new Set([...elements, ...components].map((e) => e.source ?? e.module));
+  const pendingShared = (state.project?.manifest ? sharedElements(state.project.manifest) : []).map((s) => s.path);
+  const pendingDiscovered = (state.project?.systemUsage?.astroComponents ?? []).map((c) => c.source);
+  const pendingExtra = new Set([...pendingShared, ...pendingDiscovered].filter((p) => !shownSources.has(p)));
+  const systemCount = elements.length + components.length + pendingExtra.size;
   const boards = group === ALL_FLOWS ? [...groups.values()].flat() : (groups.get(group) ?? []);
   // An agent's glyph takes the place of a row's count.
   const flowWork = (flow: string) => (flow === ALL_FLOWS ? [...groups.values()].flat() : groups.get(flow) ?? []).map((b) => work[b.id]).find(Boolean);

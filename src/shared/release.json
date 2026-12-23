@@ -1,17 +1,13 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "date": "2026-12-23",
-  "title": "Review mode, Astro 7 and linked projects",
-  "summary": "Draft and Code open in Review mode with Select ready, linked views share one workspace, and Astro 7 previews alongside React.",
+  "title": "Review sidebar persistence, Astro System and full screen",
+  "summary": "Review mode keeps its sidebar open across tabs and modes, Astro projects populate System and run full lint checks, and macOS full screen clears the traffic-light inset.",
   "items": [
-    "Switch Review and Edit in the dock; Review keeps Select read-only with C for comments, Edit unlocks editing.",
-    "Pin comments or drag areas; pins survive redraws and deletes, stay per page, preview images, and restore via Undo.",
-    "Linked Draft and Code projects share one Home card, tab, and location switcher, keeping their link on rename or move.",
-    "Live agent presence covers Code boards and System cards with outlines, jump pill, Source changed, and Done summary.",
-    "Convert Draft boards to Astro 7 pages with typed components, tokens, fonts, and opt-in Project mode.",
-    "Open React/Vite or Astro 7 repos via a guided wizard that previews every write before one trust step.",
-    "GPU pan and pinch-zoom skip mid-gesture React re-renders, WebGL shaders pause while moving, and System loads faster.",
-    "Code adds a Play toggle, live state previews, grouped System variants, prop edits, tokens, and offline HTML export.",
-    "Unified MCP (code_project, 44 core tools) adds session isolation, overwrite guards, compact checks, and oxlint."
+    "Draft Review mode adds the Open project panel toggle and read-only left sidebar, matching Code Review mode.",
+    "The Review sidebar stays open across pages, tabs, Draft and Code switches, and restarts until you close it.",
+    "Astro Code projects auto-populate System and sidebar counts from reusable components in src/components/ui/ and src/components/, and render explicit .astro targets in manifest.system.",
+    "Standalone Astro projects now run chort's lint, three-tier dependency, orphan-module, raw-control, and duplicate System-flow checks on .astro files, with updated chort and chort-code skills.",
+    "macOS full screen clears the left traffic-light inset in the tab bar and bare editor."
   ]
 }

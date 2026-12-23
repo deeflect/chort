@@ -265,6 +265,10 @@ function show() {
     win.webContents.setIgnoreMenuShortcuts(rendererOwnsShortcut(input, process.platform === 'darwin', !!workspaceMenu?.text));
   });
   win.webContents.setUserAgent(`${win.webContents.getUserAgent()} chort-desktop`);
+  const sendFullScreen = () => win?.webContents.send('chort:fullscreen', win.isFullScreen());
+  win.on('enter-full-screen', sendFullScreen);
+  win.on('leave-full-screen', sendFullScreen);
+  win.webContents.on('did-finish-load', sendFullScreen);
   win.once('ready-to-show', () => win?.show());
   win.on('close', () => { try { writeFileSync(stateFile(), JSON.stringify(win.getNormalBounds())); } catch {} });
   win.on('closed', () => { win = null; pendingMenuCommands = []; resetMenu(); });

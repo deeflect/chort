@@ -94,12 +94,18 @@ export type LayerViolation = {
   target: string;
   rule: 'layer-violation' | 'cross-board-import';
 };
+export type AstroComponentUsage = {
+  source: string;
+  kind: 'element' | 'component';
+  usedBy: string[];
+};
 export type SystemUsage = {
   items: Record<string, SystemItemUsage>;
   unregisteredRepeats: UnregisteredRepeat[];
   unusedItems: string[];
   layerViolations?: LayerViolation[];
   orphanModules?: string[];
+  astroComponents?: AstroComponentUsage[];
 };
 
 type Project = { file: string };

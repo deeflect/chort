@@ -15,7 +15,7 @@ The beta is free, with no account or call limits.
 
 Grab the latest signed & notarized macOS beta installer from **[GitHub Releases](https://github.com/deeflect/chort/releases/latest)** or install via Homebrew:
 
-- **macOS (Apple silicon):** `chort-0.2.0-mac-arm64.dmg`
+- **macOS (Apple silicon):** `chort-0.2.1-mac-arm64.dmg`
 - **Homebrew:** `brew install --cask deeflect/tap/chort`
 
 Automatic updates are built in and pull directly from this repository's GitHub Releases (`chort → Check for Updates…`).
@@ -57,7 +57,7 @@ Other HTTP MCP clients can connect to `http://127.0.0.1:4117/mcp`. The [agent gu
 
 ## Build a DMG
 
-On Apple silicon macOS, run `npm ci` and `npm run app:build`. The local installer is written to `release/chort-0.2.0-mac-arm64.dmg`. Automatic updates require a signed release. See [macOS updates](docs/mac-updates.md).
+On Apple silicon macOS, run `npm ci` and `npm run app:build`. The local installer is written to `release/chort-0.2.1-mac-arm64.dmg`. Automatic updates require a signed release. See [macOS updates](docs/mac-updates.md).
 
 ## Tests
 

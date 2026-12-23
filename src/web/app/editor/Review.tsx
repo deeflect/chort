@@ -1,7 +1,7 @@
 import { LocationPill, projectLocationItems } from '../LocationPill.tsx';
 import { pageIcon, useLinkedProject } from '../ProjectNav.tsx';
 import { useEffect, useRef } from 'react';
-import { Archive, ChevronLeft, ChevronRight, MessageCircle, Wrench, X } from 'lucide-react';
+import { Archive, MessageCircle, PanelLeftOpen, Wrench, X } from 'lucide-react';
 import type { Doc, Turn } from '../../../shared/types.ts';
 import { client } from '../store.ts';
 import { ControlRail, CountIcon, IconButton, PlainButton, SelectTrigger, StopButton } from '../ui/controls.tsx';
@@ -13,7 +13,7 @@ import { BoardCheck } from './BoardCheck.tsx';
 import { agentTargetInfo, useTimer } from './LeftPanel.tsx';
 import { END_SHOWN, endSeenAt, useWake } from './live.ts';
 import { targetLabel } from './turns.ts';
-import { childrenOf, footerState, pageStep } from './logic.ts';
+import { childrenOf, footerState } from './logic.ts';
 import { Comments } from './right/Comments.tsx';
 import { BoardHtml } from './right/styles/Css.tsx';
 import { Section } from './right/styles/Section.tsx';
@@ -23,18 +23,14 @@ export type ReviewPane = 'comments' | 'workflows';
 
 const boardsOf = (doc: Doc, page: string) => doc.pages[page]?.archive ? [] : childrenOf(doc, page).filter(node => node.type === 'frame');
 
-// Top left in review: the page you are on, with the project's other places one click away.
-export function PagesPill() {
+// Top left in review: the page you are on, with the project panel and every other place one click away.
+export function PagesPill({ onOpenLeft }: { onOpenLeft: () => void }) {
   const { file, doc, page, turns } = useEditor();
   const project = useLinkedProject(file);
   if (!doc || !page) return null;
-  const previous = pageStep(doc, page, -1), next = pageStep(doc, page, 1), current = doc.pages[page];
-  // Steppers sit first so they stay under the pointer while the page name changes width.
+  const current = doc.pages[page];
   return <LocationPill className="float-pill review-nav" menuLabel="Pages" surface={project ? 'Draft' : undefined} label={current.name} icon={current.archive ? Archive : pageIcon(current.icon)}
-    leading={(previous || next) && <>
-      <Tooltip label="Previous page" keys="Page Up"><IconButton icon={ChevronLeft} label="Previous page" className="float-button" disabled={!previous} onClick={() => previous && setPage(previous)} /></Tooltip>
-      <Tooltip label="Next page" keys="Page Down"><IconButton icon={ChevronRight} label="Next page" className="float-button" disabled={!next} onClick={() => next && setPage(next)} /></Tooltip>
-    </>}
+    leading={<Tooltip label="Open project panel"><IconButton icon={PanelLeftOpen} label="Open project panel" className="float-button" onClick={onOpenLeft} /></Tooltip>}
     items={projectLocationItems({ project, draftDoc: doc, activeDraftPage: page, onSelectDraftPage: setPage, turns })} />;
 }
 

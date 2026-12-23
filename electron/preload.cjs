@@ -1,6 +1,13 @@
 // Sandboxed preload: the desktop pages (splash, stopped) and the app reach the main process only through these calls.
 const { contextBridge, ipcRenderer } = require('electron');
 
+let fullScreen = false;
+const fullScreenListeners = new Set();
+ipcRenderer.on('chort:fullscreen', (_event, value) => {
+  fullScreen = !!value;
+  for (const listener of fullScreenListeners) listener(fullScreen);
+});
+
 contextBridge.exposeInMainWorld('chortDesktop', {
   capture: () => ipcRenderer.invoke('chort:capture'),
   restart: () => ipcRenderer.send('chort:restart'),
@@ -11,6 +18,11 @@ contextBridge.exposeInMainWorld('chortDesktop', {
   serverInfo: () => ipcRenderer.invoke('chort:server-info'),
   chooseFolder: () => ipcRenderer.invoke('chort:choose-folder'),
   menuState: state => ipcRenderer.send('chort:menu-state', state),
+  onFullScreen: handler => {
+    fullScreenListeners.add(handler);
+    handler(fullScreen);
+    return () => fullScreenListeners.delete(handler);
+  },
   onMenuCommand: handler => {
     const receive = (_event, command, file) => handler(command, file);
     ipcRenderer.on('chort:menu-command', receive);

@@ -596,6 +596,24 @@ it('applies forceStates, blocks /@fs/ escapes, and clears projectOrigin when dow
     expect(await down(origin)).toBe(true);
     expect(runtime.status(repo, true)).toMatchObject({ running: false, origin: null });
     expect(runtime.origins()).toEqual([downgraded.origin]);
+
+    // Explicit .astro components registered under manifest.system render via /__element/<id> with project tokens and scoped styles.
+    await mkdir(join(repo, 'src/styles'), { recursive: true });
+    await mkdir(join(repo, 'src/components/ui'), { recursive: true });
+    await writeFile(join(repo, 'src/styles/tokens.css'), ':root { --primary: rgb(17, 34, 51); }\n');
+    await writeFile(join(repo, 'src/components/ui/Pill.astro'), '<button class="pill">Action</button><style>.pill { color: var(--primary); }</style>\n');
+    await writeFile(join(bundleDir, 'chort.json'), JSON.stringify({
+      version: 1, linkedRoot: 'site',
+      boards: [{ id: 'index', name: 'Index', module: 'src/pages/index.astro', export: 'default', viewports: [{ width: 720, height: 480 }] }],
+      system: { elements: [{ id: 'pill', name: 'Pill', module: 'src/components/ui/Pill.astro', source: 'src/components/ui/Pill.astro', export: 'default' }] },
+    }));
+    const elUrl = `${downgraded.origin}/__element/pill?bundle=${encodeURIComponent(downgraded.bundle)}&parent=${encodeURIComponent(`http://127.0.0.1:${port}`)}&mountId=m2`;
+    const elRes = await fetch(elUrl);
+    expect(elRes.status).toBe(200);
+    const elHtml = await elRes.text();
+    expect(elHtml).toContain('/src/styles/tokens.css');
+    expect(elHtml).toContain('var(--primary)');
+    expect(elHtml).toContain('>Action</button>');
   } finally {
     await runtime.close();
   }

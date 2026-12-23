@@ -21,9 +21,8 @@ import {
   X,
 } from 'lucide-react';
 import type { FrameRect, ImpactShot, OutlineNode, Steps, Target, Thread } from '../../../shared/code.ts';
-import { sharedElements } from '../../../shared/project-nav.ts';
 import { fileName } from '../TabBar.tsx';
-import { getUi } from '../store.ts';
+import { getUi, setUi, useUi } from '../store.ts';
 import { Button, ControlRail, ControlRailDivider, ControlRailValue, IconButton, keepFocus, SkeletonShell } from '../ui/controls.tsx';
 import { Dialog, DialogBody, DialogFoot, DialogHead } from '../ui/Dialog.tsx';
 import { LocationPill, projectLocationItems } from '../LocationPill.tsx';
@@ -39,7 +38,7 @@ import { RailMenu } from './RailMenu.tsx';
 import { useImpact } from './useImpact.ts';
 import type { ActiveSystemItem } from './Inspector.tsx';
 import { exampleKey, layerName } from './Samples.tsx';
-import { exampleFor, variants, type Example } from './astro-elements.ts';
+import { exampleFor, hasAstroSystem, variants, type Example } from './astro-elements.ts';
 import { SystemView } from './SystemView.tsx';
 import { CodeLive } from './CodeLive.tsx';
 import { changedBoards, useCodeWork } from './presence.ts';
@@ -177,9 +176,10 @@ export default function CodeEditor({ file }: { file: string }) {
   const [previewOnly, setPreviewOnly] = useState(false);
   const project = useLinkedProject(file);
   const dockWidth = project ? 1200 : 1280;
+  const { reviewLeft } = useUi();
+  const setReviewLeft = (open: boolean) => setUi({ reviewLeft: open });
   const [editLeft, setEditLeft] = useState(innerWidth >= dockWidth),
     [editRight, setEditRight] = useState(innerWidth >= 1024),
-    [reviewLeft, setReviewLeft] = useState(false),
     [reviewRight, setReviewRight] = useState(false);
   const left = manualEditing ? editLeft : reviewLeft,
     right = manualEditing ? editRight : reviewRight,
@@ -226,7 +226,6 @@ export default function CodeEditor({ file }: { file: string }) {
     setFocusedBoard('');
     setPeek(false);
     setDraft((d) => d?.kind === 'text' ? null : d);
-    setReviewLeft(false);
     setReviewRight(false);
   }, [manualEditing]);
   const heightOverrides = useMemo(
@@ -984,7 +983,7 @@ export default function CodeEditor({ file }: { file: string }) {
       {systemOpen ? (
         <div className="code-system-shell">
           {inspectorPill}
-          {live && !!state.project?.manifest && sharedElements(state.project.manifest).length > 0 && state.mounts.filter(m => !(m.id in outlines)).slice(0, 2).map(m =>
+          {live && hasAstroSystem(state.project) && state.mounts.filter(m => !(m.id in outlines)).slice(0, 2).map(m =>
             <iframe key={m.mountId} className="sample-scan" aria-hidden tabIndex={-1} title="Reading component examples" src={m.frame} ref={el => registerFrame(m.id,m.mountId,el)} />)}
           <SystemView
             location={locationPill}

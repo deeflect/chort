@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKe
 import { History as HistoryIcon, MessageCircle, SlidersHorizontal } from 'lucide-react';
 import { stripDocumentSuffix } from '../../../shared/document-path.ts';
 import type { Doc } from '../../../shared/types.ts';
-import { client, useUi } from '../store.ts';
+import { client, setUi, useUi } from '../store.ts';
 import { ControlRail, CountIcon, IconButton, PlainButton, SkeletonShell, Tabs } from '../ui/controls.tsx';
 import { PANEL_BOUNDS, ResizeHandle, setPanelLayout, usePanelLayout } from '../ui/PanelResize.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
@@ -104,22 +104,25 @@ export function Editor({ file }: { file: string }) {
     addRequested.current = false;
     return requested;
   }, []);
-  const [left, setLeft] = useState(wide);
+  const [editLeft, setEditLeft] = useState(wide);
   const [right, setRight] = useState(mid);
   const [rename, setRename] = useState<{ id: string; file: string; consume: () => void }>();
   const [handoff, setHandoff] = useState<{ ids: string[]; intent: HandoffIntent } | null>(null);
   const { doc, page, selection, tab, tabSeq } = useEditor();
-  const { manualEditing } = useUi();
+  const { manualEditing, reviewLeft } = useUi();
+  const setReviewLeft = useCallback((open: boolean) => setUi({ reviewLeft: open }), []);
+  const left = manualEditing ? editLeft : reviewLeft;
+  const setLeft = manualEditing ? setEditLeft : setReviewLeft;
   // Review / Edit and the panel buttons: side panels and their chip and pill slide in from and out toward their own edges, the
   // canvas painting up to an incoming panel's edge; other pills fade, and a pill that takes another's corner grows from its width.
   const shell = useRef<HTMLDivElement>(null), area = useRef<HTMLDivElement>(null), panels = `${manualEditing} ${left} ${right}`;
   useModeMotion(shell, panels, { move: false, leave: true, slide: '.panel', unclip: '.canvas-area, .viewport, .underlay, .overlay' });
   const [review, setReview] = useState<ReviewPane | null>(null);
-  useModeMotion(area, `${panels} ${!manualEditing && !!review}`, { move: false, leave: true, slide: '.panel, .file-chip, .right-pill' });
+  useModeMotion(area, `${panels} ${!manualEditing && !!review}`, { move: false, leave: true, slide: '.panel, .file-chip, .review-nav, .right-pill' });
   useEffect(() => { setReview(null); setRename(undefined); setHandoff(null); }, [manualEditing, file]);
   const bare = useBare();
   const selectedBoard = boardOf(doc, selection);
-  useEffect(() => { setLeft(wide); }, [wide]);
+  useEffect(() => { setEditLeft(wide); }, [wide]);
   useEffect(() => { setRight(mid); }, [mid]);
   useEffect(() => {
     client.open(file);
@@ -127,7 +130,7 @@ export function Editor({ file }: { file: string }) {
     destination.current = undefined;
     if (target?.file !== file) return;
     if (target.page) setPage(target.page);
-    else setLeft(true);
+    else setEditLeft(true);
   }, [file]);
   useEffect(() => {
     if (!doc) return;
@@ -135,7 +138,10 @@ export function Editor({ file }: { file: string }) {
     if (nodeId) jumpToNode(nodeId);
   }, [file, doc]);
 
-  const openLeft = useCallback(() => { setLeft(true); if (!mid) setRight(false); }, [mid]);
+  const openLeft = useCallback(() => {
+    if (manualEditing) { setEditLeft(true); if (!mid) setRight(false); }
+    else { setReviewLeft(true); if (!mid) setReview(null); }
+  }, [manualEditing, mid]);
   const tokenFilter = useTokenFilter();
   useEffect(() => {
     if (!tokenFilter) return;
@@ -171,32 +177,32 @@ export function Editor({ file }: { file: string }) {
     setRight(true);
     if (!mid) setLeft(false);
   }, [tabSeq, tab, mid, manualEditing]);
-  const leftOver = manualEditing && left && !wide, rightOver = manualEditing && right && !mid;
+  const leftOver = left && !wide, rightOver = manualEditing && right && !mid;
   const closeOver = useCallback(() => {
     if (leftOver) setLeft(false);
     if (rightOver) setRight(false);
     if (review) setReview(null);
     return leftOver || rightOver || !!review;
-  }, [leftOver, rightOver, review]);
+  }, [leftOver, rightOver, review, setLeft]);
 
   // Paint behind the whole sliding panel, including the part outside the final viewport.
   const background = doc && page ? pageColor(doc.pages[page].background, doc.tokens) : '';
   return <div ref={shell} className="editor" style={background ? { background } : undefined}>
-    {!bare && manualEditing && left && wide && <LeftPanel create={create} over={false} onCollapse={() => setLeft(false)} rename={rename?.file === file ? rename : undefined} />}
+    {!bare && left && wide && <LeftPanel create={create} over={false} onCollapse={() => setLeft(false)} rename={rename?.file === file ? rename : undefined} />}
     <div ref={area} className="canvas-area">
       <Canvas key={file} panels={panels} background={background} inset={INSET} onCanvas={closeOver} onEscape={closeOver} />
       {!doc && <div className="new-artboard-slot empty-state"><SkeletonShell label="Loading draft" /></div>}
       {!bare && !manualEditing && <>
-        <PagesPill />
-        {review ? <ReviewPanel pane={review} selected={selectedBoard} close={closeOver} /> : <ReviewActions open={setReview} />}
+        {!left && <PagesPill onOpenLeft={openLeft} />}
+        {review ? <ReviewPanel pane={review} selected={selectedBoard} close={closeOver} /> : <ReviewActions open={pane => { setReview(pane); if (!mid) setReviewLeft(false); }} />}
         <LiveStatus />
       </>}
       {!bare && manualEditing && <>
         {!left && <FileChip onExpand={openLeft} />}
         {!right && <RightPill open={openRight} />}
-        {leftOver && <LeftPanel create={create} over onCollapse={() => setLeft(false)} rename={rename?.file === file ? rename : undefined} />}
         {rightOver && <RightPanel over />}
       </>}
+      {!bare && leftOver && <LeftPanel create={create} over onCollapse={() => setLeft(false)} rename={rename?.file === file ? rename : undefined} />}
     </div>
     {!bare && manualEditing && right && mid && <RightPanel over={false} />}
     {handoff && doc && (() => {

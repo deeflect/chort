@@ -1,10 +1,10 @@
 import { PAGE_ICONS, pageIcon, ProjectNav, useLinkedProject } from '../ProjectNav.tsx';
 import { useEffect, useRef, useState } from 'react';
-import { Archive, ChevronDown, CopyPlus, Ellipsis, File, Layers2, PanelLeft, Pencil, Plus, SeparatorHorizontal, Smile, Trash2 } from 'lucide-react';
+import { Archive, ChevronDown, CopyPlus, Ellipsis, File, Layers2, PanelLeft, PanelLeftClose, Pencil, Plus, SeparatorHorizontal, Smile, Trash2 } from 'lucide-react';
 import type { Doc, Turn } from '../../../shared/types.ts';
 import { api } from '../../client/api.ts';
 import { act, menuItems } from '../home/Home.tsx';
-import { client, getUi, useClient } from '../store.ts';
+import { client, getUi, useClient, useUi } from '../store.ts';
 import { fileName } from '../TabBar.tsx';
 import { ControlRail, Field, IconButton, PlainButton, Row, StopButton } from '../ui/controls.tsx';
 import { Glyph, LiveGlyph } from '../ui/glyph/Glyph.tsx';
@@ -123,7 +123,7 @@ export function Status({ file, doc, page, selection, turn, turns, error }: { fil
   return <StatusView file={file} doc={doc} page={page} selection={selection} turn={turn} others={turns.length - 1} error={error} noAgent={!client.agents.length} />;
 }
 
-function Pages({ doc, page, turns, linked, create }: { doc: Doc; page: string; turns: Turn[]; linked: boolean; create?: () => boolean }) {
+function Pages({ doc, page, turns, linked, editable, create }: { doc: Doc; page: string; turns: Turn[]; linked: boolean; editable: boolean; create?: () => boolean }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [over, setOver] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ id: string; anchor: DOMRect } | null>(null);
@@ -134,12 +134,12 @@ function Pages({ doc, page, turns, linked, create }: { doc: Doc; page: string; t
   // Drag positions and the last-page guard count normal pages only; the Archive page sits last and never moves.
   const pages = items.flatMap(item => item.kind === 'page' && !item.page.archive ? [item.page] : []);
   const count = (id: string) => childrenOf(doc, id).length;
-  const open = (id: string, anchor: DOMRect) => setMenu({ id, anchor });
+  const open = (id: string, anchor: DOMRect) => { if (editable) setMenu({ id, anchor }); };
   const working = workingPages(doc, turns);
 
   // Reorder by dragging; arrangePages needs every page and divider id in their new order.
   function down(event: React.PointerEvent, id: string) {
-    if (event.button !== 0 || renaming || doc.pages[id]?.archive) return;
+    if (!editable || event.button !== 0 || renaming || doc.pages[id]?.archive) return;
     const startY = event.clientY;
     let at: number | null = null, dragging = false;
     const move = (e: PointerEvent) => {
@@ -193,18 +193,18 @@ function Pages({ doc, page, turns, linked, create }: { doc: Doc; page: string; t
   return <section ref={sectionRef} className={linked ? 'panel-section pages project-draft' : 'panel-section pages'} aria-labelledby="pages-title">
     <div className="section-head">
       <h2 id="pages-title" className="section-title">{linked ? 'Draft' : 'Pages'}</h2>
-      <Tooltip label="Add page"><IconButton icon={Plus} label="Add page" onClick={addPage} /></Tooltip>
+      {editable && <Tooltip label="Add page"><IconButton icon={Plus} label="Add page" onClick={addPage} /></Tooltip>}
     </div>
     <div ref={listRef} className="page-list" style={pagesHeight !== null ? { maxHeight: pagesHeight } : undefined}>
       {items.map(entry => {
-        if (entry.kind === 'divider') return <div key={entry.id} className="page-divider" role="separator" tabIndex={0} aria-label="Divider"
-          onContextMenu={event => { event.preventDefault(); open(entry.id, new DOMRect(event.clientX, event.clientY, 0, 0)); }}
-          onKeyDown={event => { if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) { event.preventDefault(); open(entry.id, event.currentTarget.getBoundingClientRect()); } }} />;
+        if (entry.kind === 'divider') return <div key={entry.id} className="page-divider" role="separator" tabIndex={editable ? 0 : undefined} aria-label="Divider"
+          onContextMenu={editable ? event => { event.preventDefault(); open(entry.id, new DOMRect(event.clientX, event.clientY, 0, 0)); } : undefined}
+          onKeyDown={editable ? event => { if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) { event.preventDefault(); open(entry.id, event.currentTarget.getBoundingClientRect()); } } : undefined} />;
         const item = entry.page, index = pages.indexOf(item), Icon = item.archive ? Archive : pageIcon(item.icon);
-        const rename = () => { if (!item.archive) setRenaming(item.id); };
+        const rename = () => { if (editable && !item.archive) setRenaming(item.id); };
         return <div key={item.id} data-page={item.archive ? undefined : index}
           className={`page-row interactive${item.id === page ? ' is-selected' : ''}${menu?.id === item.id ? ' is-menu' : ''}${over === index ? ' drop-before' : ''}${over === index + 1 && index === pages.length - 1 ? ' drop-after' : ''}`}>
-          {renaming === item.id
+          {editable && renaming === item.id
             ? <><Icon size={14} strokeWidth={1.5} aria-hidden />
               <Field className="field-inline layer-rename" aria-label="Page name" defaultValue={item.name} autoFocus onFocus={event => event.currentTarget.select()}
                 onKeyDown={event => { event.stopPropagation(); if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.currentTarget.value = item.name; event.currentTarget.blur(); } }}
@@ -213,18 +213,18 @@ function Pages({ doc, page, turns, linked, create }: { doc: Doc; page: string; t
               <Tooltip label={`${count(item.id)} artboard${count(item.id) === 1 ? '' : 's'}`}><Row size="small" className="page-button" icon={Icon} label={item.name} aria-current={item.id === page ? 'page' : undefined}
                 trailing={<LiveGlyph state={working.get(item.id)?.status} size={16} label={working.get(item.id)?.actor.name} />}
                 onPointerDown={event => down(event, item.id)} onClick={() => setPage(item.id)} onDoubleClick={rename}
-                onContextMenu={event => { event.preventDefault(); open(item.id, new DOMRect(event.clientX, event.clientY, 0, 0)); }}
-                onKeyDown={event => {
+                onContextMenu={editable ? event => { event.preventDefault(); open(item.id, new DOMRect(event.clientX, event.clientY, 0, 0)); } : undefined}
+                onKeyDown={editable ? event => {
                   if (event.key === 'F2') rename();
                   else if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) { event.preventDefault(); open(item.id, event.currentTarget.getBoundingClientRect()); }
-                }} /></Tooltip>
-              <IconButton icon={Ellipsis} label={`${item.name} options`} className="page-kebab" aria-haspopup="menu" aria-expanded={menu?.id === item.id}
-                onClick={event => open(item.id, event.currentTarget.getBoundingClientRect())} />
+                } : undefined} /></Tooltip>
+              {editable && <IconButton icon={Ellipsis} label={`${item.name} options`} className="page-kebab" aria-haspopup="menu" aria-expanded={menu?.id === item.id}
+                onClick={event => open(item.id, event.currentTarget.getBoundingClientRect())} />}
             </>}
         </div>;
       })}
     </div>
-    {menu && (target ? <Menu anchor={menu.anchor} label="Page" onClose={() => setMenu(null)} items={target.archive ? [
+    {editable && menu && (target ? <Menu anchor={menu.anchor} label="Page" onClose={() => setMenu(null)} items={target.archive ? [
       { label: 'Delete', icon: Trash2, onSelect: () => void run({ name: 'removePage', args: { id: menu.id } }) },
     ] : [
       { label: 'Rename', icon: Pencil, onSelect: () => setRenaming(menu.id) },
@@ -268,15 +268,18 @@ function Lower({ file, project, doc, page, selection, turn, turns, rename }: { p
 
 export function LeftPanel({ over, onCollapse, rename, create }: { create?: () => boolean; over: boolean; onCollapse: () => void; rename?: RenameRequest }) {
   const { file, doc, page, selection, turn, turns, error } = useEditor();
+  const { manualEditing } = useUi();
   const { leftWidth } = usePanelLayout();
   const project = useLinkedProject(file);
-  const pages = doc && page && <Pages doc={doc} page={page} turns={turns} linked={!!project} create={create} />;
+  const pages = doc && page && <Pages doc={doc} page={page} turns={turns} linked={!!project} editable={manualEditing} create={create} />;
   return <aside className={`panel panel-left${over ? ' is-over' : ''}`} style={{ width: leftWidth }} aria-label="File">
     <div className="panel-header file-header">
       {project ? <Layers2 className="project-icon" size={14} strokeWidth={1.5} aria-hidden /> : <span className="file-tile" aria-hidden><File size={14} strokeWidth={1.5} /></span>}
-      <FileName file={file} display={project?.name} />
+      {manualEditing ? <FileName file={file} display={project?.name} /> : <span className="file-name-text">{project?.name ?? fileName(file)}</span>}
       <span className="header-spacer" />
-      <Tooltip label="Collapse"><IconButton icon={PanelLeft} label="Collapse panel" onClick={onCollapse} /></Tooltip>
+      <Tooltip label={manualEditing ? 'Collapse' : 'Close project panel'}>
+        <IconButton icon={manualEditing ? PanelLeft : PanelLeftClose} label={manualEditing ? 'Collapse panel' : 'Close project panel'} onClick={onCollapse} />
+      </Tooltip>
     </div>
     <div className="panel-body">
       {project ? <ProjectNav project={project}>{pages}</ProjectNav> : pages}

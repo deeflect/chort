@@ -5,7 +5,7 @@ description: Review and edit Astro or React projects in chort Code (Beta) throug
 
 # Work in chort Code (Beta)
 
-Edit source on disk. Call `code_project({action, fileId})`; without `fileId`, `boards` lists projects. `?profile=code` MCP has its own tools. The CLI is not on PATH: run the `cli` path `boards` returns (`<cli> code <cmd>`, or `<cli> wait FILE` to block until the person comments or edits).
+Edit source on disk. Call `code_project({action, fileId})`; without `fileId`, `boards` lists projects. `?profile=code` MCP has its own tools. CLI is not on PATH: use `cli` from `boards` (`<cli> code <cmd>`, or `<cli> wait FILE` until the person comments or edits).
 
 | Job | CLI | `code_project` | `?profile=code` |
 |---|---|---|---|
@@ -18,30 +18,30 @@ Edit source on disk. Call `code_project({action, fileId})`; without `fileId`, `b
 
 ## Astro & linked apps
 
-- **Trust:** only the person grants it, in the Chort window; ask them. Astro starts in static preview; Project mode runs custom configs/integrations.
-- **Astro System:** shared `.astro` components auto-mine into `shared[]` without manual registration.
-- **Linked app:** match repo conventions and PORT.md exports/tokens. Before editing shared source, run `chort code impact SOURCE --baseline`, then `--compare`, and report coverage gaps.
+- **Trust:** only the person grants it in Chort; ask them. Astro starts in static preview; Project mode runs custom configs/integrations.
+- **Astro System & lint:** reusable `.astro` files in `src/components/ui/` (elements) and `src/components/` (components) populate `System` automatically (or register `.astro` items in `system`). Standalone Astro enforces token, state, and 3-tier lint rules on `.astro`. Never build a `"System"` flow of showcase pages (`system-flow-name`).
+- **Linked app:** match repo conventions and PORT.md. Before editing shared source, run `chort code impact SOURCE --baseline`, then `--compare`, and report coverage gaps.
 
-## React starter layout
+## Starter layout
 
-Use domain names for groups.
+Use domain names for groups (never `"System"`).
 
-- **Foundations (`tokens.css`, `motion.ts`):** `@theme` only in `tokens.css` (sole home of raw colours, radii, fonts, shadows, spacing); timings/springs in `motion.ts`.
-- **Elements (`ui/` → `system.elements`):** Atomic primitives (`ui/` <= 180 lines, others <= 400: `file-length`), literal-union variants (`tone: "primary" | "quiet"`), all 4 states. Register with `source: "ui/..."` and optional `group`; mount without `min-h-dvh` shells.
-- **Components (`components/` → `system.components`):** Multi-element chrome shared by 2+ boards (`TopNav`, `AppShell`, `DataTable`, `Modal`). Register with `source`, optional `group`, `widths` (`[1280, 390]`), and `states`.
-- **Sections (`sections/`):** Single-page compositions; promote to `System` when reused.
-- **Boards (`boards/*.board.tsx`) & `fixtures.ts`:** Screen × viewport × state. Group flows with `group`; link subpages via `parent`, `via`, `links: [{ to, label }]`.
+- **Foundations (`tokens.css`, `motion.ts`):** `@theme` / `:root` tokens only in `tokens.css` (sole home of raw colours, radii, fonts, shadows, spacing); timings/springs in `motion.ts`.
+- **Elements (`ui/` → `system.elements`):** Atomic primitives (`ui/` <= 180 lines, others <= 400), literal-union variants, all 4 states. React: register `source: "ui/..."`, no `min-h-dvh`.
+- **Components (`components/` → `system.components`):** Shared chrome (`TopNav`, `AppShell`, `DataTable`, `Modal`). React: register `source`, `widths` (`[1280, 390]`), `states`.
+- **Sections (`sections/` / `screens/`):** Single-page compositions; promote when reused.
+- **Boards (`boards/*.board.tsx` or `src/pages/*.astro`) & `fixtures.ts`:** Screen × viewport × state. Group flows with `group`; link subpages via `parent`, `via`, `links`.
 
-Allowed: React 19, Tailwind v4, `motion/react`, `lucide-react`, unstyled Radix. Banned unasked: routers, auth, fetch/API clients, global stores, form libs, shadcn dumps, `chort` imports, raw hex/rgb outside `tokens.css`. Keep display copy as literal JSX text for double-click editing.
+Allowed (React): React 19, Tailwind v4, `motion/react`, `lucide-react`, unstyled Radix. Banned unasked: routers, auth, fetch/API clients, global stores, form libs, shadcn dumps, `chort` imports, raw hex/rgb outside `tokens.css`. Keep display copy as literal JSX text.
 
-## React starter loop
+## Starter loop
 
-1. **Inventory first.** Run `boards` to inspect boards, `system`, `systemUsage`, `tokens.css`, `motion.ts`, and `origin.seeded` items (read `.chort-port/<portId>/PORT.md` + `screenshot.png`). Reuse what exists; never fork lookalikes. No look given: read `taste.md`.
-2. **Foundations first.** Write `tokens.css` and `motion.ts` before JSX. Name files, boards, and groups after the domain.
-3. **Elements, then anchor screen.** Build `ui/` primitives (`system.elements`) and capture the screen.
-4. **Repeating Components before screen 2.** Extract shared chrome into `components/` (`system.components`) with desktop + mobile `widths` and `states`; capture both.
-5. **Rule of Two.** When a second board imports from `ui/`, `components/`, or `sections/`, register it in `system`. Keep `unregisteredRepeats` and `unusedItems` clear.
-6. **Motion & comments.** Read `motion.md` for animations/`holdReady`. Fix comments (`file:line:col`) or port-pin threads in shared items; resolve with one-line note.
+1. **Inventory first.** Run `boards` to inspect boards, `system`, `systemUsage`, `tokens.css`, `motion.ts`, and `origin.seeded` (read `.chort-port/<portId>/PORT.md` + `screenshot.png`). Reuse what exists. No look given: read `taste.md`.
+2. **Foundations first.** Write `tokens.css` and `motion.ts` before markup. Name files, boards, and groups after the domain.
+3. **Elements, then anchor screen.** Build `ui/` primitives and capture the screen.
+4. **Repeating Components before screen 2.** Extract shared chrome into `components/` with desktop + mobile widths/states; capture both.
+5. **Rule of Two.** Register shared React modules in `system` when 2+ boards import them. Keep `unregisteredRepeats` and `unusedItems` clear.
+6. **Motion & comments.** Read `motion.md` for animations/`holdReady`. Fix comments (`file:line:col`) in shared items; resolve with a note.
 7. **Finish.** Run `finish` (or `origin <id> --done` + `check --final`), capture finals, and report diffs.
 
 ## Craft floor

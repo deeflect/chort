@@ -2,7 +2,8 @@ import type ts from 'typescript';
 import { createRequire } from 'node:module';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, posix } from 'node:path';
-import type { LayerViolation, Manifest, SystemItemUsage, SystemUsage, UnregisteredRepeat } from '../../shared/code.ts';
+import type { AstroComponentUsage, LayerViolation, Manifest, SystemItemUsage, SystemUsage, UnregisteredRepeat } from '../../shared/code.ts';
+import { isAstroSystemComponent } from '../../shared/project-nav.ts';
 import { localFile } from './manifest.ts';
 import { sourceFiles, tokenSources } from './source.ts';
 
@@ -323,12 +324,22 @@ export async function analyzeSystemUsage(root: string, manifest: Manifest): Prom
     }
   }
 
-  // Enforce 3-tier dependency DAG (ui -> tokens/motion only; components -> ui; sections -> ui/components; boards -> never other boards).
+  // Auto-discovered Astro components imported by at least one board populate System without manual chort.json entries.
+  const astroComponents: AstroComponentUsage[] = [];
+  for (const file of files) {
+    if (!isAstroSystemComponent(file) || registeredFiles.has(file)) continue;
+    const usedBy = manifest.boards.filter(b => boardDeps.get(b.id)?.has(file)).map(b => b.id);
+    if (usedBy.length > 0) {
+      astroComponents.push({ source: file, kind: /(?:^|\/)ui\//.test(file) ? 'element' : 'component', usedBy });
+    }
+  }
+
+  // Enforce 3-tier dependency DAG (ui -> tokens/motion only; components -> ui; sections/screens -> ui/components; boards/pages -> never other boards/pages).
   const tierOf = (file: string): 'ui' | 'components' | 'sections' | 'boards' | null => {
-    if (/(?:^|\/)ui\/.+\.[jt]sx?$/.test(file)) return 'ui';
-    if (/(?:^|\/)components\/.+\.[jt]sx?$/.test(file)) return 'components';
-    if (/(?:^|\/)sections\/.+\.[jt]sx?$/.test(file)) return 'sections';
-    if (/(?:^|\/)boards\/.+\.[jt]sx?$/.test(file)) return 'boards';
+    if (/(?:^|\/)ui\/.+\.(?:[jt]sx?|astro)$/.test(file)) return 'ui';
+    if (/(?:^|\/)(?:sections|screens)\/.+\.(?:[jt]sx?|astro)$/.test(file)) return 'sections';
+    if (/(?:^|\/)components\/.+\.(?:[jt]sx?|astro)$/.test(file)) return 'components';
+    if (/(?:^|\/)(?:boards\/.+\.[jt]sx?|pages\/.+\.astro)$/.test(file)) return 'boards';
     return null;
   };
   const layerViolations: LayerViolation[] = [];
@@ -350,13 +361,13 @@ export async function analyzeSystemUsage(root: string, manifest: Manifest): Prom
     }
   }
 
-  // Dead modules in standalone bundles: TSX files under ui/, components/, sections/ not registered and never reached by any board.
+  // Dead modules in standalone bundles: TSX/Astro component files not registered and never reached by any board.
   const orphanModules: string[] = [];
   if (!manifest.linkedRoot && manifest.boards.length > 0) {
     const allReachable = new Set<string>();
     for (const deps of boardDeps.values()) for (const f of deps) allReachable.add(f);
     for (const file of files) {
-      if (!/^(?:ui|components|sections)\/.+\.[jt]sx$/.test(file)) continue;
+      if (!/^(?:ui|components|sections)\/.+\.[jt]sx$/.test(file) && !isAstroSystemComponent(file)) continue;
       if (registeredFiles.has(file) || allReachable.has(file)) continue;
       orphanModules.push(file);
     }
@@ -368,6 +379,7 @@ export async function analyzeSystemUsage(root: string, manifest: Manifest): Prom
     unusedItems,
     ...(layerViolations.length ? { layerViolations } : {}),
     ...(orphanModules.length ? { orphanModules } : {}),
+    ...(astroComponents.length ? { astroComponents } : {}),
   };
 }
 

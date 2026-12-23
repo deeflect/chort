@@ -30,7 +30,7 @@ Use the chort MCP server. A call without `fileId` uses the session or editor foc
 
 ## Components
 
-- Turn repeated controls (nav bars, buttons, cards, badges, tiles) into components with `create_component({nodeId})` and place copies with `create_instance({componentId, parentId, x, y})` instead of duplicating plain frames with `duplicate_nodes`. Duplicating a main also gives an instance. Make a frame a component before adding interactive states (`update_styles` with `state` requires a component).
+- Turn repeated controls (nav bars, buttons, cards, badges, tiles) into real components with `create_component({nodeId})` and place copies with `create_instance({componentId, parentId, x, y})` instead of duplicating plain frames with `duplicate_nodes` or building static showcase boards. Duplicating a main also gives an instance. Make a frame a component before adding interactive states (`update_styles` with `state` requires a component).
 - Edit the main to change every instance. Text, image (`set_image`) and layout/position on the instance root belong to the instance; avoid overriding visual styles on an instance (`check_design` flags them as `restyle` — edit the main, add/pick a state, or call `manage_states({action: "reset_overrides"})`).
 - The structure inside an instance is fixed. A refused edit names the main node to change; `detach_instance` makes plain layers.
 - States & overrides: `update_styles` with `state` (`hover`, `pressed`, `focus`, `disabled`, or a name like `open`) writes only what changes in that state, on the main or a layer inside it. Use `manage_states` to add/remove states on a main (`action: "edit"`), preview a state on instances (`action: "pick"`), or clear overrides (`action: "reset_overrides"`). `get_jsx` exports them as real CSS.
@@ -39,7 +39,7 @@ Use the chort MCP server. A call without `fileId` uses the session or editor foc
 ## From Draft to code
 
 - Inspect existing `.chort-code` projects with `code_project({action:"boards"})` (omit `fileId` to list projects, or pass the `.chort-code` `fileId` for boards and system). For an approved board, use `code_project({action:"preview", fileId, nodeId})` for Astro or pass `framework:"react"`. Review the plan before following `next`, then edit the returned source files on disk.
-- Astro starts in static preview; approve Astro trust (or Project mode for custom configs/integrations) in the Chort UI. Astro pages auto-mine shared components into `shared[]` in System. Compare captures at the original size and a phone width before `code_project({action:"finish", fileId, boardId})`.
+- Astro starts in static preview; approve Astro trust (or Project mode for custom configs/integrations) in the Chort UI. Reusable `.astro` components under `src/components/ui/` and `src/components/` populate Code's `System` automatically — never promote static `"System"` showcase artboards as a Code flow. Compare captures at the original size and a phone width before `code_project({action:"finish", fileId, boardId})`.
 - Use `export_handoff({fileId, nodeIds, format})` for a portable bundle or an existing Tailwind or shadcn app. Keep the behavior in the notes and report visual differences.
 
 ## Also

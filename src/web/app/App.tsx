@@ -21,9 +21,11 @@ const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 export function App() {
   const { active, onboarded } = useUi();
   const bare = useBare();
+  const [fullScreen, setFullScreen] = useState(false);
   const [searchRequest, setSearchRequest] = useState(0);
   const search = useCallback(() => setSearchRequest(value => value + 1), []);
   const searchFocused = useCallback(() => setSearchRequest(0), []);
+  useEffect(() => window.chortDesktop?.onFullScreen?.(setFullScreen), []);
   useEffect(() => {
     const desktop = !!window.chortDesktop;
     const key = (event: KeyboardEvent) => {
@@ -42,7 +44,7 @@ export function App() {
     window.addEventListener('pagehide', commitActiveEdit);
     return () => { window.removeEventListener('keydown', key, desktop); window.removeEventListener('pagehide', commitActiveEdit); };
   }, []);
-  return <div className={DESKTOP ? 'app is-desktop' : 'app'}>
+  return <div className={DESKTOP ? (fullScreen ? 'app is-desktop is-fullscreen' : 'app is-desktop') : 'app'}>
     {!(active && !isCodePath(active) && bare) && <TabBar />}
     {active ? <Suspense fallback={<div className="empty-state"><Glyph state="idle" size={64} /></div>}>{isCodePath(active) ? <CodeEditor key={active} file={active} /> : <Editor file={active} />}</Suspense> : <Home searchRequest={searchRequest} onSearchFocused={searchFocused} />}
     {window.chortDesktop && <DesktopMenus search={search} />}

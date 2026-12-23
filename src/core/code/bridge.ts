@@ -337,7 +337,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
   };
   const sampleOf = (node: Element, selectors: string[]) => {
     const source = sourceOf(node);
-    const sharedRoot = /^src\/components\/chort\/[\w-]+\.astro:/.test(source) &&
+    const sharedRoot = /^src\/components\/(?:chort\/[\w-]+\.astro|(?!chort\/|screens\/|system\/)(?:[\w-]+\/)*[\w-]+\.astro):/.test(source) &&
       !sourceOf(node.parentElement?.closest('[data-chort-src]') ?? document.documentElement)?.startsWith(source.split(':')[0]+':');
     const badge = '.badge, .status, [data-badge], [role="status"]';
     const field = node.matches('input:not([type=hidden],[type=checkbox],[type=radio]),textarea');

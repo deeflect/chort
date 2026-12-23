@@ -24,8 +24,9 @@ export function isSpecimenMode(
   families: ReadonlyMap<string, unknown>,
   elements: SystemElement[],
   components: SystemComponent[],
+  usage?: SystemUsage,
 ): boolean {
-  const hasSpecimens = families.size > 0 || (!!manifest && sharedElements(manifest).length > 0);
+  const hasSpecimens = families.size > 0 || (!!manifest && sharedElements(manifest).length > 0) || (usage?.astroComponents?.length ?? 0) > 0;
   const hasManual = elements.some((e) => !families.has(e.id)) || components.some((c) => !families.has(c.id));
   return hasSpecimens && !hasManual;
 }
@@ -86,7 +87,7 @@ export function SystemView({
   scrollRef?: (el: HTMLDivElement | null) => void;
   onSoloChange?: (id: string | null) => void;
 }) {
-  const specimens = isSpecimenMode(state.project?.manifest, state.families, elements, components);
+  const specimens = isSpecimenMode(state.project?.manifest, state.families, elements, components, usage);
   // Usage is read per source file: elements that share one would each claim every board that imports it.
   const sharedSources = useMemo(
     () => new Set(elements.map((e) => e.source).filter((s, i, all) => s && all.indexOf(s) !== i)),

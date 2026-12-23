@@ -1,7 +1,11 @@
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
-import { splitLint, lintSource } from '../src/core/code/check.ts';
+import { lintManifest, lintProjectArchitecture, lintSource, splitLint } from '../src/core/code/check.ts';
+import { analyzeSystemUsage } from '../src/core/code/graph.ts';
 import { CheckRuns, DriftDetail } from '../src/web/app/code/CheckRuns.tsx';
 vi.mock('../src/web/app/code/Panels.tsx', () => ({ ThreadCard: () => null }));
 import { CheckTab } from '../src/web/app/code/InspectorExtras.tsx';
@@ -68,3 +72,53 @@ it.each([[0, 'Advisory'], [10, 'Advisory'], [15, 'Blocking'], [25, 'Blocking']] 
     expect(accepted).not.toContain('Accept this difference');
   },
 );
+
+it('enforces design-system lint, architecture, and import graph rules on .astro projects', async () => {
+  const astroIssues = lintSource(
+    'src/components/ui/Action.astro',
+    `---\nconst { label } = Astro.props;\n---\n<button class="btn"><svg /></button>\n<style>\n.btn { color: #123456; background: rgb(from var(--foreground) r g b / 0.1); }\n</style>\n`,
+    ':focus-visible { outline: 2px solid var(--foreground); }\n',
+  );
+  expect(astroIssues.map(i => i.rule)).toEqual(['raw-color', 'unlabeled-icon-button', 'missing-ui-states']);
+
+  // A button wrapping a labeled component (<Tile label=... />) is not an unlabeled icon button.
+  expect(lintSource('src/components/charts/Numbers.astro', '<button type="button"><Tile label="Visits" /></button>').map(i => i.rule)).toEqual([]);
+
+  // Flow named "System" duplicates Chort's built-in System view.
+  const manifest = {
+    version: 1 as const,
+    boards: [{ id: 'foundations', name: 'Foundations', module: 'src/pages/system/foundations.astro', export: 'default', group: 'System', viewports: [{ width: 1440, height: 900 }] }],
+  };
+  expect(lintManifest(manifest).map(i => i.rule)).toContain('system-flow-name');
+
+  const files = new Map<string, string>([
+    ['src/components/ui/Button.astro', '<button class="btn"><slot /></button>'],
+    ['src/pages/index.astro', '<main><button class="raw">Go</button></main>'],
+  ]);
+  expect(lintProjectArchitecture(files, manifest, new Set()).map(i => i.rule)).toContain('raw-control-in-board');
+
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'chort-astro-graph-')));
+  try {
+    await mkdir(join(dir, 'src/components/ui'), { recursive: true });
+    await mkdir(join(dir, 'src/components/shell'), { recursive: true });
+    await mkdir(join(dir, 'src/pages'), { recursive: true });
+    await writeFile(join(dir, 'src/components/ui/Button.astro'), '---\nimport Header from "../shell/Header.astro";\n---\n<Header /><button><slot /></button>\n');
+    await writeFile(join(dir, 'src/components/shell/Header.astro'), '<header>Nav</header>\n');
+    await writeFile(join(dir, 'src/components/ui/Unused.astro'), '<span>unused</span>\n');
+    await writeFile(join(dir, 'src/pages/index.astro'), '---\nimport Button from "../components/ui/Button.astro";\n---\n<Button>Go</Button>\n');
+    const usage = await analyzeSystemUsage(dir, {
+      version: 1,
+      boards: [{ id: 'home', name: 'Home', module: 'src/pages/index.astro', export: 'default', viewports: [{ width: 1280, height: 800 }] }],
+    });
+    expect(usage.astroComponents).toEqual([
+      { source: 'src/components/shell/Header.astro', kind: 'component', usedBy: ['home'] },
+      { source: 'src/components/ui/Button.astro', kind: 'element', usedBy: ['home'] },
+    ]);
+    expect(usage.layerViolations).toEqual([
+      { file: 'src/components/ui/Button.astro', target: 'src/components/shell/Header.astro', rule: 'layer-violation' },
+    ]);
+    expect(usage.orphanModules).toEqual(['src/components/ui/Unused.astro']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -775,7 +775,7 @@ export function createCode(deps: Deps) {
       ...lintManifest(manifest),
       ...lintSystemGraph(systemUsage, finishing ? [] : seeded),
       ...lintProjectArchitecture(sources, manifest, seededModules),
-    ]), !!manifest.linkedRoot || native);
+    ]), !!manifest.linkedRoot);
     const targets = board ? [board] : a.boardId ? [] : manifest.boards;
     const elementTargets = systemElement ? [systemElement] : !a.boardId && !a.state && !a.steps ? (manifest.system?.elements ?? []) : [];
     const componentTargets = systemComponent ? [systemComponent] : !a.boardId && !a.state && !a.steps ? (manifest.system?.components ?? []) : [];

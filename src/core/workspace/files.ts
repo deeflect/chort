@@ -1,4 +1,4 @@
-import { flows, projectLinks, projectPages, sharedElements, type ProjectIndex } from '../../shared/project-nav.ts';
+import { flows, isAstroSystemComponent, projectLinks, projectPages, sharedElements, type ProjectIndex } from '../../shared/project-nav.ts';
 import { cp, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { FileInfo } from '../../shared/types.ts';
@@ -188,11 +188,30 @@ export function createFiles(deps: Deps) {
       const entries = [...manifest.boards, ...manifest.system?.elements ?? [], ...manifest.system?.components ?? []];
       const origins = new Set(entries.flatMap(entry => entry.origin ? [entry.origin.file] : []));
       count = { key, pages: 1, artboards: manifest.boards.length, draftFile: origins.size === 1 ? [...origins][0] : undefined };
-      if (count.draftFile) count.code = {
-        origins: [...new Set(entries.flatMap(entry => entry.origin ? [entry.origin.nodeId] : []))],
-        flows: [...flows(manifest.boards)].map(([key, boards]) => [key, boards.length]),
-        system: (manifest.system?.elements?.length ?? 0) + (manifest.system?.components?.length ?? 0) + sharedElements(manifest).length,
-      };
+      if (count.draftFile) {
+        const known = new Set([
+          ...(manifest.system?.elements ?? []).map(e => e.source ?? e.module),
+          ...(manifest.system?.components ?? []).map(c => c.source ?? c.module),
+          ...sharedElements(manifest).map(s => s.path),
+        ]);
+        let astroExtra = 0;
+        if (!manifest.linkedRoot && manifest.boards.some(b => b.module.endsWith('.astro'))) {
+          const walkAstro = async (rel: string): Promise<void> => {
+            for (const entry of await readdir(join(dir, rel), { withFileTypes: true }).catch(() => [])) {
+              if (entry.name.startsWith('.')) continue;
+              const child = `${rel}/${entry.name}`;
+              if (entry.isDirectory()) await walkAstro(child);
+              else if (entry.isFile() && isAstroSystemComponent(child) && !known.has(child)) { known.add(child); astroExtra++; }
+            }
+          };
+          await walkAstro('src/components');
+        }
+        count.code = {
+          origins: [...new Set(entries.flatMap(entry => entry.origin ? [entry.origin.nodeId] : []))],
+          flows: [...flows(manifest.boards)].map(([key, boards]) => [key, boards.length]),
+          system: (manifest.system?.elements?.length ?? 0) + (manifest.system?.components?.length ?? 0) + sharedElements(manifest).length + astroExtra,
+        };
+      }
       counts.set(file, count);
     } else if (count?.key !== key) {
       const doc = await createDocumentFile(docPath).load();

@@ -92,7 +92,14 @@ export function createAstroProject(options: Project) {
       const bundle = key ? bundles.get(key) : undefined;
       if (!bundle || await identity(bundle.dir) !== bundle.stamp) throw Error('Unknown or replaced bundle');
       if (bundle.astro !== 'project') throw Error('Astro project execution was not approved');
-      const target = match[1] === 'board' ? (await readManifest(join(bundle.dir, 'chort.json'))).boards.find(b => b.id === match[2]) : undefined;
+      const manifest = await readManifest(join(bundle.dir, 'chort.json'));
+      const target = match[1] === 'board'
+        ? manifest.boards.find(b => b.id === match[2])
+        : match[1] === 'element'
+          ? manifest.system?.elements?.find(e => e.id === match[2])
+          : match[1] === 'component'
+            ? manifest.system?.components?.find(c => c.id === match[2])
+            : undefined;
       if (!target || !target.module.endsWith('.astro') || target.export !== 'default') throw Error('Project preview shows Astro pages only. Open React exports as their own project.');
       await localFile(root, target.module);
       const route = routes.get(target.module);

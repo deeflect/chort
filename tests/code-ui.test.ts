@@ -306,6 +306,28 @@ it('enters specimen mode only when shared Astro elements exist and no manual sys
   const manualElement = { id: 'btn', name: 'Button', module: 'system/elements.tsx', export: 'Button' };
   const withManual = { ...withShared, system: { elements: [manualElement] } };
   expect(isSpecimenMode(withManual, new Map(), [manualElement], [])).toBe(false);
+
+  // Hand-authored Astro components discovered by the import graph also populate System (ui/ -> elements, shell/ -> grouped components).
+  const discoveredUsage = {
+    items: {},
+    unregisteredRepeats: [],
+    unusedItems: [],
+    astroComponents: [
+      { source: 'src/components/ui/Button.astro', kind: 'element' as const, usedBy: ['home'] },
+      { source: 'src/components/shell/Header.astro', kind: 'component' as const, usedBy: ['home'] },
+    ],
+  };
+  const mount = { id: 'home', url: 'http://127.0.0.1/__board/home', mountId: 'm1', frame: '/code-frame' };
+  const outlines = {
+    home: [
+      { source: 'src/components/ui/Button.astro:12:1', tag: 'button', label: 'Save', depth: 1, instanceHint: 0, sample: { kind: 'button' as const, label: 'Save', variant: 'Primary', states: ['hover'] } },
+      { source: 'src/components/shell/Header.astro:4:1', tag: 'header', label: 'Header', depth: 1, instanceHint: 0, sample: { kind: 'component' as const, label: 'Header', variant: '', states: [] } },
+    ],
+  };
+  const authored = astroElements({ ...project, systemUsage: discoveredUsage }, [mount], outlines);
+  expect(authored.project?.manifest.system?.elements).toMatchObject([{ name: 'Button', source: 'src/components/ui/Button.astro' }]);
+  expect(authored.project?.manifest.system?.components).toMatchObject([{ name: 'Header', group: 'Shell', source: 'src/components/shell/Header.astro' }]);
+  expect(isSpecimenMode(authored.project?.manifest, authored.families, authored.project?.manifest.system?.elements ?? [], authored.project?.manifest.system?.components ?? [], discoveredUsage)).toBe(true);
 });
 
 it('counts left System issues and right Check badge issues with one shared helper, and clears Agent Select pick before switching to Comment', () => {

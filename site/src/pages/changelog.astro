@@ -48,7 +48,13 @@ const V020_SECTIONS = [
   },
 ];
 const RELEASES = [
-  { ...latest, id: 'v' + latest.version.replaceAll('.', '-'), status: latest.version === release.version ? 'Latest beta' : 'Preview', sections: latest.version === '0.2.0' ? V020_SECTIONS : undefined },
+  { ...latest, id: 'v' + latest.version.replaceAll('.', '-'), status: latest.version === release.version ? 'Latest beta' : 'Preview' },
+  {
+    id: 'v0-2-0', version: '0.2.0', status: 'Beta', date: '2026-12-23',
+    title: 'Review mode, Astro 7 and linked projects',
+    summary: 'Draft and Code open in Review mode with Select ready, linked views share one workspace, and Astro 7 previews alongside React.',
+    sections: V020_SECTIONS,
+  },
   {
     id: 'v0-1-22', version: '0.1.22', status: 'Beta', date: '2026-12-13',
     title: 'What’s new in chort',

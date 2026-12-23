@@ -29,9 +29,9 @@ export function useClient(file?: string): WorkspaceClient {
   return client;
 }
 
-export type UiState = { manualEditing: boolean; tabs: string[]; active: string | null; view: View; layout: 'grid' | 'list'; onboarded: boolean; starDismissed: boolean };
+export type UiState = { manualEditing: boolean; reviewLeft: boolean; tabs: string[]; active: string | null; view: View; layout: 'grid' | 'list'; onboarded: boolean; starDismissed: boolean };
 const KEY = 'chort.ui';
-const DEFAULT: UiState = { manualEditing: false, tabs: [], active: null, view: 'recents', layout: 'grid', onboarded: false, starDismissed: false };
+const DEFAULT: UiState = { manualEditing: false, reviewLeft: false, tabs: [], active: null, view: 'recents', layout: 'grid', onboarded: false, starDismissed: false };
 
 function load(): UiState {
   try {
@@ -39,6 +39,7 @@ function load(): UiState {
     if (!raw || !Array.isArray(raw.tabs)) return DEFAULT;
     return {
       manualEditing: raw.manualEditing === true,
+      reviewLeft: raw.reviewLeft === true,
       tabs: raw.tabs.filter((tab: unknown) => typeof tab === 'string'),
       active: typeof raw.active === 'string' ? raw.active : null,
       view: ['recents', 'all', 'archive'].includes(raw.view) ? raw.view : 'recents',

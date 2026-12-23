@@ -116,10 +116,10 @@ async function run(options: RunnerOptions) {
           if (target.module.endsWith('.astro')) {
             if (!bundle.astro) throw Error('Astro page execution was not approved');
             if (bundle.astro === 'project') throw Error('This project previews through its own Astro server');
-            if (req.method !== 'GET' || url.pathname !== '/__board/' + target.id || target.export !== 'default') throw Error('Expected a static Astro board');
+            if (req.method !== 'GET' || !['board', 'element', 'component'].includes(match[1]) || target.export !== 'default') throw Error('Expected a static Astro board');
             astro ??= createAstroPreview({ root, vite, projectImport, verifyRoot, forceStates });
             res.setHeader('Content-Security-Policy', "frame-ancestors "+parents.join(' '));
-            const html = await astro.render(target.module, parent, mount, revision);
+            const html = await astro.render(target.module, parent, mount, revision, match[1] as 'board' | 'element' | 'component', url.searchParams.get('reference') === '1');
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.end(html);
             return;

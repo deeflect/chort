@@ -56,10 +56,10 @@
 }
 .tabstrip-wrap:hover .tab-scroll-thumb { background: var(--color-fg-3); }
 
-/* Desktop shell (hiddenInset title bar): clear the traffic lights and drag the window by the empty bar. */
-.app.is-desktop { --window-controls: 70px; } /* 14px inset + 52px lights + 4px; the Home glyph lands 8 past the 66px light group */
-/* Bare editor (no tab bar): an empty strip the tab bar's height keeps the traffic lights off the editor. */
-.app.is-desktop:not(:has(> .tabbar))::before { content: ''; flex: none; height: 40px; -webkit-app-region: drag; } /* tab bar height, matches the macOS title bar */
+/* Desktop shell (hiddenInset): clear traffic lights; zero inset in full screen. */
+.app.is-desktop { --window-controls: 70px; } /* 14 + 52 lights + 4 */
+.app.is-desktop.is-fullscreen { --window-controls: 0px; }
+.app.is-desktop:not(.is-fullscreen):not(:has(> .tabbar))::before { content: ''; flex: none; height: 40px; -webkit-app-region: drag; } /* matches title bar */
 .is-desktop .tabbar { -webkit-app-region: drag; }
 .is-desktop .tabbar :is(button, [role="tab"], input), .is-desktop .tabstrip-wrap.is-overflow .tabstrip { -webkit-app-region: no-drag; }
 

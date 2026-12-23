@@ -24,12 +24,17 @@ export function flows(boards: Board[]) {
   return groups;
 }
 
+// Reusable Astro components: promoted shared files (src/components/chort/<Name>.astro)
+// or hand-authored components under src/components/ (excluding page-local chort/<boardId>/, screens/ and system/).
+export const isAstroSystemComponent = (path: string) =>
+  /^src\/components\/(?:chort\/[^/]+\.astro|(?!chort\/|screens\/|system\/)(?:[^/]+\/)*[^/]+\.astro)$/.test(path);
+
 export function sharedElements(manifest: Manifest) {
   const { elements = [], components = [] } = manifest.system ?? {};
   const paths = new Set([...elements, ...components].map(e => e.source ?? e.module));
   const pages = new Set(manifest.boards.filter(b => b.module.endsWith('.astro')).map(b => b.id));
   return (manifest.shared ?? []).flatMap(({ path, boards }) => {
-    if (!path.startsWith('src/components/chort/') || paths.has(path)) return [];
+    if (!isAstroSystemComponent(path) || paths.has(path)) return [];
     paths.add(path);
     const usedBy = boards.filter(b => pages.has(b));
     return usedBy.length ? [{ path, usedBy }] : [];
