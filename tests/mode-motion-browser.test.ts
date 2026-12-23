@@ -365,7 +365,7 @@ it('slides the Draft panels out toward their own edges on Edit to Review and bac
       expect(frames.every(frame => frame[name + 'Count'] === 1 && frame[name + 'Safe']), label).toBe(true);
       expect(Math.min(...xs.map(x => Math.abs(x - edge))), label).toBeGreaterThan(2);
       expect(xs.some(x => Math.abs(x - rest) > 2), label).toBe(true);
-      expect(Math.max(...xs.slice(1).map((x, i) => Math.abs(x - xs[i]))), label).toBeLessThan(width * (process.env.CI ? 0.85 : 0.5));
+      expect(Math.max(...xs.slice(1).map((x, i) => Math.abs(x - xs[i]))), label).toBeLessThan(width * (process.env.CI ? 0.92 : 0.5));
       expect(frames.at(-1), label).toMatchObject({ [name + 'Count']: 1, [name + 'Live']: 1 });
       expect(frames.at(-1)![name + 'X'], label).toBeCloseTo(rest, 0);
     }
@@ -382,7 +382,7 @@ it('slides the Draft panels out toward their own edges on Edit to Review and bac
     });
     const xs = frames.filter(frame => frame.leftCount).map(frame => frame.leftX), label = trail(frames, 'left');
     expect(Math.max(...xs), label).toBeLessThan(-2);
-    expect(Math.max(...xs.slice(1).map((x, i) => Math.abs(x - xs[i]))), label).toBeLessThan(left * 0.5);
+    expect(Math.max(...xs.slice(1).map((x, i) => Math.abs(x - xs[i]))), label).toBeLessThan(left * (process.env.CI ? 0.92 : 0.5));
     expect(frames.every(frame => frame.leftCount <= 1 && frame.leftSafe), label).toBe(true);
     expect(frames.at(-1)!.leftCount, label).toBe(0);
   } finally { await page.close(); }

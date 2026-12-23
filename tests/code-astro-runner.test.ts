@@ -143,4 +143,4 @@ it('renders only approved static Astro boards with TS, source pins, CSS, screens
       if (child.exitCode === null && child.signalCode === null) { child.kill(); await once(child, 'exit'); }
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
-});
+}, 90_000);

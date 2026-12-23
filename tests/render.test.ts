@@ -128,7 +128,8 @@ describe('renderer patches', () => {
         await new Promise(resolve => setTimeout(resolve, 100));
         const offscreen = { n: counts.n - settled.n, f: counts.f - settled.f };
         far.style.top = '40px';
-        await frame(); await new Promise(resolve => setTimeout(resolve, 100));
+        const deadline = performance.now() + 1000;
+        while (counts.f === settled.f && performance.now() < deadline) await frame();
         const back = counts.f - settled.f;
         far.style.top = '-5000px';
         await frame(); await frame();

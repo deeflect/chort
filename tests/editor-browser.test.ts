@@ -189,7 +189,7 @@ it('folds Brief & notes into General, saves notes across page switches and moves
     await page.waitForFunction(selector => document.querySelector<HTMLTextAreaElement>(selector)?.value === 'Layer note.', {}, layer);
     expect(alpha.store.snapshot().nodes[content.id].note).toBe('Layer note.');
     // Cleared, the note folds to one row that adds it again.
-    await page.$eval(layer, field => (field as HTMLTextAreaElement).select());
+    await page.$eval(layer, field => { const el = field as HTMLTextAreaElement; el.focus(); el.select(); });
     await page.keyboard.press('Backspace');
     await page.evaluate(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Layer note"]')!.blur());
     await page.waitForSelector('[aria-label="Add layer note"]');

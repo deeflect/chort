@@ -36,7 +36,7 @@ it('hands off from Home: nothing is sent until one draft is picked, only that dr
       if (api === 'code/start') void request.respond({ status: 500, contentType: 'application/json', body: '{"error":"not started in this test"}' });
       else void request.continue();
     });
-    const home = async () => { await gotoWorker(page, `http://127.0.0.1:${port}/`); await page.waitForSelector('[aria-label="Settings options"]'); };
+    const home = async () => { await gotoWorker(page, `http://127.0.0.1:${port}/`); await page.waitForSelector('.card:not(:has(.card-kind)) [aria-label="Settings options"]'); await new Promise(r => setTimeout(r, 150)); };
     const pick = async (scope: string, text: string) => (await page.waitForSelector(`${scope} ::-p-text(${text})`))!.click();
     // The draft and its new project share one card.
     const handoff = async (action: string) => { await page.click('.card:not(:has(.card-kind)) [aria-label="Settings options"]'); await pick('.menu', 'Code'); await pick('.menu', action); };
