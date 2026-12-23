@@ -129,10 +129,17 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     if (options.maxAspect) clip = { ...clip, height: Math.min(clip.height, clip.width * options.maxAspect) }; // top of a tall board
     return clip;
   }
+  let captureQueue: Promise<unknown> = Promise.resolve();
   async function shootBox(target: Page, box: Box, format: 'png' | 'jpg' | 'webp', scale: number, options: CaptureOptions, quality?: number) {
     const clip = captureClip(box, options);
     const ratio = options.maxLongEdge ? Math.min(scale, options.maxLongEdge / Math.max(clip.width, clip.height)) : scale;
-    return new Uint8Array(await target.screenshot({ type: format === 'jpg' ? 'jpeg' : format, quality, clip: { ...clip, scale: ratio }, captureBeyondViewport: true }));
+    // Serialize captures across tabs of the shared worker browser so concurrent Page.bringToFront calls never stall headless Chrome.
+    const next = captureQueue.catch(() => {}).then(async () => {
+      await target.bringToFront();
+      return new Uint8Array(await target.screenshot({ type: format === 'jpg' ? 'jpeg' : format, quality, clip: { ...clip, scale: ratio }, captureBeyondViewport: true }));
+    });
+    captureQueue = next;
+    return next;
   }
   function open(file: string, initial: Doc) {
     let currentFile = file;
