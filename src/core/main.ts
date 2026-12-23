@@ -78,7 +78,7 @@ export async function createApplication(options: { workspace: string; port: numb
     thumbs.schedule(file, doc.thumbnail && doc.nodes[doc.thumbnail] ? doc.thumbnail : first?.id);
   } });
   const turns = createTurns({ events, now: options.now, doc: file => open.current(file) });
-  const agents = createAgents({ events, state, root, now: options.now ? () => new Date(options.now!()) : undefined, turn: id => { const turn = turns.forActor(id); return turn ? { file: turn.file } : null; } });
+  const agents = createAgents({ events, state, root, now: options.now ? () => new Date(options.now!()) : undefined, turn: id => { const turn = turns.forActor(id); return turn ? { file: turn.file, status: turn.status, targets: turn.targets } : null; } });
   const parents = [fixedPort, options.browserPort].filter(Boolean).flatMap(p => ['http://127.0.0.1:'+p,'http://localhost:'+p]);
   if (options.browserOrigin) parents.push(options.browserOrigin);
   const sanitize = async (file: string, items: { id: string; text?: string; svg?: string }[]) => {
@@ -90,13 +90,13 @@ export async function createApplication(options: { workspace: string; port: numb
   const fontSource = (family: string) => fonts.info(family).then(info => (info as { source?: string })?.source, () => undefined);
   const code: ReturnType<typeof createCode> = createCode({
     files, state, parents, template: join(root,'templates/code'),
-    open: () => open, assets, exporter, captureDoc: workers.captureDoc, sanitize, fontSource, importer,
+    open: () => open, assets, exporter, captureDoc: workers.captureDoc, sanitize, fontSource, fonts, importer,
     emitFiles: () => events.emit('files', {}),
     emitComment: event => events.emit('codeComment', event),
     emitSelection: event => events.emit('codeSelection', event),
     emitEdit: event => events.emit('codeEdit', event),
   });
-  const rawApi = createApi({ code, events, root: workspace, assets, port: fixedPort, version, system, files, open, agents, turns, fonts, exporter, importer, sanitize, captureDoc: workers.captureDoc });
+  const rawApi = createApi({ workers, code, events, root: workspace, assets, port: fixedPort, version, system, files, open, agents, turns, fonts, exporter, importer, sanitize, captureDoc: workers.captureDoc });
   const api: typeof rawApi = async (method, args, signal) => {
     const result = await rawApi(method, args, signal);
     if (method === 'info.get' && result.body && typeof result.body === 'object') {
@@ -104,8 +104,8 @@ export async function createApplication(options: { workspace: string; port: numb
     }
     return result;
   };
-  const registry = createToolRegistry({ files, open, focus, turns, agents, workers, assets, fonts, icons, exporter, appRoot: root, system });
-  const mcp = createMcp({ registry, code, agents, version });
+  const registry = createToolRegistry({ files, open, focus, turns, agents, workers, assets, fonts, icons, exporter, appRoot: root, system, codeOpen: file => code.isRunning(file) });
+  const mcp = createMcp({ registry, code, agents, turns, files, version, openCode: async (file, by) => { await state.update(s => { s.opened[file] = new Date().toISOString(); }); events.emit('opened', { file, by }); } });
   const bytes = {
     frameOrigins: code.runtime.origins,
     thumb: async (id: string, board?: string) => {

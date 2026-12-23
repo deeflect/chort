@@ -53,6 +53,18 @@ const MESSAGES: Record<string, string> = {
   'port-drift': 'Rendered board drifts visually from its Canvas reference; align layout, typography, colors and spacing before clearing seeded.',
 };
 export type Issue = { file: string; line: number; rule: string; message: string };
+// These describe how Chort starters are organized. A linked app owns those decisions.
+const conventions = new Set([
+  'file-length', 'raw-color', 'tailwind-palette-color', 'arbitrary-css-utility', 'banned-dependency',
+  'timer-animation', 'viewport-height', 'ui-viewport-shell', 'system-element-section', 'system-element-wrapper',
+  'system-component-board', 'component-single-width', 'raw-control-in-board', 'duplicate-board-markup',
+  'layer-violation', 'cross-board-import', 'unregistered-repeat', 'unused-system-item', 'orphan-module',
+]);
+export function splitLint(issues: Issue[], linked: boolean) {
+  const blocking: Issue[] = [], advisory: Issue[] = [];
+  for (const item of issues) (linked && conventions.has(item.rule) ? advisory : blocking).push(item);
+  return { lint: blocking, conventions: advisory };
+}
 const issue = (file: string, line: number, rule: string, message?: string): Issue => ({ file, line, rule, message: message ?? MESSAGES[rule] });
 const HEX = /(?<![\w&])#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b/gi;
 // Digits-only hex (#1042) is copy unless it sits in an arbitrary value or after a color-ish property.
@@ -66,7 +78,7 @@ export function lintSource(file: string, source: string, tokensCss = '', isToken
   if (!/(?:^|\/)fixtures\.ts$/.test(file) && !tokens && lines.filter((_,i) => i < lines.length-1 || lines[i]).length > cap) issues.push(issue(file, cap+1, 'file-length'));
   for (const [i,line] of lines.entries()) {
     const add = (rule: string) => issues.push(issue(file, i+1, rule));
-    const text = line.replace(/&#x?[\da-f]+;?/gi, '').replace(/\bhref\s*=\s*(?:"#[a-zA-Z0-9_-]*"|'#[a-zA-Z0-9_-]*')/g, '');
+    const text = line.replace(/&#x?[\da-f]+;?/gi, '').replace(/\bhref\s*=\s*(?:"#[a-zA-Z0-9_-]*"|'#[a-zA-Z0-9_-]*')/g, '').replace(/\burl\(\s*['"]?#[a-zA-Z0-9_-]+['"]?\s*\)/gi, '');
     if (!tokens && ([...text.matchAll(HEX)].some(m => css || /[a-f]/i.test(m[0]) || COLOR_CONTEXT.test(text.slice(0, m.index))) || /\b(?:rgba?|hsla?|ok(?:lch|lab)|lab|lch|hwb)\(/i.test(text))) add('raw-color');
     if (!tokens && /(?<![\w-])(?:bg|text|border|ring|outline|fill|stroke|from|via|to)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|[1-9]00|950)\b/.test(line)) add('tailwind-palette-color');
     if (!tokens && !css && (/\[(?:color|background(?:-color)?|padding(?:-[a-z]+)?|margin(?:-[a-z]+)?|font-size|border-radius):[^\]]+\]/.test(line) || /\bstyle\s*=\s*\{\{[^}]*\b(?:color|backgroundColor|background|fontSize|borderRadius)\s*:\s*['"](?!var\()[^'"]+['"]/.test(line))) add('arbitrary-css-utility');
@@ -92,7 +104,7 @@ export function lintSource(file: string, source: string, tokensCss = '', isToken
       if (!/\b(?:aria-label|aria-labelledby|title)\s*=/.test(m[2])) issues.push(issue(file, lineAt(m.index!), 'unlabeled-icon-button'));
     }
     if (ui && /\bexport\b/.test(source)) {
-      const interactive = source.match(/<(button|input|select|a)\b[^>]*\bclassName\s*=/);
+      const interactive = [...source.matchAll(new RegExp(`<(button|input|select|a)\\b(${attrs})>`, 'g'))].find(m => /\bclassName\s*=/.test(m[2]));
       if (interactive) {
         const tag = interactive[1];
         const cssHas = (pseudo: string) => new RegExp(`\\b${tag}:${pseudo}\\b`).test(tokensCss);
@@ -153,7 +165,7 @@ export function lintSystemGraph(usage: SystemUsage | undefined, seededIds: strin
     }
   }
   for (const id of seededIds) {
-    issues.push(issue('chort.json', 1, 'unported-seed', `"${id}" is still a Canvas seed; systemize into ui/components/tokens and run "chort code origin ${id} --done".`));
+    issues.push(issue('chort.json', 1, 'unported-seed', `"${id}" is still starter code. Review the components and tokens, then use code_project finish for a standalone board or "chort code origin ${id} --done".`));
   }
   return issues;
 }
@@ -250,9 +262,14 @@ export function sortLintIssues(issues: Issue[]): Issue[] {
   return [...issues].sort((a, b) => rank(a.file) - rank(b.file) || a.file.localeCompare(b.file) || a.line - b.line);
 }
 
+// Same arguments as the React starter's `npm run lint`.
+export const STARTER_OXLINT = ['--deny-warnings', '--react-plugin', '--ignore-pattern', '.chort-port', '.'];
+const missingTool = (path: string) => 'Missing ' + path + '. Install the starter dependencies.';
+
 export function projectChecks() {
-  const cache = new Map<string, { rev: string; result: Promise<{ diagnostics: string; lint: ReturnType<typeof lintSource>; sources: Map<string, string> }> }>();
-  async function check(root: string) {
+  const cache = new Map<string, { rev: string; result: Promise<{ diagnostics: string; lint: ReturnType<typeof lintSource>; sources: Map<string, string>; missing: boolean }> }>();
+  // oxlint runs only for an unlinked React starter that declares it, so older projects and linked repos keep tsc alone.
+  async function check(root: string, astro: boolean | 'project', oxlint: boolean) {
     const bin = await localFile(root, 'node_modules/typescript/bin/tsc').catch(() =>
       createRequire(import.meta.url).resolve('typescript/bin/tsc'),
     );
@@ -262,9 +279,30 @@ export function projectChecks() {
       ? config.references.map(r => tsconfigRef('tsconfig.json', (r as { path?: unknown } | null)?.path, false)).filter((r): r is string => !!r)
       : [];
     const outputs = [];
-    for (const project of refs.length ? refs : [null]) {
-      outputs.push(await run(process.execPath, [bin, ...(project ? ['-p', project] : []), '--noEmit','--pretty','false'], { cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 60000, maxBuffer: 1024*1024 })
-        .then(() => '', (e: { stdout?: string; stderr?: string; message: string }) => e.stdout || e.stderr || e.message));
+    let missing = false;
+    const tool = async (path: string, ...args: string[]) => {
+      const file = await localFile(root, path).catch(() => undefined);
+      if (!file) { missing = true; return missingTool(path); }
+      return run(process.execPath, [file, ...args], {
+        cwd: root, timeout: 60_000, maxBuffer: 1024 * 1024,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ASTRO_TELEMETRY_DISABLED: '1', NO_COLOR: '1' },
+      }).then(() => '', (e: { stdout?: string; stderr?: string; message: string }) =>
+        (e.stdout || e.stderr || e.message).replaceAll(root + '/', '').slice(-6000));
+    };
+    if (astro) {
+      // Native checks load the Astro config, so they run only for a trusted standalone Astro project
+      // or for a linked site that holds the project grant. A linked site brings its own linter.
+      outputs.push(...await Promise.all([
+        tool('node_modules/astro/bin/astro.mjs', 'check'),
+        ...(astro === 'project' ? [] : [tool('node_modules/oxlint/bin/oxlint', '--deny-warnings', '--react-plugin', 'src')]),
+      ]));
+    } else {
+      const linting = oxlint ? tool('node_modules/oxlint/bin/oxlint', ...STARTER_OXLINT) : '';
+      for (const project of refs.length ? refs : [null]) {
+        outputs.push(await run(process.execPath, [bin, ...(project ? ['-p', project] : []), '--noEmit','--pretty','false'], { cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 60000, maxBuffer: 1024*1024 })
+          .then(() => '', (e: { stdout?: string; stderr?: string; message: string }) => e.stdout || e.stderr || e.message));
+      }
+      outputs.push(await linting);
     }
     const diagnostics = outputs.filter(Boolean).join('\n');
     const sources = new Map<string, string>();
@@ -277,14 +315,17 @@ export function projectChecks() {
     for (const [name, content] of sources) {
       lint.push(...lintSource(name, content, tokensCss, name === sheet));
     }
-    return { diagnostics, lint, sources };
+    return { diagnostics, lint, sources, missing };
   }
-  return (root: string, rev: string) => {
-    const saved = cache.get(root);
+  return (root: string, rev: string, astro: boolean | 'project' = false, oxlint = false) => {
+    const key = root + (astro ? '\0astro' + astro : '') + (oxlint ? '\0oxlint' : '');
+    const saved = cache.get(key);
     if (saved?.rev === rev) return saved.result;
-    const result = check(root);
-    cache.set(root,{ rev, result });
-    result.catch(() => { if (cache.get(root)?.result === result) cache.delete(root); });
+    const result = check(root, astro, oxlint);
+    cache.set(key,{ rev, result });
+    // Installing a missing tool changes no source file, so that result must not stick to the revision.
+    const drop = () => { if (cache.get(key)?.result === result) cache.delete(key); };
+    result.then(r => { if (r.missing) drop(); }, drop);
     return result;
   };
 }

@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Pipette } from 'lucide-react';
+import { Pipette, Plus } from 'lucide-react';
 import { formatCss, fromHsl, fromOklch, fromP3, hsvToRgb, looseColor, parseCss, rgbToHex, rgbToHsv, toHsl, toOklch, toP3, type Colour, type Format, type Gamut, type Hsv, type Rgb } from '../../../../inspect/color.ts';
 import { IconButton, Segmented } from '../../../ui/controls.tsx';
 import { aside } from '../../../ui/float.ts';
+import { sliderKey } from '../../../ui/Slider.tsx';
 import { Tooltip } from '../../../ui/Tooltip.tsx';
 import { formatPercent, parsePercent } from './logic.ts';
 import { NumberField } from './NumberField.tsx';
@@ -41,9 +42,9 @@ const CHANNELS: Record<Exclude<Format, 'hex'>, Channel[]> = {
 };
 
 // Colour popover: Custom (gamut, square, hue, alpha, eyedropper, format and values) or Tokens (the token list).
-export function ColourPicker({ anchor, label, value, token, rows, onCommit, onBind, onDetach, onClose }: {
+export function ColourPicker({ anchor, label, value, token, rows, onCommit, onBind, onDetach, onCreate, onClose }: {
   anchor: DOMRect; label: string; value: string; token?: string; rows: PickerRow[];
-  onCommit: (css: string) => void; onBind: (token: string) => void; onDetach?: () => void; onClose: () => void;
+  onCommit: (css: string) => void; onBind: (token: string) => void; onDetach?: () => void; onCreate?: () => void; onClose: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<'custom' | 'tokens'>(token ? 'tokens' : 'custom');
@@ -84,11 +85,36 @@ export function ColourPicker({ anchor, label, value, token, rows, onCommit, onBi
     const value = { hsv, alpha, ...live.current, ...next };
     live.current = value; setDrag(value); setHue(value.hsv.h);
   };
+  // Arrow keys write each press. The local colour leads until focus leaves, a shortcut (undo) or a write from elsewhere: a step too small for
+  // 8 bits would otherwise read back as the old value, and a held key would step from a value not yet echoed.
+  const sent = useRef<string[]>([]);
+  const release = () => { sent.current = []; live.current = null; setDrag(null); };
+  const blur = () => { if (sent.current.length) release(); };
+  useEffect(() => { if (sent.current.length && !sent.current.includes(value)) release(); }, [value]);
+  const nudge = (event: React.KeyboardEvent, next: Partial<{ hsv: Hsv; alpha: number }> | null) => {
+    if (event.metaKey || event.ctrlKey) return release();
+    if (!next) return;
+    event.preventDefault(); event.stopPropagation();
+    update(next);
+    const css = formatCss(back(hsvToRgb(next.hsv ?? hsv)), Math.round((next.alpha ?? alpha) * 100) / 100, format, gamut);
+    if (!sent.current.length) sent.current = [value];
+    if (css !== sent.current.at(-1)) { sent.current.push(css); onCommit(css); }
+  };
+  const percent = (event: React.KeyboardEvent, at: number) => { const to = sliderKey(event, Math.round(at * 100), 0, 100); return to === null ? null : to / 100; };
+  // Left and right move the saturation, up and down the brightness.
+  const squareKey = (event: React.KeyboardEvent) => {
+    const vertical = event.key === 'ArrowUp' || event.key === 'ArrowDown', to = percent(event, vertical ? hsv.v : hsv.s);
+    nudge(event, to === null ? null : { hsv: vertical ? { ...hsv, v: to } : { ...hsv, s: to } });
+  };
+  const hueKey = (event: React.KeyboardEvent) => { const h = sliderKey(event, Math.round(hsv.h), 0, 360); nudge(event, h === null ? null : { hsv: { ...hsv, h } }); };
+  const alphaKey = (event: React.KeyboardEvent) => { const to = percent(event, alpha); nudge(event, to === null ? null : { alpha: to }); };
   const commit = () => {
     const value = live.current;
-    live.current = null; setDrag(null);
+    release();
     if (value) emit(back(hsvToRgb(value.hsv)), value.alpha);
   };
+  // A press moves focus after the drag has begun, so it ends the arrow keys' hold first: the blur must not drop the drag.
+  const grab = (event: React.PointerEvent<HTMLElement>, move: (x: number, y: number) => void) => { if (event.button === 0) sent.current = []; track(event, move, commit); };
   const hex = rgbToHex(coords);
   const commitHex = (text: string) => {
     setDraft({});
@@ -122,25 +148,27 @@ export function ColourPicker({ anchor, label, value, token, rows, onCommit, onBi
     onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } else if (event.key === 'Enter') event.stopPropagation(); /* stays inside, not the popover under it */ }}>
     {segments('Colour mode', [['custom', 'Custom'], ['tokens', 'Tokens']] as const, mode, setMode)}
     {mode === 'tokens'
-      ? <Picker inline label={`${label} tokens`} rows={rows} onPick={onBind} onDetach={onDetach} onClose={onClose} />
+      ? <Picker inline label={`${label} tokens`} rows={rows} onPick={onBind} onDetach={onDetach} onClose={onClose}
+          trailing={onCreate && <Tooltip label="Create token"><IconButton icon={Plus} label="Create token" onClick={onCreate} /></Tooltip>} />
       : <div className="colour-body">
           {segments('Gamut', [['srgb', 'sRGB'], ['p3', 'P3']] as const, gamut, next => { setGamut(next); emit(rgb, alpha, format, next); })}
           {/* Painted with gradients; the one place where CSS gradients draw the control itself. */}
           <div className="colour-square" style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, ${pure})` }}
-            role="slider" aria-label="Saturation and brightness" aria-valuetext={formatCss(rgb, 1, format, gamut)} tabIndex={0}
-            onPointerDown={event => track(event, (x, y) => update({ hsv: { h: hsv.h, s: x, v: 1 - y } }), commit)}>
+            role="slider" aria-label="Saturation and brightness" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(hsv.s * 100)}
+            aria-valuetext={`Saturation ${Math.round(hsv.s * 100)}%, brightness ${Math.round(hsv.v * 100)}%`} tabIndex={0} onKeyDown={squareKey} onBlur={blur}
+            onPointerDown={event => grab(event, (x, y) => update({ hsv: { h: hsv.h, s: x, v: 1 - y } }))}>
             <span className="colour-knob" style={{ left: `${hsv.s * 100}%`, top: `${(1 - hsv.v) * 100}%`, background: paint(coords) }} aria-hidden />
           </div>
           <div className="colour-sliders">
             {eyeDropper && <Tooltip label="Pick from screen"><IconButton icon={Pipette} label="Pick from screen" className="colour-dropper"
               onClick={() => new eyeDropper().open().then(({ sRGBHex }) => { const next = parseCss(sRGBHex); if (next) emit(next.rgb); }, () => {})} /></Tooltip>}
             <div className="colour-tracks">
-              <div className="colour-track colour-hue" style={{ background: `linear-gradient(to right, ${hues})` }} role="slider" aria-label="Hue" aria-valuemin={0} aria-valuemax={360} aria-valuenow={Math.round(hsv.h)} tabIndex={0}
-                onPointerDown={event => track(event, x => update({ hsv: { ...hsv, h: x * 360 } }), commit)}>
+              <div className="colour-track colour-hue" style={{ background: `linear-gradient(to right, ${hues})` }} role="slider" aria-label="Hue" aria-valuemin={0} aria-valuemax={360} aria-valuenow={Math.round(hsv.h)} aria-valuetext={`${Math.round(hsv.h)}°`} tabIndex={0} onKeyDown={hueKey} onBlur={blur}
+                onPointerDown={event => grab(event, x => update({ hsv: { ...hsv, h: x * 360 } }))}>
                 <span className="colour-knob" style={{ left: `${hsv.h / 3.6}%`, background: pure }} aria-hidden />
               </div>
-              <div className="colour-track colour-alpha" style={{ '--colour': paint(coords) } as React.CSSProperties} role="slider" aria-label="Opacity" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(alpha * 100)} tabIndex={0}
-                onPointerDown={event => track(event, x => update({ alpha: x }), commit)}>
+              <div className="colour-track colour-alpha" style={{ '--colour': paint(coords) } as React.CSSProperties} role="slider" aria-label="Opacity" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(alpha * 100)} aria-valuetext={`${Math.round(alpha * 100)}%`} tabIndex={0} onKeyDown={alphaKey} onBlur={blur}
+                onPointerDown={event => grab(event, x => update({ alpha: x }))}>
                 <span className="colour-knob" style={{ left: `${alpha * 100}%`, background: paint(coords), opacity: alpha }} aria-hidden />
               </div>
             </div>

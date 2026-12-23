@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Play } from 'lucide-react';
+import { Play } from 'lucide-react';
 import type { CodeToken } from '../../../shared/code.ts';
 import { ColourPicker } from '../editor/right/styles/ColourPicker.tsx';
-import { IconButton, PlainButton } from '../ui/controls.tsx';
+import { Disclosure, IconButton, PlainButton, Skeleton } from '../ui/controls.tsx';
+import { reducedMotion as osReducedMotion } from '../ui/motion.ts';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { shortTokenName } from './TokenField.tsx';
 import type { ProjectState } from './useProject.ts';
@@ -38,6 +39,13 @@ function pickPalette(tokens: CodeToken[]) {
     if (!picked.includes(c)) picked.push(c);
   }
   return picked;
+}
+
+// Marks what a tile draws without a project token behind it, so a stand-in never reads as the project's own value.
+function Placeholder({ missing }: { missing: (string | false)[] }) {
+  const names = missing.filter(Boolean);
+  if (!names.length) return null;
+  return <small>{names.length === missing.length ? 'Placeholder — no project tokens yet' : `Placeholder ${names.join(' and ')}`}</small>;
 }
 
 export function FoundationsBand({
@@ -94,7 +102,7 @@ export function FoundationsBand({
 
   const playCurve = () => {
     cancelAnimationFrame(animRef.current);
-    if (reducedMotion) {
+    if (reducedMotion || osReducedMotion()) {
       setMotionT(1);
       return;
     }
@@ -136,19 +144,25 @@ export function FoundationsBand({
 
   return (
     <section className="code-sys-section" aria-label="Foundations">
-      <PlainButton className="code-sys-heading interactive" aria-expanded={open} onClick={onToggle}>
-        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-        <span>Foundations</span>
-        {tokens.length > 0 && <small className="mono">{state.theme.source ?? 'tokens.css'}</small>}
-      </PlainButton>
+      <Disclosure open={open} onToggle={onToggle} label="Foundations" trailing={open && tokens.length > 0 && <small>{state.theme.source ?? 'tokens.css'}</small>} />
       {open && (
+        state.starting && !tokens.length ? (
+          <div className="code-foundations" role="status" aria-label="Loading foundations">
+            {['Palette', 'Typography', 'Spacing & Radius', 'Motion'].map((title) => (
+              <article key={title} className="code-foundation-tile">
+                <div className="code-tile-head"><span>{title}</span></div>
+                <Skeleton className="code-palette-strip" />
+              </article>
+            ))}
+          </div>
+        ) : (
         <div className="code-foundations">
           <article id="sys-palette" className="code-foundation-tile">
             <div className="code-tile-head">
               <span>Palette</span>
               {!palette.length && <small>No colors</small>}
               {hoveredSwatch && (
-                <span className="code-palette-tip mono">
+                <span className="code-palette-tip">
                   {shortTokenName(hoveredSwatch.name)} {hoveredSwatch.value}
                 </span>
               )}
@@ -158,6 +172,7 @@ export function FoundationsBand({
                 <PlainButton
                   key={t.name}
                   className="code-palette-swatch"
+                  disabled={!state.manualEditing}
                   style={{ background: t.value }}
                   aria-label={`${shortTokenName(t.name)} ${t.value}`}
                   title={`${shortTokenName(t.name)} · ${t.value}`}
@@ -172,8 +187,8 @@ export function FoundationsBand({
           <article id="sys-typography" className="code-foundation-tile">
             <div className="code-tile-head">
               <span>Typography</span>
-              {(!fontDisplay || !fontSans || !typeSteps.length) && <small>Sample type</small>}
             </div>
+            <Placeholder missing={[!fontDisplay && 'display font', !fontSans && 'text font', !typeSteps.length && 'sizes']} />
             <div className="code-type-specimen">
               <span className="code-type-display" style={fontDisplay ? { fontFamily: fontDisplay } : undefined} title={fontDisplay ?? 'Display'}>
                 Aa
@@ -185,7 +200,7 @@ export function FoundationsBand({
             <div className="code-type-bars" aria-hidden>
               {shownSteps.map((step, i) => (
                 <div key={step + '-' + i} className="code-type-scale-row">
-                  <span className="mono">{step}</span>
+                  <span>{step}</span>
                   <span
                     className={`code-type-bar${i === 0 ? ' is-lg' : i === 1 ? ' is-md' : ' is-sm'}`}
                     style={{ width: `${Math.max(18, Math.round((step / shownSteps[0]) * 100))}%` }}
@@ -198,13 +213,13 @@ export function FoundationsBand({
           <article id="sys-radius" className="code-foundation-tile">
             <div className="code-tile-head">
               <span>Spacing &amp; Radius</span>
-              {(!spacingBase || !radii.length) && <small>Sample {!spacingBase && !radii.length ? 'values' : spacingBase ? 'radii' : 'spacing'}</small>}
             </div>
+            <Placeholder missing={[!spacingBase && 'spacing', !radii.length && 'radii']} />
             <div className="code-radius-grid">
               {radiusList.map((r) => (
                 <div key={r.name} className="code-radius-item" title={`${shortTokenName(r.name)} · ${r.value}`}>
                   <span className="code-radius-arc" style={{ borderTopLeftRadius: r.value }} />
-                  <span className="mono">{r.value.replace(/px$/, '')}</span>
+                  <span>{r.value.replace(/px$/, '')}</span>
                 </div>
               ))}
             </div>
@@ -214,18 +229,18 @@ export function FoundationsBand({
                   <span key={i} className={`code-spacing-tick${i % 4 === 0 ? ' is-major' : ''}`} />
                 ))}
               </div>
-              <span className="mono">{spacingBase ?? 4}</span>
+              <span>{spacingBase ?? 4}</span>
             </div>
           </article>
 
           <article id="sys-motion" className="code-foundation-tile">
             <div className="code-tile-head">
               <span>Motion</span>
-              {(!hasCurve || !durToken) && <small>Sample {!hasCurve && !durToken ? 'motion' : hasCurve ? 'duration' : 'curve'}</small>}
               <Tooltip label="Preview easing curve">
-                <IconButton icon={Play} size={11} label="Preview motion curve" className="code-motion-play" onClick={playCurve} />
+                <IconButton icon={Play} size={12} label="Preview motion curve" className="code-motion-play" onClick={playCurve} />
               </Tooltip>
             </div>
+            <Placeholder missing={[!hasCurve && 'curve', !durToken && 'duration']} />
             <svg className="code-motion-svg" viewBox="0 0 160 84" aria-label="Motion easing curve">
               <line x1="8" y1="12" x2="152" y2="12" className="code-curve-grid" />
               <line x1="8" y1="44" x2="152" y2="44" className="code-curve-grid" />
@@ -236,14 +251,15 @@ export function FoundationsBand({
               <path d={bezierPath(bezier)} className="code-curve-ease" />
               <circle cx={dotPos.x} cy={dotPos.y} r="3" className="code-curve-dot" />
             </svg>
-            <div className="code-motion-meta mono">
+            <div className="code-motion-meta">
               <span>{hasCurve && easeToken ? shortTokenName(easeToken.name) : 'ease-out'}</span>
               <span>{duration}</span>
             </div>
           </article>
         </div>
+        )
       )}
-      {picker && (
+      {state.manualEditing && picker && (
         <ColourPicker
           anchor={picker.anchor}
           label={picker.token.name}

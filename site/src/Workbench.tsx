@@ -147,7 +147,7 @@ const tree: { name: string; file?: File; Icon: typeof Frame }[] = [
   { name: 'chort.json', Icon: FileJson },
 ];
 
-// Code (Beta): the board's source beside its live render and the Technical System strip. The tabs and the file tree switch the source.
+// Code (Beta): the board's source beside its live render and the System strip. The tabs and the file tree switch the source.
 function Code() {
   const [file, setFile] = useState<File>('landing.board.tsx');
   return <div className="wb-mode">
@@ -172,7 +172,7 @@ function Code() {
         <div className="wb-render-bar"><span>Board <span className="is-current">Landing</span></span><span className="mono">1440</span></div>
         <div className="wb-render-canvas dots"><Kestrel className="board-shadow kestrel-small" /></div>
         <div className="wb-system">
-          <span className="wb-side-title">Technical System</span>
+          <span className="wb-side-title">System</span>
           <div className="wb-system-chips" data-demo="light">
             {['--background', '--card', '--primary'].map(t => <span key={t}><span className="swatch" style={{ background: swatch[t] }} />{t}</span>)}
           </div>

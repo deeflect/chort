@@ -21,27 +21,27 @@ const node = (id: string, type: Node['type'], styles: Node['styles'] = []): Node
 
 describe('inspector model', () => {
   it('returns the selection sections from the UI table', () => {
-    expect(sections([])).toEqual(['page', 'notes', 'tokens', 'agents']);
-    expect(sections([node('a', 'frame')])).toEqual(['header', 'layout', 'flex', 'fill', 'grid', 'notes', 'export']);
-    expect(sections([node('f', 'frame', [['display', 'flex']])], { parent: node('a', 'frame') })).toEqual(['header', 'layout', 'flex', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'notes', 'export']);
+    expect(sections([])).toEqual(['page', 'tokens']);
+    expect(sections([node('a', 'frame')])).toEqual(['notes', 'header', 'layout', 'flex', 'fill', 'grid', 'export']);
+    expect(sections([node('f', 'frame', [['display', 'flex']])], { parent: node('a', 'frame') })).toEqual(['notes', 'header', 'layout', 'flex', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
     expect(sections([node('t', 'text')], { parent: node('a', 'frame') })).toContain('text');
     expect(sections([node('s', 'svg')], { parent: node('a', 'frame') })).toContain('border');
     expect(sections([node('i', 'image')], { parent: node('a', 'frame') })).toContain('fill');
     const parent = { parent: node('a', 'frame') };
-    expect(sections([node('f', 'frame')], parent)).toEqual(['header', 'layout', 'flex', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'notes', 'export']);
-    expect(sections([node('t', 'text')], parent)).toEqual(['header', 'layout', 'text', 'appearance', 'stroke', 'fill', 'background', 'border', 'outline', 'effects', 'mask', 'notes']);
-    expect(sections([node('t', 'text', [['text-decoration', 'underline']])], parent)).toEqual(['header', 'layout', 'text', 'appearance', 'underline', 'stroke', 'fill', 'background', 'border', 'outline', 'effects', 'mask', 'notes']);
-    expect(sections([node('i', 'image')], parent)).toEqual(['header', 'layout', 'image', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'notes', 'export']);
-    expect(sections([node('v', 'video')], parent)).toEqual(['header', 'layout', 'image', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'notes', 'export']);
+    expect(sections([node('f', 'frame')], parent)).toEqual(['notes', 'header', 'layout', 'flex', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
+    expect(sections([node('t', 'text')], parent)).toEqual(['notes', 'header', 'layout', 'text', 'appearance', 'stroke', 'fill', 'background', 'border', 'outline', 'effects', 'mask']);
+    expect(sections([node('t', 'text', [['text-decoration', 'underline']])], parent)).toEqual(['notes', 'header', 'layout', 'text', 'appearance', 'underline', 'stroke', 'fill', 'background', 'border', 'outline', 'effects', 'mask']);
+    expect(sections([node('i', 'image')], parent)).toEqual(['notes', 'header', 'layout', 'image', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
+    expect(sections([node('v', 'video')], parent)).toEqual(['notes', 'header', 'layout', 'image', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
     expect(unclaimed(node('v', 'video', [['object-fit', 'cover']]))).toEqual([]);
-    expect(sections([node('s', 'svg')], parent)).toEqual(['header', 'layout', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'notes', 'export']);
+    expect(sections([node('s', 'svg')], parent)).toEqual(['notes', 'header', 'layout', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
     expect(sections([node('a', 'frame'), node('b', 'text')], parent)).toEqual(['header', 'align', 'layout', 'appearance', 'fill']);
     expect(sections([node('a', 'frame'), node('b', 'text')], parent, true)).toEqual(['header', 'align', 'layout', 'appearance', 'fill', 'colours']);
   });
   it('puts set sections first and the empty ones after, the tail last', () => {
-    const ids = ['header', 'layout', 'flex', 'fill', 'stroke', 'outline', 'shadow', 'inner', 'filters', 'mask', 'notes', 'css', 'export'];
+    const ids = ['notes', 'header', 'layout', 'flex', 'fill', 'stroke', 'outline', 'shadow', 'inner', 'filters', 'mask', 'css', 'export'];
     const set = { ...node('f', 'frame', [['outline', '1px solid red'], ['box-shadow', 'inset 0 1px 2px #000']]), off: [['background-color', 'red']] as Node['styles'] };
-    expect(byState(ids, id => blank(set, id))).toEqual(['header', 'layout', 'fill', 'outline', 'inner', 'flex', 'stroke', 'shadow', 'filters', 'mask', 'notes', 'css', 'export']);
+    expect(byState(ids, id => blank(set, id))).toEqual(['notes', 'header', 'layout', 'fill', 'outline', 'inner', 'flex', 'stroke', 'shadow', 'filters', 'mask', 'css', 'export']);
   });
   it('shows Fill or Fit for W and H unless the size is fixed', () => {
     const row = node('r', 'frame', [['display', 'flex']]);

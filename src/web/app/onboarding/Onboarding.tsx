@@ -1,22 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, CircleAlert, Copy, Plug } from 'lucide-react';
 import { setUi, useClient, useUi } from '../store.ts';
-import { createFile } from '../TabBar.tsx';
+import { openRepoSetup } from '../setup/RepoSetup.tsx';
+import { createFile } from '../NewFile.tsx';
 import { shownClients, useCopy, useInfo, type Info } from '../ui/Agents.tsx';
 import { Button } from '../ui/controls.tsx';
 import { Glyph } from '../ui/glyph/Glyph.tsx';
 import { Logo } from '../ui/Logo.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
-import { CopyButton } from '../ui/settings/parts.tsx';
 import { otherConfig, useConnect } from '../ui/settings/Agents.tsx';
 import './Onboarding.css';
 
 // First run, Paper boards B2–B4. Covers the window until skipped or finished; the app behind it is inert meanwhile.
-const PROMPT = 'Open chort and design a settings screen for a weather app. Light and dark, desktop and mobile.';
 const done = () => setUi({ onboarded: true });
 
 const Next = ({ label, onClick }: { label: string; onClick: () => void }) =>
-  <Button variant="primary" className="onb-next" onClick={onClick}>{label}<ArrowRight size={16} strokeWidth={1.5} aria-hidden /></Button>;
+  <Button variant="primary" className="onb-next" onClick={onClick}>{label}<ArrowRight size={14} strokeWidth={1.5} aria-hidden /></Button>;
 
 export function OnboardingRowView({ row, seen, busy, ok, note, onConnect }: {
   row: Info['clients'][number]; seen: boolean; busy: boolean; ok: boolean; note: string | null; onConnect: () => void;
@@ -25,9 +24,9 @@ export function OnboardingRowView({ row, seen, busy, ok, note, onConnect }: {
   return <div className={`onb-row${seen ? ' is-seen' : ''}`}>
     <span className="onb-row-icon"><Logo client={row.id} size={14} /></span>
     <span className="onb-row-name">{row.name}</span>
-    {failed && <Tooltip label={note}><span className="onb-row-alert" role="img" aria-label={note} tabIndex={0}><CircleAlert size={16} strokeWidth={1.5} aria-hidden /></span></Tooltip>}
+    {failed && <Tooltip label={note}><span className="onb-row-alert" role="img" aria-label={note} tabIndex={0}><CircleAlert size={14} strokeWidth={1.5} aria-hidden /></span></Tooltip>}
     {ok
-      ? <span className="onb-status"><Check size={16} strokeWidth={1.5} aria-hidden />Added. Start a new session</span>
+      ? <span className="onb-status"><Check size={14} strokeWidth={1.5} aria-hidden />Added. Start a new session</span>
       : <Button className={`button-chip onb-connect${seen && !failed ? ' is-wide' : ''}`} disabled={busy} aria-busy={busy} onClick={onConnect}>{busy ? 'Adding' : failed ? 'Retry' : seen ? 'Install skill' : 'Connect'}</Button>}
   </div>;
 }
@@ -42,7 +41,7 @@ export function OnboardingClientRow({ row }: { row: Info['clients'][number] }) {
 function OtherRow({ url }: { url: string }) {
   const [copied, copy] = useCopy(otherConfig(url));
   return <div className="onb-row">
-    <span className="onb-row-icon"><Plug size={16} strokeWidth={1.5} aria-hidden /></span>
+    <span className="onb-row-icon"><Plug size={14} strokeWidth={1.5} aria-hidden /></span>
     <span className="onb-row-name">Other agents</span>
     <Button className="button-chip" icon={copied ? Check : Copy} onClick={() => copy()}>Copy config</Button>
   </div>;
@@ -62,7 +61,6 @@ export function Onboarding() {
     return () => behind.forEach(el => el.removeAttribute('inert'));
   }, [onboarded]);
   if (onboarded) return null;
-  const agent = info?.clients.find(row => client.agents.some(seen => seen.id === row.id))?.name ?? 'your agent';
   const open = async () => { await createFile(); done(); };
   return <div ref={root} className="onboarding">
     <div className="onb-titlebar"><Button className="onb-skip" onClick={done}>Skip setup</Button></div>
@@ -83,9 +81,10 @@ export function Onboarding() {
       </>}
       {step === 2 && <>
         <span className="onb-glyph"><Glyph state="drawing" size={80} /></span>
-        <div className="onb-copy"><h1>Now give it something to draw</h1><p>Paste this into {agent} and watch the board fill in</p></div>
-        <div className="onb-prompt"><span className="mono">{PROMPT}</span><CopyButton small text={PROMPT} label="Copy prompt" /></div>
-        <Next label="Open the board" onClick={() => void open()} />
+        <div className="onb-copy"><h1>Where do you want to start?</h1><p>In Review you comment while agents design. In Edit you change layers yourself</p></div>
+        <Next label="New draft" onClick={() => void open()} />
+        <Button onClick={() => { done(); openRepoSetup(); }}>Open Astro or React project…</Button>
+        <Button onClick={() => void createFile(done, 'code')}>New React project</Button>
       </>}
     </div>
     <div className="onb-steps" role="img" aria-label={`Step ${step + 1} of 3`}>

@@ -14,7 +14,7 @@ export const faq = [
   },
   {
     q: 'Does it work with Claude Code and Codex?',
-    a: 'Yes. Claude Code, Codex, Antigravity, Grok Build, OpenCode, Gemini CLI and any other MCP client connect to the local server. The core profile is 41 tools in about 6k tokens of context.',
+    a: 'Yes. Claude Code, Codex, Antigravity, Grok Build, OpenCode, Gemini CLI and any other MCP client connect to the local server. The core profile is 44 tools in about 6k tokens of context.',
   },
   {
     q: 'Is there a Windows or Linux version?',

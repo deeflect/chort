@@ -3,6 +3,8 @@ import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, posix, win32 } from 'node:path';
 
+export type { Page };
+
 const NAMES = ['Google Chrome', 'Google Chrome Beta', 'Chromium', 'Microsoft Edge', 'Brave Browser'];
 export const CHROME_MISSING = 'Chrome not found. Install Google Chrome, or set CHORT_CHROME to a Chromium-based browser.';
 

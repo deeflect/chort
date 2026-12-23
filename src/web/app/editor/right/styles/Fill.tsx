@@ -1,20 +1,21 @@
 import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Blend, Image as ImageIcon, Plus, RotateCw, Sparkles, Square, Type } from 'lucide-react';
-import type { Node, Shader } from '../../../../../shared/types.ts';
+import type { Doc, Node, Shader } from '../../../../../shared/types.ts';
 import { SCALE, SHADER_DEFAULT, SPEED } from '../../../../../shared/shader.ts';
 import { addFill, convertLayer, editFill, gradientCss, layerCss, moveFill, readFill, removeFill, solidText, TEXT_GRADIENT, textGradient, toggleFill, writeTextGradient, type FillRow, type Gradient, type Layer, type Place, type Stop } from '../../../../inspect/fill.ts';
 import { toggleFamily } from '../../../../inspect/box.ts';
-import { authored, bind, detach, toggleDeclaration, write } from '../../../../inspect/model.ts';
-import { IconButton, Segmented, Swatch } from '../../../ui/controls.tsx';
+import { authored, bind, detach, toggleDeclaration, write, type SetStylesArgs } from '../../../../inspect/model.ts';
+import { FieldButton, IconButton, Segmented, Swatch } from '../../../ui/controls.tsx';
 import { Popover } from '../../../ui/Popover.tsx';
 import { Menu, type MenuItem } from '../../../ui/Menu.tsx';
 import { Tooltip } from '../../../ui/Tooltip.tsx';
 import { ColorField } from './ColorField.tsx';
-import { apply, field, type Ctx } from './context.ts';
+import { apply, createColourToken, field, type Ctx } from './context.ts';
 import { formatCss } from '../../../../inspect/color.ts';
 import { readColour } from './ColourPicker.tsx';
 import { run, useEditor } from '../../state.ts';
-import { IMAGE_ACCEPT, uploadMime } from '../../logic.ts';
+import { IMAGE_ACCEPT, newTokenName, uploadMime } from '../../logic.ts';
+import { TokenEditor } from '../../TokenEditor.tsx';
 import { choice, NumberField, Select } from './NumberField.tsx';
 import { Section } from './Section.tsx';
 import { overRing } from '../../Components.tsx';
@@ -30,13 +31,27 @@ export function Fill(ctx: Ctx) {
   return node && rows ? <FillRows ctx={ctx} node={node} rows={rows} extra={extra} /> : <ColourFill {...ctx} extra={extra} />;
 }
 
+// A fill's colour row. From an unbound literal the picker's Tokens tab can create a token: one save makes it and binds this fill.
+// The editor is tied to the literal it opened on, so a fill that changes under it closes it rather than binding something else.
+const COLOR = '--color-';
+function FillColour({ doc, live = true, bindTo, ...props }: Omit<Parameters<typeof ColorField>[0], 'tokens' | 'onBind' | 'onCreate'> & { doc: Doc; live?: boolean; bindTo: (token: string) => SetStylesArgs }) {
+  const [create, setCreate] = useState<{ anchor: DOMRect; value: string } | null>(null);
+  const open = create && live && !props.token && !props.mixed && create.value === props.value ? create : null;
+  if (create && !open) setCreate(null);
+  return <>
+    <ColorField {...props} tokens={doc.tokens} onBind={token => apply(() => bindTo(token))} onCreate={live ? anchor => setCreate({ anchor, value: props.value }) : undefined} />
+    {open && <TokenEditor doc={doc} onDone={() => setCreate(null)} create={(name, value) => createColourToken(name, value, () => bindTo(name))}
+      edit={{ anchor: open.anchor, name: null, prefix: COLOR, type: 'color', short: newTokenName(doc, COLOR).slice(COLOR.length), value: open.value, theme: null }} />}
+  </>;
+}
+
 // A frame's `color`, the colour its text inherits: a row under the fill rows, its mark in the fill-type column.
 function TextColour({ ctx, node }: { ctx: Ctx; node: Node }) {
   const live = authored(node, 'color'), value = field(ctx, 'textColor');
   const shown = live ? (!TOKEN.test(live) ? live : value.value) : node.off?.find(([name]) => name === 'color')?.[1] ?? '';
   return <div className={`ins-row${live ? '' : ' is-off'}`}>
-    <ColorField label="Text colour" value={shown} token={live ? value.token : undefined} dot={value.byAgent} tokens={ctx.doc.tokens}
-      onCommit={css => apply(() => write('textColor', css, [node], ctx.facts))} onBind={token => apply(() => bind('textColor', token, [node]))} onDetach={() => apply(() => detach('textColor', [node], ctx.facts))} />
+    <FillColour label="Text colour" value={shown} token={live ? value.token : undefined} dot={value.byAgent} doc={ctx.doc} live={!!live}
+      onCommit={css => apply(() => write('textColor', css, [node], ctx.facts))} bindTo={token => bind('textColor', token, [node])} onDetach={() => apply(() => detach('textColor', [node], ctx.facts))} />
     <Tooltip label="Text colour"><span className="ins-row-spacer ins-row-mark"><Type size={14} strokeWidth={1.5} aria-hidden /></span></Tooltip>
     <Eye_ on={!!live} label="text colour" onToggle={() => apply(() => toggleDeclaration(node, 'color'))} />
     <Remove label="text colour" onRemove={() => apply(() => ({ updates: [{ id: node.id, remove: ['color'], off: (node.off ?? []).filter(([name]) => name !== 'color') }] }))} />
@@ -60,13 +75,9 @@ function TextFill({ ctx, node }: { ctx: Ctx; node: Node }) {
     {gradient ? <Section title="Fill" onAdd={add}>
       <div className="ins-rows">
         <div className={`ins-row${live ? '' : ' is-off'}`}>
-          <button type="button" className={`field field-row ins-field ins-row-main${byAgent(ctx, 'background') ? ' has-dot' : ''}`} aria-label={`${KIND_LABEL[gradient.kind]} gradient, edit`}
-            aria-haspopup="dialog" aria-expanded={!!open} disabled={!live} onClick={event => setOpen(open ? null : event.currentTarget.getBoundingClientRect())}>
-            <Swatch background={gradientCss(gradient)} />
-            <span className="ins-row-name">{KIND_LABEL[gradient.kind]}</span>
-            {gradient.kind !== 'radial' && <span className="mono ins-row-value">{`${gradient.angle}°`}</span>}
-            {byAgent(ctx, 'background') && <span className="mark-dot" aria-hidden />}
-          </button>
+          <FieldButton className="ins-field ins-row-main" dot={byAgent(ctx, 'background')} lead={<Swatch background={gradientCss(gradient)} />} label={KIND_LABEL[gradient.kind]}
+            value={gradient.kind === 'radial' ? undefined : `${gradient.angle}°`} aria-label={`${KIND_LABEL[gradient.kind]} gradient, edit`}
+            aria-haspopup="dialog" aria-expanded={!!open} disabled={!live} onClick={event => setOpen(open ? null : event.currentTarget.getBoundingClientRect())} />
           <Eye_ on={!!live} label="fill" onToggle={() => apply(() => toggleFamily(node, [...TEXT_GRADIENT, 'color']))} />
           <Remove label="fill" onRemove={() => { setOpen(null); apply(() => solidText(node, gradient.stops[0]?.color ?? '#000000')); }} />
         </div>
@@ -94,8 +105,8 @@ function ColourFill(ctx: Ctx & { onAdd?: (anchor: DOMRect) => void; extra?: Reac
   return <Section title="Fill" onAdd={ctx.onAdd ?? add} addDisabled={!ctx.onAdd && (live || !!inherited)}>
     <div className="ins-rows">
       {(live || off || inherited) && <div className={`ins-row${live || inherited ? '' : ' is-off'}`}>
-        <ColorField label="Fill" value={shown} token={live ? value.token : undefined} mixed={value.mixed} dot={value.byAgent} tokens={doc.tokens}
-          onCommit={css => apply(() => write(id, css, nodes, facts))} onBind={token => apply(() => bind(id, token, nodes))} onDetach={() => apply(() => detach(id, nodes, facts))} />
+        <FillColour label="Fill" value={shown} token={live ? value.token : undefined} mixed={value.mixed} dot={value.byAgent} doc={doc} live={live}
+          onCommit={css => apply(() => write(id, css, nodes, facts))} bindTo={token => bind(id, token, nodes)} onDetach={() => apply(() => detach(id, nodes, facts))} />
         {inherited ? <span className="ins-row-spacer" /> : <Eye_ on={live} label="fill" onToggle={toggle} />}
       </div>}
       {ctx.extra}
@@ -112,8 +123,8 @@ function SvgFill(ctx: Ctx) {
   return <Section title="Fill">
     <div className="ins-rows">
       <div className="ins-row">
-        <ColorField label="Fill" value={literal && !TOKEN.test(literal) ? literal : value.value} token={value.token} mixed={value.mixed} dot={value.byAgent} tokens={doc.tokens}
-          onCommit={css => apply(() => write('svgFill', css, nodes, facts))} onBind={token => apply(() => bind('svgFill', token, nodes))} onDetach={() => apply(() => detach('svgFill', nodes, facts))} />
+        <FillColour label="Fill" value={literal && !TOKEN.test(literal) ? literal : value.value} token={value.token} mixed={value.mixed} dot={value.byAgent} doc={doc}
+          onCommit={css => apply(() => write('svgFill', css, nodes, facts))} bindTo={token => bind('svgFill', token, nodes)} onDetach={() => apply(() => detach('svgFill', nodes, facts))} />
         <Remove label="fill" onRemove={() => apply(() => write('svgFill', 'none', nodes, facts))} />
       </div>
     </div>
@@ -131,8 +142,8 @@ export function Background(ctx: Ctx) {
   return <Section title="Background">
     <div className="ins-rows">
       <div className="ins-row">
-        <ColorField label="Background" value={!TOKEN.test(literal) ? literal : value.value} token={value.token} dot={value.byAgent} tokens={doc.tokens}
-          onCommit={css => apply(() => write('fill', css, nodes, facts))} onBind={token => apply(() => bind('fill', token, nodes))} onDetach={() => apply(() => detach('fill', nodes, facts))} />
+        <FillColour label="Background" value={!TOKEN.test(literal) ? literal : value.value} token={value.token} mixed={value.mixed} dot={value.byAgent} doc={doc}
+          onCommit={css => apply(() => write('fill', css, nodes, facts))} bindTo={token => bind('fill', token, nodes)} onDetach={() => apply(() => detach('fill', nodes, facts))} />
         <Remove label="background" onRemove={() => apply(() => write('fill', '', nodes, facts))} />
       </div>
     </div>
@@ -228,17 +239,13 @@ function FillRows({ ctx, node, rows, title = 'Fill', extra }: { ctx: Ctx; node: 
           {layer.type === 'solid' ? (() => {
             const token = TOKEN.exec(layer.color)?.[1];
             const literal = token ? ctx.doc.tokens[token] ?? '' : layer.color;
-            return <ColorField label="Fill" value={literal} token={token} dot={overRing(ctx.single, 'background') ?? dot} tokens={ctx.doc.tokens}
-              onCommit={css => edit(i, { type: 'solid', color: css })} onBind={name => edit(i, { type: 'solid', color: `var(${name})` })}
+            return <FillColour label="Fill" value={literal} token={token} dot={overRing(ctx.single, 'background') ?? dot} doc={ctx.doc} live={row.on}
+              onCommit={css => edit(i, { type: 'solid', color: css })} bindTo={name => editFill(node, i, { type: 'solid', color: `var(${name})` })}
               onDetach={() => literal && edit(i, { type: 'solid', color: literal })} />;
-          })() : <button type="button" className={`field field-row ins-field ins-row-main${dot ? ' has-dot' : ''}`} aria-label={`${label(row)}, edit`}
+          })() : <FieldButton className="ins-field ins-row-main" dot={!!dot} lead={<Swatch image={layer.type === 'image'} background={layerCss(layer)} />} label={label(row)}
+            value={layer.type === 'gradient' && layer.gradient.kind !== 'radial' ? `${layer.gradient.angle}°` : undefined} aria-label={`${label(row)}, edit`}
             aria-haspopup="dialog" aria-expanded={open?.index === i} disabled={!row.on} title={layer.type === 'image' ? layer.url : layer.type === 'raw' ? layer.css : undefined} {...drag.keys(i)}
-            onClick={event => { if (drag.clicked()) setOpen(open?.index === i ? null : { index: i, anchor: event.currentTarget.getBoundingClientRect() }); }}>
-            <Swatch image={layer.type === 'image'} background={layerCss(layer)} />
-            <span className="ins-row-name">{label(row)}</span>
-            {layer.type === 'gradient' && layer.gradient.kind !== 'radial' && <span className="mono ins-row-value">{`${layer.gradient.angle}°`}</span>}
-            {dot && <span className="mark-dot" aria-hidden />}
-          </button>}
+            onClick={event => { if (drag.clicked()) setOpen(open?.index === i ? null : { index: i, anchor: event.currentTarget.getBoundingClientRect() }); }} />}
           <Tooltip label="Fill type"><IconButton icon={TYPE_ICON[layer.type]} label={`Fill ${i + 1} type`} aria-haspopup="menu" aria-expanded={kind?.index === i}
             onClick={event => setKind(kind?.index === i ? null : { index: i, anchor: event.currentTarget.getBoundingClientRect() })} /></Tooltip>
           <Eye_ on={row.on} label="fill" onToggle={() => apply(() => toggleFill(node, i))} />

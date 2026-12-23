@@ -469,7 +469,7 @@ describe('worker warm-up', () => {
             isClosed: () => false,
             goto: async () => {},
             createCDPSession: async () => ({ send: async () => {} }),
-            evaluate: async () => [{ family: 'Inter', weights: [400], styles: ['Regular'] }],
+            evaluate: async () => [{ family: 'Inter', style: 'Regular' }],
             close: async () => {},
           }),
         };
@@ -481,6 +481,25 @@ describe('worker warm-up', () => {
       expect(attempts).toBe(2);
     } finally { await workers.close(); }
 
+    // A list that times out is not kept, and two callers finding a dead browser share one relaunch.
+    let launches = 0, lists = 0;
+    const page = { isClosed: () => false, goto: async () => {}, createCDPSession: async () => ({ send: async () => {} }), evaluate: async () => ++lists === 1 ? null : [], close: async () => {} };
+    const browsers: { connected: boolean }[] = [];
+    const slow = createWorkerManager({ baseUrl: 'http://127.0.0.1:1', launch: (async () => {
+      launches++;
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const next = { connected: true, close: async () => {}, on: () => {}, once: () => {}, newPage: async () => page };
+      browsers.push(next);
+      return next;
+    }) as any });
+    try {
+      await slow.localFonts(); await slow.localFonts(); await slow.localFonts();
+      expect(lists).toBe(2);
+      browsers[0].connected = false;
+      await Promise.allSettled([slow.digest('http://a', 100), slow.digest('http://b', 100)]);
+      expect(launches).toBe(2);
+    } finally { await slow.close(); }
+
     const server = await createHttp({ port: 0, api: async () => ({ body: { ok: true } }) });
     const port = (server.address() as AddressInfo).port;
     try {
@@ -490,6 +509,23 @@ describe('worker warm-up', () => {
         body: JSON.stringify({ file: 'x.chort-code' }),
       });
       expect(evil.status).toBe(403);
+
+      // Origin-less code/trust (astro/project), code/setup-open, and code/project-mode return 403 JSON { error }.
+      for (const [method, payload] of [
+        ['code/trust', { file: 'x.chort-code', astro: true }],
+        ['code/trust', { file: 'x.chort-code', project: true }],
+        ['code/setup-open', { root: '/tmp/site', trust: true }],
+        ['code/project-mode', { file: 'x.chort-code', project: true }],
+      ] as const) {
+        const res = await fetch(`http://127.0.0.1:${port}/api/${method}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        expect(res.status, method).toBe(403);
+        expect(res.headers.get('content-type')).toContain('application/json');
+        expect(await res.json()).toEqual({ error: expect.any(String) });
+      }
     } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   });
 });

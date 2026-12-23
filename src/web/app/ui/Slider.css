@@ -1,0 +1,9 @@
+.slider { position: relative; display: flex; align-items: center; min-width: 0; height: var(--container-row); border-radius: var(--radius-md); cursor: pointer; touch-action: none; --hover: transparent; --pressed: transparent; --thumb: var(--spacing-3); } /* slider geometry: 12px thumb */
+.slider-track { position: relative; flex: 1; height: var(--space-tight); border-radius: var(--radius-pill); background: var(--color-line-strong); overflow: hidden; } /* slider geometry: 2px track */
+.slider-fill { position: absolute; inset: 0 auto 0 0; width: calc(var(--thumb) / 2 + var(--at) * (100% - var(--thumb))); background: var(--color-fg-3); }
+.slider-thumb { position: absolute; left: calc(var(--at) * (100% - var(--thumb))); width: var(--thumb); aspect-ratio: 1; border-radius: 50%; background: var(--color-fg); box-shadow: var(--shadow-swatch); } /* travel stays inside the track ends */
+.slider:not([aria-disabled="true"]):is(:hover, [data-force~="hover"], [data-force~="pressed"]) .slider-fill { background: var(--color-fg-2); }
+.slider:not([aria-disabled="true"]):is(:hover, [data-force~="hover"]) .slider-thumb { box-shadow: var(--shadow-swatch), 0 0 0 var(--spacing-1) var(--color-line); } /* a halo on the thumb: 4px on hover, stronger while dragging */
+.slider:not([aria-disabled="true"]):is(:active, [data-force~="pressed"]) .slider-thumb { box-shadow: var(--shadow-swatch), 0 0 0 var(--spacing-1) var(--color-line-strong); }
+.slider:not([aria-disabled="true"]):is(:active, [data-force~="pressed"]) .slider-fill { background: var(--color-fg); }
+.slider[aria-disabled="true"] { cursor: default; }

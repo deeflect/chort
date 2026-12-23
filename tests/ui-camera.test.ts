@@ -32,6 +32,70 @@ describe('camera channel', () => {
     // The dots layer follows in the same flush, through its own inline styles.
     expect(dots.style).toEqual({ backgroundSize: '16px 16px', backgroundPosition: '0px 0px', transform: 'translate(4px, 5px)' });
   });
+
+  it('shifts registered pan layers directly on pure pan without notifying pan subscribers until zoom or settle', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { getPanCamera, registerPanLayer, setCamera, syncCamera, usePanCamera } = await import('../src/web/app/editor/camera.ts');
+      usePanCamera();
+      let panNotified = 0;
+      const unsub = subscribe(() => panNotified++);
+      const layer = { style: { transform: '' } } as unknown as HTMLElement;
+      setCamera({ x: 0, y: 0, zoom: 1 });
+      syncCamera();
+      frames.length = 0;
+      const unregister = registerPanLayer(layer, { x: 0, y: 0, zoom: 1 });
+      panNotified = 0;
+
+      // Pure pan (zoom unchanged): layer shifts directly via GPU transform, zero pan subscriber notifications,
+      // and getPanCamera() stays on the committed pan base so mid-pan child re-renders keep exact offsets.
+      setCamera({ x: 30, y: -12, zoom: 1 });
+      frames.shift()!(0);
+      expect(layer.style.transform).toBe('translate(30px, -12px)');
+      expect(getPanCamera()).toEqual({ x: 0, y: 0, zoom: 1 });
+      expect(panNotified).toBe(0);
+
+      // Idle settle commits pan layers once.
+      vi.advanceTimersByTime(160);
+      expect(getPanCamera()).toEqual({ x: 30, y: -12, zoom: 1 });
+      expect(panNotified).toBe(1);
+
+      // Zoom change notifies pan subscribers immediately on flush.
+      setCamera({ x: 30, y: -12, zoom: 1.5 });
+      frames.shift()!(0);
+      expect(panNotified).toBe(2);
+
+      unregister();
+      unsub();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('code camera zoom settle', () => {
+  it('keeps the board point under the cursor fixed when committing a GPU-scaled zoom to flowLayout', async () => {
+    const { settleZoomCamera } = await import('../src/web/app/code/useCamera.ts');
+    const { BOARD_HEADER_H, flowLayout } = await import('../src/web/app/code/model.ts');
+    const boards = [
+      { id: 'a', name: 'A', module: 'a.tsx', export: 'A', viewports: [{ label: 'd', width: 1200, height: 800 }] },
+      { id: 'b', name: 'B', module: 'b.tsx', export: 'B', viewports: [{ label: 'd', width: 1200, height: 800 }] },
+    ];
+    const layout = { boards, resolutions: {}, heights: {}, lanes: false, offsets: {} };
+    const drawn = { x: 40, y: 60, scale: 0.5 };
+    const curNodes = flowLayout(boards, {}, drawn.scale, {}, { lanes: false, offsets: {} }).nodes;
+    const u = 300, v = 200;
+    const px = drawn.x + curNodes[0].x + u * drawn.scale;
+    const py = drawn.y + curNodes[0].y + BOARD_HEADER_H + v * drawn.scale;
+    // Simulate a 2x pinch-zoom (0.5 -> 1.0) around (px, py).
+    const k = 1.0 / drawn.scale;
+    const visual = { scale: 1.0, x: px - (px - drawn.x) * k, y: py - (py - drawn.y) * k };
+    const settled = settleZoomCamera(drawn, visual, { x: px, y: py }, layout);
+    const nextNodes = flowLayout(boards, {}, settled.scale, {}, { lanes: false, offsets: {} }).nodes;
+    expect(settled.scale).toBe(1.0);
+    expect(settled.x + nextNodes[0].x + u * settled.scale).toBeCloseTo(px, 4);
+    expect(settled.y + nextNodes[0].y + BOARD_HEADER_H + v * settled.scale).toBeCloseTo(py, 4);
+  });
 });
 
 describe('dot grid', () => {

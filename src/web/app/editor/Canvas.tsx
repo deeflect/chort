@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Component, Diamond, Frame, Hand, Lock, MessageCircle, Minus, MousePointer2, PenTool, Play, Plus, Redo2, Square, StickyNote, Type, Undo2, X, type LucideIcon } from 'lucide-react';
+import { Component, Diamond, Frame, Hand, Lock, MessageCircle, Minus, MousePointer2, PenTool, Plus, Redo2, Square, StickyNote, Type, Undo2, type LucideIcon } from 'lucide-react';
 import { type NewNode, type Operation } from '../../../shared/ops.ts';
 import { BOARD_GAP_Y, tidyBoards } from '../../../shared/layout.ts';
 import type { Doc, Node, Style } from '../../../shared/types.ts';
@@ -8,40 +8,47 @@ import { readBorder, writeBorder, writeSides, type Four } from '../../inspect/bo
 import { COLOR, editFill, readFill } from '../../inspect/fill.ts';
 import { authored, read, write } from '../../inspect/model.ts';
 import { textOf, toHtml } from '../../inspect/richtext.ts';
-import { canvas, client, dots, getUi } from '../store.ts';
-import { Button, IconButton, Segmented, WorkingOutline } from '../ui/controls.tsx';
+import { canvas, client, dots, getUi, setUi } from '../store.ts';
+import { agentStatus } from '../ui/Agents.tsx';
+import { create as createPreset } from './right/Presets.tsx';
+import { StartBoard } from './StartBoard.tsx';
+import { leaveFinding } from './BoardCheck.tsx';
+import type { Preset } from '../../inspect/presets.ts';
+import { ControlRail, ControlRailValue, IconButton, keepFocus, WorkingOutline } from '../ui/controls.tsx';
 import { Glyph, LiveGlyph } from '../ui/glyph/Glyph.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
+import { WorkspaceMode } from '../ui/WorkspaceMode.tsx';
 import { Menu } from '../ui/Menu.tsx';
 import { readSize, writeSize } from '../../inspect/size.ts';
 import { place as placePins, readPins, type Pins as PinModes } from '../../inspect/position.ts';
-import { blocked, childrenOf, classifyPaste, coveredLabels, createdRoots, deleteKey, dropSlot, worldLines, type Lines, fit, hitPath, isHidden, isLocked, landCamera, nudgeStep, measure, opacityDigit, opacityKey, resize, scaleRect, shouldFollow, sizeStep, single, SNAP_DISTANCE, snapMove, stepZoom, union, wheelZooms, zKey, zoomAt, type Camera, type Digit, type Flow, type Handle, type Line, type Rect, type SpacingGuide, pasteTarget, type ImportWhere } from './logic.ts';
+import { areaBetween, blocked, childrenOf, classifyPaste, coveredLabels, createdRoots, deleteKey, dropSlot, worldLines, type Lines, fit, hitPath, inLayerOrder, isHidden, isLocked, landCamera, nudgeStep, measure, opacityDigit, opacityKey, pageStep, resize, scaleRect, shouldFollow, sizeStep, single, SNAP_DISTANCE, snapMove, stepZoom, union, wheelZooms, zKey, zoomAt, type Camera, type Digit, type Flow, type Handle, type Line, type Rect, type SpacingGuide, pasteTarget, type ImportWhere } from './logic.ts';
 import { arrange, canArrange, canGroup, canPaste, canUngroup, copy, copyAsJsx, copyAsStyle, copyStyles, cut, duplicate, frameSelection, group, hideUpdate, NodeMenu, paste, pasteOnTop, pasteReplace, pasteStyles, removeFlex, requestRename, selectChildren, selectParent, toggleHidden, toggleLocked, ungroup } from './NodeMenu.tsx';
-import { isLight, pageColor, useMarks } from './live.ts';
+import { isLight, useTurnMarks } from './live.ts';
 import { Pins } from './Pins.tsx';
 import { ImportUrl, importData, writeClipboard } from './Import.tsx';
-import { apply, toggleText } from './right/styles/context.ts';
+import { apply, merge, toggleText } from './right/styles/context.ts';
 import { Shortcuts } from './Shortcuts.tsx';
 import { exportNode } from './right/styles/Css.tsx';
-import { NudgeFields } from '../ui/Settings.tsx';
+import { openSettings } from '../ui/Settings.tsx';
 import { constrain, penBack, penDown, penMove, penNode, PenMarks, PointMarks, type Pen } from './pen.tsx';
 import { fit as fitPath, toD, type Path, type Pt } from '../../inspect/path.ts';
 import { editablePath, hitSegment, insertPoint, mapPath, moveAnchor, moveHandle, removePoint, replacePath, toggleSmooth, viewBoxOf } from '../../inspect/pathedit.ts';
-import { merge } from './right/styles/context.ts';
 import { readRuns, selectionOffsets, selectOffsets } from './richdom.ts';
-import { applyCamera, easeCamera, getCamera, getTargetCamera, setCamera, useHasCamera } from './camera.ts';
-import { Follow } from './Follow.tsx';
+import { applyCamera, easeCamera, getCamera, getTargetCamera, setCamera, setMotionSink, syncCamera, useHasCamera } from './camera.ts';
+import { durationMs, useModeMotion, useScreenAnchor } from '../ui/motion.ts';
+import { PanFollow, PixelGrid, ZoomFollow } from './Follow.tsx';
 import { clearGuidePick, removePickedGuide, Rulers } from './Rulers.tsx';
 import { ErrorNotice } from '../ui/ErrorNotice.tsx';
 import { ComponentChips, ComponentsButton, createComponent, detach, MessagePill } from './Components.tsx';
 import { componentIndex, isInstance, stateLabel } from './components.ts';
-import { boardRects, closeMessage, fail, getPrefs, getPreview, getTextEdit, lastTextStyle, pageOf, removeLayers, run, select, setPreviewWidth, setTextEdit, setTextRange, setOverlayHost, setPrefs, setTool, startComment, startPreview, stopPreview, toggleUi, useAgentHover, useBare, useEditor, usePrefs, usePreview, type Tool } from './state.ts';
+import { boardRects, closeMessage, editState, fail, getPrefs, getTextEdit, lastTextStyle, pageOf, removeLayers, run, select, setTextEdit, setTextRange, setOverlayHost, setPage, setPrefs, setTool, endComment, flash, startArea, startComment, toggleUi, useAgentHover, useBare, useEditor, usePrefs, type Draft, type Tool } from './state.ts';
+import './canvas-overlay.css';
 
 export type Inset = { top: number; right: number; bottom: number; left: number };
-const PREVIEW_WIDTHS = [{ value: 'auto', label: 'Auto' }, { value: '375', label: '375' }, { value: '768', label: '768' }, { value: '1280', label: '1280' }, { value: '1440', label: '1440' }];
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = MAC ? '⌘' : 'Ctrl ';
 const renderer = client.mirror.renderer;
+const COMMENT_DRAG = 6; // screen px a comment press must travel before it draws an area instead of pinning
 const MENU_PREFS = ['rulers', 'guides', 'layoutGrids', 'comments', 'pixelGrid', 'snap'] as const;
 const togglePref = (key: typeof MENU_PREFS[number]) => setPrefs({ [key]: !getPrefs()[key] });
 
@@ -80,6 +87,7 @@ type Drag =
   | { kind: 'box'; x: number; y: number; candidates: string[]; base: string[]; click: () => void; moved: boolean; rect?: Rect; hits: string[] }
   | { kind: 'draw'; x: number; y: number; tool: Tool; parent: string | null; last?: { x: number; y: number } }
   | { kind: 'pen'; x: number; y: number }
+  | { kind: 'comment'; x: number; y: number; click: () => void; anchor: string; moved: boolean; draft?: Draft }
   | { kind: 'point'; x: number; y: number; index: number; part: 'anchor' | 'in' | 'out'; start: Path; saved: string; el: SVGPathElement; toPath: (x: number, y: number) => Pt; from: Pt; moved: boolean; last?: Path };
 // Point editing of one svg node's path (its own coordinates); svg is the markup the path was read from.
 type Points = { id: string; svg: string; path: Path; selected: number | null };
@@ -103,7 +111,14 @@ const TOOLS: { tool: Tool; icon: LucideIcon; label: string; key: string }[] = [
   { tool: 'comment', icon: MessageCircle, label: 'Comment', key: 'c' },
 ];
 
-// Deep select (zoom menu) or ⌘-click picks the deepest layer under the cursor.
+// Review says once per session why an edit key did nothing.
+let told = false;
+const tellReview = () => { if (!told) { told = true; flash('Review is for comments. Switch to Edit to change layers.'); } };
+
+const REVIEW_TOOLS = TOOLS.filter(item => item.tool === 'select' || item.tool === 'hand' || item.tool === 'comment')
+  .map(item => item.tool === 'select' ? { ...item, label: 'Select' } : item);
+
+// Deep select (Settings) or ⌘-click picks the deepest layer under the cursor.
 const deep = (event: { metaKey: boolean; ctrlKey: boolean }) => getPrefs().deep || (MAC ? event.metaKey : event.ctrlKey);
 const isArtboard = (doc: Doc, id: string) => !!doc.pages[doc.nodes[id]?.parent];
 // Where a drawn node goes: the deepest artboard or positioned frame under the point.
@@ -118,7 +133,7 @@ function swapUpdate(node: Node) {
   const a = editFill(node, 0, { type: 'solid', color: border.color }).updates![0], b = writeBorder(node, { ...border, color: layer.color }).updates![0];
   return [{ id: node.id, set: [...a.set!, ...b.set!], remove: [...a.remove!, ...b.remove!], off: a.off }];
 }
-// Snap to pixel (zoom menu) rounds placement and size to whole pixels; off, to 0.01px.
+// Snap to pixel (Settings) rounds placement and size to whole pixels; off, to 0.01px.
 const px = (value: number) => `${getPrefs().snap ? Math.round(value) : Math.round(value * 100) / 100}px`;
 
 // Start geometry of a node: artboards move by their host, absolute nodes by left/top, others only resize.
@@ -207,9 +222,9 @@ export function pick(doc: Doc, ids: string[], selection: string[], deep: boolean
   return ids.find(id => selection.includes(id) || parents.has(doc.nodes[id]?.parent)) ?? ids[Math.max(0, ids.length - 2)];
 }
 
-export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: () => void; onEscape: () => boolean }) {
+export function Canvas({ panels, background, inset, onCanvas, onEscape }: { panels: string; background: string; inset: Inset; onCanvas: () => void; onEscape: () => boolean }) {
   const editor = useEditor();
-  const { file, doc, page, selection, tool, turn } = editor;
+  const { file, doc, page, selection, tool, turn, turns, manualEditing } = editor;
   const viewport = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
@@ -241,7 +256,6 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   const [canvasMenu, setCanvasMenu] = useState<DOMRect | null>(null);
   const [importUrl, setImportUrl] = useState(false);
   const prefs = usePrefs();
-  const previewMode = usePreview();
   const bare = useBare();
   const [zoomMenu, setZoomMenu] = useState<DOMRect | null>(null);
   // Selection marks hide while a nudge key is held and for 300 ms after undo / redo.
@@ -275,55 +289,18 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   }
   const artboards = doc && page ? childrenOf(doc, page) : [];
   // Rulers, guides and grids mount only when something would show, so the plain canvas does no per-frame work for them.
-  const showRulers = !!doc && !!page && (prefs.rulers || prefs.guides && (!!doc.pages[page]?.guides || artboards.some(node => node.guides)) || prefs.layoutGrids && artboards.some(node => node.grids));
-  const previewTarget = doc && selection.length ? artboardOf(doc, selection[0]) || null : artboards[0]?.id ?? null;
+  const showRulers = manualEditing && !!doc && !!page && (prefs.rulers || prefs.guides && (!!doc.pages[page]?.guides || artboards.some(node => node.guides)) || prefs.layoutGrids && artboards.some(node => node.grids));
 
   useLayoutEffect(() => {
     viewport.current!.append(dots, canvas);
     setOverlayHost(overlay.current);
-    return () => { dots.remove(); canvas.remove(); setOverlayHost(null); cancelAnimationFrame(frame.current); cancelAnimationFrame(hoverFrame.current); stopPreview(); };
+    return () => { dots.remove(); canvas.remove(); setOverlayHost(null); cancelAnimationFrame(frame.current); cancelAnimationFrame(hoverFrame.current); };
   }, []);
-  useEffect(() => {
-    if (previewMode && doc && !doc.nodes[previewMode.boardId]) stopPreview();
-  }, [previewMode, doc]);
   useLayoutEffect(() => {
-    if (!previewMode) return;
-    setHover(null); setLocked(null); setPadZone(null);
-    const host = renderer.hosts.get(previewMode.boardId);
-    const el = renderer.element(previewMode.boardId);
-    if (!host || !el) return;
-    const prevHostWidth = host.style.width;
-    const prevElWidth = el.style.width;
-    const prevIntrinsic = host.style.containIntrinsicSize;
-    const prevUserSelect = host.style.userSelect;
-    const videos = [...(host.shadowRoot?.querySelectorAll('video') ?? [])].map(video => ({ video, controls: video.controls }));
-    for (const { video } of videos) video.controls = true;
-    host.style.userSelect = 'auto';
-    if (previewMode.width !== null) {
-      const width = `${previewMode.width}px`;
-      if (/%$/.test(prevHostWidth)) host.style.width = width;
-      el.style.width = width;
-      if (prevIntrinsic) host.style.containIntrinsicSize = prevIntrinsic.replace(/^auto\s+\S+/, `auto ${width}`);
-    }
+    client.showPage(page ?? null);
+    // The overlay rendered before this effect, so it measured the previous page's boards (still mounted then) or fallback bounds.
     worldCache.current.boxes.clear();
     worldCache.current.layouts.clear();
-    worldCache.current.boards = undefined;
-    redraw();
-    return () => {
-      host.style.width = prevHostWidth;
-      el.style.width = prevElWidth;
-      host.style.containIntrinsicSize = prevIntrinsic;
-      host.style.userSelect = prevUserSelect;
-      for (const { video, controls } of videos) { video.controls = controls; video.pause(); }
-      worldCache.current.boxes.clear();
-      worldCache.current.layouts.clear();
-      worldCache.current.boards = undefined;
-      redraw();
-    };
-  }, [previewMode?.boardId, previewMode?.width, rev, redraw]);
-  useLayoutEffect(() => {
-    renderer.setPage(page ?? null);
-    // The overlay may have measured fallback bounds before this page's hosts mounted.
     worldCache.current.boards = undefined;
     redraw();
   }, [doc, page, redraw]);
@@ -362,28 +339,31 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     const to = land ? landCamera(bounds, count, view, inset) : fit(bounds, view, inset);
     autoFit.current = to;
     if (!ease) return setCamera(to);
-    easeCamera(to, parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--duration-slow'))); // ms; 0s under reduced motion
+    easeCamera(to, durationMs('--duration-slow')); // 0 under reduced motion
   }, [inset, boardsRect]);
   const fitPage = useCallback(() => fitBoards(), [fitBoards]);
   const hasCamera = useHasCamera();
   useLayoutEffect(() => { if (!hasCamera && doc && page && mounted) fitBoards(undefined, false, true); }, [hasCamera, doc, page, mounted, fitBoards]);
   useEffect(() => {
-    const onFit = () => fitBoards(undefined, true, true);
+    const onFit = (event: Event) => {
+      const boards = (event as CustomEvent<string[] | null>).detail ?? undefined;
+      if (boards) touchedAt.current = 0; // the person asked to follow the agent again
+      fitBoards(boards, true, !boards);
+    };
     window.addEventListener('chort:fit-page', onFit);
     return () => window.removeEventListener('chort:fit-page', onFit);
   }, [fitBoards]);
-  // Live view of an agent turn: a call's targets keep their outline at least 600 ms and fade out (stepMarks); the turn's
-  // boards keep the comet until the turn ends, then it fades. Glyphs are held (ui/glyph/hold.ts).
-  const live = turn?.state === 'running' ? turn : null;
-  const outlines = useMarks(live?.targets ?? []);
-  const boardMarks = useMarks(live?.artboards ?? [], 0);
+  // Live view of the agent turns: a call's targets keep their outline at least 600 ms and fade out (stepMarks); a turn's
+  // boards keep theirs until the turn ends, then it fades. Glyphs are held (ui/glyph/hold.ts).
+  const outlines = useTurnMarks(turns, 'targets');
+  const boardMarks = useTurnMarks(turns, 'artboards', 0);
   const touchedAt = useRef(0); // the last press or wheel on the canvas area
   // Agent commits: new subtrees fade in (app layer only, so captures never animate), and the page is fitted once when
   // its first board arrives. Undo, redo and restores stay still.
   useEffect(() => client.onCommit(commit => {
     const doc = client.documents.get(commit.file)?.doc, page = latest.current.page;
     if (commit.actor.kind !== 'agent' || commit.file !== latest.current.file || !doc || /^(Undo|Redo|Restored) /.test(commit.label)) return;
-    const duration = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--duration-fade')); // ms; 0s under reduced motion
+    const duration = durationMs('--duration-fade'); // reduced motion keeps this fade
     // No end keyframe: opacity settles on the node's own value.
     const roots = new Set(createdRoots(doc, commit.created));
     if (duration) for (const id of roots) renderer.element(id)?.animate([{ opacity: 0, offset: 0 }], { duration, easing: 'ease-out' });
@@ -391,8 +371,8 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     if (boards.length && boards.every(node => roots.has(node.id))) return requestAnimationFrame(() => fitBoards(undefined, true, true));
     // The turn's boards grew past the view: follow them, unless the person has the camera (shouldFollow).
     requestAnimationFrame(() => {
-      const { turn, selection, page } = latest.current, camera = getCamera(), box = viewport.current;
-      if (turn?.state !== 'running' || !camera || !box || !page) return;
+      const { turns, selection, page } = latest.current, turn = turns.find(({ actor }) => actor.id === commit.actor.id), camera = getCamera(), box = viewport.current;
+      if (!turn || !camera || !box || !page) return;
       const ids = turn.artboards.filter(id => doc.nodes[id]);
       const room = { width: box.clientWidth - inset.left - inset.right, height: box.clientHeight - inset.top - inset.bottom };
       if (shouldFollow({
@@ -416,29 +396,53 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     if (rects.length) setCamera(fit(union(rects), { width: box.clientWidth, height: box.clientHeight }, inset));
   }, [inset]);
 
-  // Window or panel resize keeps the canvas centre point and the zoom.
+  // Keep close-ups anchored. Only reframe a fitted page when docking would clip it.
+  const viewSize = useRef({ width: 0, height: 0 });
+  const viewRect = useRef<DOMRect | null>(null);
+  useEffect(() => {
+    setMotionSink((zoom, moving) => renderer.setCamera(zoom, moving));
+    return () => setMotionSink(null);
+  }, []);
   useEffect(() => {
     const box = viewport.current!;
-    let size = { width: box.clientWidth, height: box.clientHeight };
+    const refreshRect = () => { viewRect.current = box.getBoundingClientRect(); };
+    viewSize.current = { width: box.clientWidth, height: box.clientHeight };
+    refreshRect();
     const observer = new ResizeObserver(() => {
-      const next = { width: box.clientWidth, height: box.clientHeight };
+      refreshRect();
+      const next = { width: box.clientWidth, height: box.clientHeight }, size = viewSize.current;
       const cam = getCamera();
       if (cam && (next.width !== size.width || next.height !== size.height)) setCamera({ ...cam, x: cam.x + (next.width - size.width) / 2, y: cam.y + (next.height - size.height) / 2 });
-      size = next;
+      viewSize.current = next;
     });
     observer.observe(box);
-    return () => observer.disconnect();
+    window.addEventListener('resize', refreshRect);
+    return () => { observer.disconnect(); window.removeEventListener('resize', refreshRect); };
   }, []);
+  useScreenAnchor(viewport, panels, (dx, dy) => {
+    const cam = getCamera(), box = viewport.current!;
+    const previous = viewSize.current;
+    viewSize.current = { width: box.clientWidth, height: box.clientHeight };
+    viewRect.current = box.getBoundingClientRect();
+    if (!cam) return;
+    const anchored = { ...cam, x: cam.x + dx, y: cam.y + dy };
+    const bounds = box.clientWidth < previous.width ? boardsRect() : null;
+    const fitted = fit(bounds, previous, inset);
+    const target = getTargetCamera();
+    if (bounds && target && target.zoom === fitted.zoom && target.x === fitted.x && target.y === fitted.y &&
+        (anchored.x + bounds.x * cam.zoom < inset.left ||
+         anchored.x + (bounds.x + bounds.width) * cam.zoom > box.clientWidth - inset.right)) fitPage();
+    else setCamera(anchored);
+    syncCamera();
+  });
+  const toolsRow = useRef<HTMLDivElement>(null), dock = useRef<HTMLDivElement>(null);
+  useModeMotion(toolsRow, manualEditing, { move: false, leave: '.history-pill' });
+  useModeMotion(dock, manualEditing, { size: true });
 
-  // Scroll wheel set to Pan: wheel pans, ctrl/cmd + wheel (and trackpad pinch, ctrl + wheel) zooms at the cursor. Set to Zoom: the reverse.
+  // Scroll wheel pans or zooms at cursor depending on prefs.wheel.
   useEffect(() => {
     const box = viewport.current!;
     const wheel = (event: WheelEvent) => {
-      const activePreview = getPreview();
-      if (activePreview && !wheelZooms(getPrefs().wheel, event, MAC)) {
-        const host = renderer.hosts.get(activePreview.boardId);
-        if (host && (event.composedPath?.().includes(host) || host.contains(event.target as globalThis.Node | null))) return;
-      }
       event.preventDefault();
       wheelUntil.current = performance.now() + 120;
       if (hoverFrame.current) { cancelAnimationFrame(hoverFrame.current); hoverFrame.current = 0; }
@@ -446,7 +450,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       if (!cam) return;
       const scale = event.deltaMode === 1 ? 16 : 1;
       if (wheelZooms(getPrefs().wheel, event, MAC)) {
-        const rect = box.getBoundingClientRect();
+        const rect = viewRect.current ?? (viewRect.current = box.getBoundingClientRect());
         setCamera(zoomAt(cam, { x: event.clientX - rect.left, y: event.clientY - rect.top }, cam.zoom * Math.exp(-event.deltaY * scale * 0.01)));
       } else setCamera({ ...cam, x: cam.x - event.deltaX * scale, y: cam.y - event.deltaY * scale });
     };
@@ -460,6 +464,12 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     const rect = viewport.current!.getBoundingClientRect();
     const cam = getCamera()!;
     return { x: (clientX - rect.left - cam.x) / cam.zoom, y: (clientY - rect.top - cam.y) / cam.zoom };
+  };
+  // An area comment between the drag start and the pointer, in whole px of its anchor (the board, or canvas px on a page).
+  const commentArea = (d: Extract<Drag, { kind: 'comment' }>, clientX: number, clientY: number) => {
+    const box = latest.current.doc?.nodes[d.anchor] ? renderer.element(d.anchor)?.getBoundingClientRect() : null, zoom = getCamera()!.zoom;
+    const at = (x: number, y: number) => box ? { x: (x - box.left) / zoom, y: (y - box.top) / zoom } : toCanvas(x, y);
+    return areaBetween(at(d.x, d.y), at(clientX, clientY));
   };
 
   function finish() {
@@ -492,6 +502,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     restore(d);
     if (d?.kind === 'pan' && dragOwner.current === ownerNow()) setCamera(d.camera);
     if (d?.kind === 'pen' && pen.current) pen.current = { ...pen.current, dragging: null };
+    if (d?.kind === 'comment' && d.moved) endComment(d.draft);
     finish();
   }
 
@@ -596,6 +607,10 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       const view = viewport.current!.getBoundingClientRect();
       const rect = d.rect = { x: Math.min(d.x, event.clientX) - view.left, y: Math.min(d.y, event.clientY) - view.top, width: Math.abs(dx), height: Math.abs(dy) };
       d.hits = d.candidates.filter(id => { const box = screen(id); return box && intersects(box, rect); });
+    } else if (d.kind === 'comment') {
+      if (!d.moved && Math.hypot(dx, dy) < COMMENT_DRAG) return;
+      d.moved = true;
+      d.draft = startArea(d.anchor, commentArea(d, event.clientX, event.clientY), true);
     } else if (d.kind === 'pen') {
       if (pen.current) pen.current = penMove(pen.current, toCanvas(event.clientX, event.clientY), event.shiftKey, 3 / zoom);
     } else if (d.kind === 'point') {
@@ -650,12 +665,16 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       if (!await run({ name: 'setStyles', args: { ids: [d.id], set: [['gap', `${d.last}px`]] } })) restore(d);
     } else if (d.kind === 'reorder') {
       restore(d);
-      if (d.moved && d.drop && !d.drop.noop) await run({ name: 'moveNodes', args: { ids: d.ids, parent: d.drop.parent, ...(d.drop.before ? { before: d.drop.before } : {}) } });
+      const { doc, page } = latest.current;
+      if (doc && page && d.moved && d.drop && !d.drop.noop) await run({ name: 'moveNodes', args: { ids: inLayerOrder(doc, page, d.ids), parent: d.drop.parent, ...(d.drop.before ? { before: d.drop.before } : {}) } });
     } else if (d.kind === 'box') {
       if (!d.moved) d.click();
       else select(d.base.length ? [...d.base, ...d.hits.filter(id => !d.base.includes(id))] : d.hits);
     } else if (d.kind === 'draw') await insert(d, event);
-    else if (d.kind === 'pen' && pen.current) pen.current = { ...pen.current, dragging: null };
+    else if (d.kind === 'comment') {
+      if (d.moved) startArea(d.anchor, commentArea(d, event.clientX, event.clientY));
+      else d.click();
+    } else if (d.kind === 'pen' && pen.current) pen.current = { ...pen.current, dragging: null };
     else if (d.kind === 'point' && d.moved && d.last && !await writePoints(d.last)) restore(d);
   }
 
@@ -668,7 +687,18 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     cancel: () => impl.current.cancel(),
   }).current;
   const dragOwner = useRef('');
-  useLayoutEffect(() => () => { if (drag.current) impl.current.cancel(); }, [file, page]);
+  useLayoutEffect(() => () => { if (drag.current) impl.current.cancel(); }, [file, page, manualEditing]);
+  useLayoutEffect(() => {
+    if (manualEditing) return;
+    // Discard unfinished geometry before leaving the pen can commit it. Keep the pin composer mounted.
+    if (pen.current || points.current) redraw();
+    pen.current = points.current = digit.current = null;
+    if (editing.current) getTextEdit()?.finish();
+    if (latest.current.editing) editState(null);
+    if (latest.current.tool === 'hand') setTool('select');
+    setHover(null); setLocked(null); setPadZone(null); setBoxHover(null);
+    setMenu(null); setCanvasMenu(null); setImportUrl(false); setShortcuts(false);
+  }, [manualEditing, redraw]);
   function begin(next: Drag) {
     drag.current = next;
     dragOwner.current = ownerNow();
@@ -693,6 +723,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
 
   // Point editing: one unlocked svg node whose markup is a single path fromD can read.
   function enterPoints(id: string) {
+    if (!getUi().manualEditing) return;
     const doc = latest.current.doc, node = doc?.nodes[id];
     const path = node?.svg && !isLocked(doc!, id) ? editablePath(node.svg) : null;
     if (!path || !pathGeometry(id)) return;
@@ -787,7 +818,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
 
   function editText(id: string, fresh = false) {
     const el = renderer.element(id);
-    if (!el || editing.current) return;
+    if (!getUi().manualEditing || !el || editing.current) return;
     // A hidden text node shows while it is edited; the reveal is written with the text, one undo step.
     const node = latest.current.doc?.nodes[id];
     const reveal = node && isHidden(node) ? hideUpdate(node, false) : null;
@@ -896,24 +927,8 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     begin({ kind: 'reorder', x: event.clientX, y: event.clientY, ids, dimmed, grab: el, base, moved: false });
   }
 
-  function inPreviewBoard(event: { target: EventTarget | null; nativeEvent?: Event }): boolean {
-    const active = getPreview();
-    if (!active) return false;
-    const host = renderer.hosts.get(active.boardId);
-    if (!host) return false;
-    const path = (event.nativeEvent ?? (event as unknown as Event)).composedPath?.();
-    return path ? path.includes(host) : host.contains(event.target as globalThis.Node | null);
-  }
-
   function pointerDown(event: React.PointerEvent) {
     if (editing.current) return;
-    if (getPreview()) {
-      if (event.button === 1 || space) {
-        const camera = getCamera();
-        if (camera) { event.preventDefault(); begin({ kind: 'pan', x: event.clientX, y: event.clientY, camera }); }
-      }
-      return;
-    }
     onCanvas();
     viewport.current!.focus({ preventScroll: true });
     const { doc, selection, tool } = latest.current, camera = getCamera();
@@ -933,25 +948,39 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       if (next.finish) void penFinish(); else begin({ kind: 'pen', x: event.clientX, y: event.clientY });
       return;
     }
-    const ids = hit(doc, event.clientX, event.clientY);
+    // Locked layers still accept feedback in Review.
+    const ids = manualEditing ? hit(doc, event.clientX, event.clientY) : stackAt(event.clientX, event.clientY).filter(id => doc.nodes[id]);
     if (tool === 'frame' || tool === 'rect' || tool === 'text') {
       begin({ kind: 'draw', x: event.clientX, y: event.clientY, tool, parent: drawParent(doc, ids) });
       return;
     }
     if (tool === 'comment') {
       event.preventDefault(); // keeps focus off the viewport so the composer field keeps it
-      const id = ids[0];
-      const rect = id && renderer.element(id)?.getBoundingClientRect();
-      if (rect) startComment(id, { x: Math.round((event.clientX - rect.left) / camera.zoom), y: Math.round((event.clientY - rect.top) / camera.zoom) });
-      else if (latest.current.page) {
-        const at = toCanvas(event.clientX, event.clientY);
-        startComment(latest.current.page, { x: Math.round(at.x), y: Math.round(at.y) });
-      }
+      const id = ids[0], page = latest.current.page;
+      const click = () => {
+        const rect = id && renderer.element(id)?.getBoundingClientRect();
+        if (rect) startComment(id, { x: Math.round((event.clientX - rect.left) / camera.zoom), y: Math.round((event.clientY - rect.top) / camera.zoom) });
+        else if (page) {
+          const at = toCanvas(event.clientX, event.clientY);
+          startComment(page, { x: Math.round(at.x), y: Math.round(at.y) });
+        }
+      };
+      // A click pins the target; a drag draws an area kept on the board under its start (the page off boards).
+      let board = id;
+      while (board && doc.nodes[doc.nodes[board]?.parent]) board = doc.nodes[board].parent;
+      const anchor = board && doc.nodes[board] ? board : page;
+      if (anchor) begin({ kind: 'comment', x: event.clientX, y: event.clientY, click, anchor, moved: false });
+      else click();
       return;
     }
     if (tool !== 'select') return;
-    const target = pick(doc, ids, selection, deep(event));
+    const target = pick(doc, ids, selection, !manualEditing || deep(event));
     const toggle = (id: string) => select(selection.includes(id) ? selection.filter(item => item !== id) : [...selection, id]);
+    if (!manualEditing) {
+      if (target && event.shiftKey) toggle(target);
+      else if (!event.shiftKey) select(target ? [target] : []);
+      return;
+    }
     // Box select: from the empty canvas, an unselected artboard's own background, or anywhere with ⌘. A click keeps the click.
     if (!target || (MAC ? event.metaKey : event.ctrlKey) || ids.length === 1 && isArtboard(doc, target) && !selection.includes(target)) {
       if (!target && !event.shiftKey) select([]);
@@ -968,21 +997,21 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   }
 
   function contextMenu(event: React.MouseEvent) {
-    if (getPreview()) { if (!inPreviewBoard(event)) event.preventDefault(); return; }
     event.preventDefault();
     const { doc, selection, tool } = latest.current;
-    if (!doc || tool !== 'select' || editing.current) return;
-    const stack = hit(doc, event.clientX, event.clientY);
-    const target = pick(doc, stack, selection, deep(event));
+    if (!doc || manualEditing && tool !== 'select' || editing.current) return;
+    // Review reaches locked layers, as its click does, and has no canvas menu.
+    const stack = manualEditing ? hit(doc, event.clientX, event.clientY) : stackAt(event.clientX, event.clientY).filter(id => doc.nodes[id]);
+    const target = pick(doc, stack, selection, !manualEditing || deep(event));
+    if (!target && !manualEditing) return;
     if (!target) { select([]); setCanvasMenu(new DOMRect(event.clientX, event.clientY, 0, 0)); return; }
     if (!selection.includes(target)) select([target]);
     setMenu({ anchor: new DOMRect(event.clientX, event.clientY, 0, 0), stack });
   }
 
   function doubleClick(event: React.MouseEvent) {
-    if (getPreview()) return;
     const { doc, selection, tool } = latest.current;
-    if (!doc || tool !== 'select') return;
+    if (!manualEditing || !doc || tool !== 'select') return;
     const pe = points.current;
     if (pe) {
       // Double-click an anchor: corner ↔ smooth.
@@ -999,7 +1028,6 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   }
 
   function pointerHover(event: React.PointerEvent) {
-    if (getPreview()) return;
     if (pen.current && !drag.current) { pen.current = penMove(pen.current, toCanvas(event.clientX, event.clientY), event.shiftKey, 0); redraw(); }
     const { clientX, clientY, shiftKey, altKey, ctrlKey, metaKey } = event;
     hoverAt.current = { clientX, clientY, shiftKey, altKey, ctrlKey, metaKey };
@@ -1012,15 +1040,29 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     if (performance.now() < wheelUntil.current) return;
     const event = hoverAt.current!;
     if (drag.current || latest.current.tool !== 'select' || !latest.current.doc) { if (hover) setHover(null); if (locked) setLocked(null); return; }
-    const doc = latest.current.doc, stack = stackAt(event.clientX, event.clientY), ids = hitPath(doc, stack);
+    const doc = latest.current.doc, stack = stackAt(event.clientX, event.clientY);
+    if (!latest.current.manualEditing) {
+      setHover(stack.find(id => doc.nodes[id]) ?? null);
+      return;
+    }
+    const ids = hitPath(doc, stack);
     // Padding handles show only while the pointer is in the selected frame's padding, at least 12px deep so zero padding stays reachable;
     // gap handles only while it is over the frame's own box between its children.
-    const el = latest.current.selection.length === 1 ? renderer.element(latest.current.selection[0]) : null;
+    const selId = latest.current.selection.length === 1 ? latest.current.selection[0] : null;
+    const el = selId ? renderer.element(selId) : null;
     let zone: Side | 'gap' | null = null;
-    if (el) {
-      const r = el.getBoundingClientRect(), x = event.clientX - r.left, y = event.clientY - r.top, zoom = getCamera()?.zoom ?? 1;
-      const [top, right, bottom, left] = pads(getComputedStyle(el)).map(value => Math.max(12, value * zoom));
-      if (x >= 0 && y >= 0 && x <= r.width && y <= r.height) zone = y <= top ? 'top' : x >= r.width - right ? 'right' : y >= r.height - bottom ? 'bottom' : x <= left ? 'left' : stack[0] === latest.current.selection[0] ? 'gap' : null;
+    if (el && selId) {
+      const cam = getCamera(), zoom = cam?.zoom ?? 1;
+      const cached = cam && viewRect.current ? worldCache.current.boxes.get(selId) : null;
+      const r = cached && cam && viewRect.current
+        ? { left: viewRect.current.left + cached.rect.x * zoom + cam.x, top: viewRect.current.top + cached.rect.y * zoom + cam.y, width: cached.rect.width * zoom, height: cached.rect.height * zoom }
+        : el.getBoundingClientRect();
+      const x = event.clientX - r.left, y = event.clientY - r.top;
+      if (x >= 0 && y >= 0 && x <= r.width && y <= r.height) {
+        const padValues = worldCache.current.layouts.get(selId)?.values ?? pads(getComputedStyle(el));
+        const [top, right, bottom, left] = padValues.map(value => Math.max(12, value * zoom));
+        zone = y <= top ? 'top' : x >= r.width - right ? 'right' : y >= r.height - bottom ? 'bottom' : x <= left ? 'left' : stack[0] === selId ? 'gap' : null;
+      }
     }
     if (zone !== padZone) setPadZone(zone);
     if (event.altKey !== alt) setAlt(event.altKey);
@@ -1090,6 +1132,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   }
   // Image and SVG files dropped on the canvas: into the deepest frame under the pointer at that point, else on the page.
   function drop(event: React.DragEvent) {
+    if (!manualEditing) { event.preventDefault(); return; }
     const { doc, page } = latest.current, files = [...event.dataTransfer.files];
     if (!doc || !page || !files.length) return;
     event.preventDefault();
@@ -1104,15 +1147,16 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
 
   // System clipboard: copy, cut and paste events (so the page gets real clipboard data). Not while typing or in a menu or dialog.
   useEffect(() => {
-    // A preview control or canvas text field sits in a board's shadow root: document.activeElement and event.target are its host.
+    // A canvas text field sits in a board's shadow root: document.activeElement and event.target are its host.
     const FIELD = 'input, textarea, [contenteditable], [role="dialog"], [role="menu"]';
     const skip = (event: ClipboardEvent) => {
       let focused = document.activeElement;
       while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
       const origin = event.composedPath()[0] as HTMLElement | undefined;
-      return !latest.current.doc || !!editing.current || !!getPreview() || !!focused?.closest?.(FIELD) || !!origin?.closest?.(FIELD) || !!document.querySelector('.menu');
+      return !latest.current.doc || !!editing.current || !!focused?.closest?.(FIELD) || !!origin?.closest?.(FIELD) || !!document.querySelector('.menu');
     };
     const write = (event: ClipboardEvent, kind: 'copy' | 'cut') => {
+      if (kind === 'cut' && !getUi().manualEditing) return;
       if (skip(event) || !event.clipboardData || !getSelection()?.isCollapsed && !viewport.current!.contains(getSelection()!.anchorNode)) return;
       const { doc, selection } = latest.current, ids = kind === 'cut' ? selection.filter(id => !isLocked(doc!, id)) : selection;
       if (!ids.length) return;
@@ -1122,7 +1166,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     };
     const onCopy = (event: ClipboardEvent) => write(event, 'copy'), onCut = (event: ClipboardEvent) => write(event, 'cut');
     const onPaste = (event: ClipboardEvent) => {
-      if (event.defaultPrevented || skip(event) || !event.clipboardData || !latest.current.page) return;
+      if (!getUi().manualEditing || event.defaultPrevented || skip(event) || !event.clipboardData || !latest.current.page) return;
       event.preventDefault();
       const data = event.clipboardData;
       void importData({ html: data.getData('text/html'), text: data.getData('text/plain'), files: [...data.files] }, pasteWhere());
@@ -1146,17 +1190,10 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       if (event.key === 'Alt') setAlt(true);
       if ((event.key === 'Shift' || event.key === 'Alt') && (d?.kind === 'resize' || d?.kind === 'pad') && d.pointer) { impl.current.onMove({ ...d.pointer, shiftKey: event.shiftKey, altKey: event.altKey }); return; }
       if (event.defaultPrevented || editing.current || target.closest?.('input, textarea, [contenteditable], [role="dialog"], [role="menu"]') || document.querySelector('.menu')) return;
-      if (getPreview()) {
-        if (event.key === 'Escape') { event.preventDefault(); stopPreview(); }
-        return;
-      }
-      const { file, selection, doc } = latest.current;
+      const { selection, doc, manualEditing } = latest.current;
       const mod = MAC ? event.metaKey : event.ctrlKey;
       const key = event.key.toLowerCase();
       const onCanvas = target === document.body || viewport.current!.contains(target);
-      // Keys that change nodes leave locked ones (and anything inside them) alone.
-      const free = doc ? selection.filter(id => !isLocked(doc, id)) : [];
-      const nodes = free.map(id => doc!.nodes[id]);
       if (event.key === ' ' && !event.repeat) { if (onCanvas) { event.preventDefault(); setSpace(true); } return; }
       // Drawing: Enter finishes, Esc / Backspace drop the last point (the whole path when it is the only one).
       if (pen.current && !mod && ['Enter', 'Escape', 'Backspace', 'Delete'].includes(event.key)) {
@@ -1180,12 +1217,47 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       }
       if (event.key === 'Escape') {
         if (drag.current) impl.current.cancel();
-        else if (!onEscape()) { if (latest.current.tool !== 'select') setTool('select'); else selectParent(selection); }
+        else if (!onEscape() && !leaveFinding(latest.current.file, selection)) {
+          if (!manualEditing) { if (latest.current.tool !== 'select') setTool('select'); else select([]); }
+          else if (latest.current.tool !== 'select') setTool('select');
+          else selectParent(selection);
+        }
         return;
       }
-      if (mod && key === 'z') { event.preventDefault(); history(event.shiftKey); return; }
+      if (mod && key === 'z') { event.preventDefault(); if (manualEditing) history(event.shiftKey); else tellReview(); return; }
       if (event.code === 'KeyZ') { if (!mod) zoomKey.current = true; return; } // held Z: a click zooms (pointerDown)
       if (mod && (event.key === '\\' || event.key === '.')) { event.preventDefault(); toggleUi(); return; }
+      if (mod && event.shiftKey && !event.altKey && key === 'c') { event.preventDefault(); if (selection.length === 1) copyAsJsx(selection[0]); return; }
+      if (mod && event.shiftKey && !event.altKey && key === 'e') { event.preventDefault(); exportSelected(); return; }
+      const cam = getCamera();
+      if (mod && cam && (key === '0' || key === '=' || key === '+' || key === '-')) { event.preventDefault(); zoomStep(zoom => key === '0' ? 1 : stepZoom(zoom, key === '-' ? -1 : 1)); return; }
+      const step = nudgeStep(getPrefs().nudge, event.shiftKey);
+      const arrow = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key];
+      if (arrow && (!selection.length || !manualEditing) && cam && !mod && !event.altKey) { event.preventDefault(); const pan = event.shiftKey ? 200 : 50; setCamera({ ...cam, x: cam.x - Math.sign(arrow[0]) * pan, y: cam.y - Math.sign(arrow[1]) * pan }); return; }
+      if (!mod && !event.altKey) {
+        if (event.shiftKey && event.code === 'Digit1') { fitPage(); return; }
+        if (event.shiftKey && event.code === 'Digit2') { fitSelection(); return; }
+        if (event.shiftKey && event.code === 'KeyC') { togglePref('comments'); return; }
+        if (event.key === 'PageUp' || event.key === 'PageDown') {
+          event.preventDefault();
+          const next = doc && latest.current.page ? pageStep(doc, latest.current.page, event.key === 'PageDown' ? 1 : -1) : null;
+          if (next) setPage(next);
+          return;
+        }
+        const tool = !event.shiftKey && (manualEditing ? TOOLS : REVIEW_TOOLS).find(item => item.key === key || (manualEditing && item.tool === 'frame' && key === 'f'));
+        if (tool) { setTool(tool.tool); return; }
+      }
+      if (event.key === '?') { event.preventDefault(); setShortcuts(true); return; }
+      if (!manualEditing) {
+        const edits = mod ? key === 'd' || key === 'g'
+          : event.key === 'Delete' || event.key === 'Backspace' || event.key === 'F2' ? !!selection.length
+          : !event.altKey && !event.shiftKey && (key === 'f' || TOOLS.some(item => item.key === key));
+        if (edits) tellReview();
+        return;
+      }
+      // Keys that change nodes leave locked ones (and anything inside them) alone.
+      const free = doc ? selection.filter(id => !isLocked(doc, id)) : [];
+      const nodes = free.map(id => doc!.nodes[id]);
       if (mod && event.altKey && event.code === 'KeyC') { event.preventDefault(); if (selection.length === 1 && free.length === 1) copyStyles(free[0]); return; }
       if (mod && event.altKey && event.code === 'KeyV') { event.preventDefault(); pasteStyles(free); return; }
       // ⌥⇧⌘R fit (hug) and ⌥⇧⌘F fill, both axes: the W / H size menu's write.
@@ -1212,16 +1284,12 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
         if (updates.length) void run({ name: 'setStyles', args: { updates } });
         return;
       }
-      if (mod && event.shiftKey && key === 'c') { event.preventDefault(); if (selection.length === 1) copyAsJsx(selection[0]); return; }
-      if (mod && event.shiftKey && !event.altKey && key === 'e') { event.preventDefault(); exportSelected(); return; }
       if (mod && key === 'd') { event.preventDefault(); if (selection.length) duplicate(selection); return; }
       if (mod && key === 'a' && doc && latest.current.page) { event.preventDefault(); selectAll(); return; }
       if (mod && event.shiftKey && key === 'h') { event.preventDefault(); toggleHidden(selection); return; }
       if (mod && event.shiftKey && key === 'l') { event.preventDefault(); toggleLocked(selection); return; }
       if (mod && event.shiftKey && key === 'g') { event.preventDefault(); ungroup(selection); return; }
       if (mod && !event.shiftKey && key === 'g') { event.preventDefault(); if (canGroup(doc ?? undefined, selection)) group(selection, false); return; }
-      const cam = getCamera();
-      if (mod && cam && (key === '0' || key === '=' || key === '+' || key === '-')) { event.preventDefault(); zoomStep(zoom => key === '0' ? 1 : stepZoom(zoom, key === '-' ? -1 : 1)); return; }
       if (event.altKey && event.shiftKey && !mod && event.code === 'KeyA') { event.preventDefault(); removeFlex(selection); return; }
       if (event.altKey && !event.shiftKey && !mod && event.code === 'KeyC') {
         event.preventDefault();
@@ -1264,13 +1332,8 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
         if (!selection.length && removePickedGuide()) { event.preventDefault(); return; }
         if (selection.length) { event.preventDefault(); void removeLayers(selection); return; }
       }
-      if (event.key === '?') { event.preventDefault(); setShortcuts(true); return; }
-      if (event.shiftKey && event.code === 'KeyC') { togglePref('comments'); return; }
       if (event.shiftKey && !mod && !event.altKey && event.code === 'KeyR') { togglePref('rulers'); return; }
       if (event.shiftKey && !mod && !event.altKey && event.code === 'KeyG') { togglePref('layoutGrids'); return; }
-      const step = nudgeStep(getPrefs().nudge, event.shiftKey);
-      const arrow = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key];
-      if (arrow && !selection.length && cam) { event.preventDefault(); const pan = event.shiftKey ? 200 : 50; setCamera({ ...cam, x: cam.x - Math.sign(arrow[0]) * pan, y: cam.y - Math.sign(arrow[1]) * pan }); return; }
       if (arrow && selection.length && doc) {
         event.preventDefault();
         setQuiet(true);
@@ -1286,10 +1349,6 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       if (event.shiftKey && key === 'a') { if (canGroup(doc ?? undefined, selection)) group(selection, true); return; }
       if (event.shiftKey && key === 'f') { frameSelection(selection); return; }
       if (event.shiftKey && key === 'x') { const updates = nodes.flatMap(swapUpdate); if (updates.length) void run({ name: 'setStyles', args: { updates } }); return; }
-      const tool = TOOLS.find(item => item.key === key && !event.shiftKey);
-      if (tool) setTool(tool.tool);
-      else if (event.shiftKey && event.code === 'Digit1') fitPage();
-      else if (event.shiftKey && event.code === 'Digit2') fitSelection();
     };
     const up = (event: KeyboardEvent) => {
       if (event.key === ' ') setSpace(false);
@@ -1319,10 +1378,15 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   const empty = !!doc && !!page && artboards.length === 0;
   // The first write to a file waits for the export worker to start (seconds), so repeat clicks are dropped and the button holds its pressed state.
   const [adding, setAdding] = useState(false);
-  const newArtboard = useMemo(() => single(async (parent: string) => {
-    const ids = await run({ name: 'insertNodes', args: { parent, nodes: [{ type: 'frame', name: 'Artboard', styles: [['left', '0px'], ['top', '0px'], ['width', '1280px'], ['height', '960px'], ['background-color', getPrefs().boardColor]] }] } });
-    if (ids?.length) { select(ids); requestAnimationFrame(() => fitBoards(undefined, true, true)); }
-  }, setAdding), [fitBoards]);
+  const newArtboard = useMemo(() => single(async (preset: Preset) => {
+    const { doc, page } = latest.current;
+    if (!doc || !page) return;
+    if (!getUi().manualEditing) { setUi({ manualEditing: true }); flash('Switched to Edit'); }
+    await createPreset(doc, page, preset);
+  }, setAdding), []);
+  // Review with an agent connected stays quiet (click to comment); otherwise an empty draft offers board sizes. Never while an agent draws or on Archive.
+  const connected = empty && client.agents.some(agent => agentStatus(agent.id, [agent], !!agent.turn).kind !== 'stale');
+  const startBoard = empty && !turns.length && !doc.pages[page].archive && (manualEditing ? tool === 'select' : !connected && tool !== 'hand');
   const tidyPage = useCallback(() => {
     const { doc, page } = latest.current;
     if (!doc || !page) return;
@@ -1339,14 +1403,13 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     if (!updates.length) { fitPage(); return; }
     void run({ name: 'setStyles', args: { updates } }).then(ok => { if (ok) requestAnimationFrame(() => fitBoards(undefined, true)); });
   }, [fitBoards, fitPage]);
-  // The canvas paints the page colour; overlay text flips dark on a light one.
-  const background = doc && page ? pageColor(doc.pages[page].background, doc.tokens) : '';
   const light = useMemo(() => isLight(background), [background]);
   const center = useCallback(() => ({ x: (viewport.current?.clientWidth ?? 0) / 2, y: (viewport.current?.clientHeight ?? 0) / 2 }), []);
   const zoomStep = (to: (zoom: number) => number) => { const cam = getCamera(); if (cam) setCamera(zoomAt(cam, center(), to(cam.zoom))); };
   const desktop = window.chortDesktop;
   const layerCommands = useMemo((): CanvasMenuCommand[] => {
     if (!desktop || !mounted || !doc || !selection.length) return [];
+    if (!manualEditing) return selection.length === 1 ? ['exportSelection'] : [];
     const available: CanvasMenuCommand[] = ['duplicate'];
     if (selection.length === 1) available.push('rename', 'exportSelection');
     if (canGroup(doc, selection)) available.push('group', 'flex');
@@ -1354,24 +1417,27 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     if (canArrange(doc, selection, 'front')) available.push('front', 'forward');
     if (canArrange(doc, selection, 'back')) available.push('back', 'backward');
     return available;
-  }, [desktop, mounted, doc, rev, selection.join()]);
+  }, [desktop, mounted, doc, rev, selection.join(), manualEditing]);
   const menuAvailability = useMemo(() => {
     const available: CanvasMenuCommand[] = [];
-    if (desktop && mounted && page && !previewMode) {
-      available.push('importUrl', 'selectAll', 'hideUi', ...MENU_PREFS, ...layerCommands);
-      if (undo) available.push('undo');
-      if (redo) available.push('redo');
+    if (desktop && mounted && page) {
+      available.push('hideUi', ...layerCommands);
+      if (manualEditing) {
+        available.push('importUrl', 'selectAll', ...MENU_PREFS);
+        if (undo) available.push('undo');
+        if (redo) available.push('redo');
+      } else available.push('comments');
       if (hasCamera) {
         available.push('fit', 'actualSize', 'zoomIn', 'zoomOut');
-        if (layerCommands.length) available.push('fitSelection');
+        if (selection.length) available.push('fitSelection');
       }
     }
     return available;
-  }, [desktop, mounted, page, !!previewMode, layerCommands, undo, redo, hasCamera]);
+  }, [desktop, mounted, page, layerCommands, undo, redo, hasCamera, manualEditing, selection.length]);
   const lastMenuState = useRef('');
   useEffect(() => {
     if (!desktop) return;
-    const checked: CanvasMenuCommand[] = MENU_PREFS.filter(key => prefs[key]);
+    const checked: CanvasMenuCommand[] = MENU_PREFS.filter(key => prefs[key] && (manualEditing || key === 'comments'));
     if (bare) checked.push('hideUi');
     const state = { mode: 'canvas' as const, file, available: menuAvailability, checked };
     const snapshot = JSON.stringify(state);
@@ -1379,7 +1445,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       lastMenuState.current = snapshot;
       desktop.menuState(state);
     }
-  }, [desktop, file, menuAvailability, prefs.rulers, prefs.guides, prefs.layoutGrids, prefs.comments, prefs.pixelGrid, prefs.snap, bare]);
+  }, [desktop, file, menuAvailability, prefs.rulers, prefs.guides, prefs.layoutGrids, prefs.comments, prefs.pixelGrid, prefs.snap, bare, manualEditing]);
   const menuAction = useRef<(command: CanvasMenuCommand) => void>(() => {});
   menuAction.current = command => {
     if (getUi().active !== file || !menuAvailability.includes(command) || document.querySelector('[aria-modal="true"], .menu')) return;
@@ -1414,8 +1480,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   const boxLookup = (camera: Camera) => {
     const zoom = camera.zoom, d = drag.current;
     const liveLayout = !!(d && d.kind !== 'pan') || !!editing.current;
-    let viewBox: DOMRect | null | undefined;
-    const viewportBox = () => (viewBox === undefined ? (viewBox = viewport.current?.getBoundingClientRect() ?? null) : viewBox);
+    const viewportBox = () => viewRect.current ?? viewport.current?.getBoundingClientRect() ?? null;
     const measureBox = (id: string): WorldBox | null => {
       const el = renderer.element(id), box = viewportBox();
       if (!box || !doc || !el || !el.isConnected || !zoom) return null;
@@ -1446,14 +1511,10 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       const entry = cachedBox(id);
       return entry ? worldToScreen(entry.rect, camera) : null;
     };
-    return { cachedBox, rectOf, liveLayout, viewportBox };
+    return { cachedBox, rectOf, liveLayout };
   };
   const underlay = (camera: Camera) => {
     const { rectOf } = boxLookup(camera);
-    if (previewMode) {
-      const rect = rectOf(previewMode.boardId);
-      return rect ? <div className="board-edge" style={place(rect)} /> : null;
-    }
     if (!doc) return null;
     return <>
       {artboards.map(node => {
@@ -1464,7 +1525,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
   };
   const marks = (camera: Camera) => {
     const zoom = camera.zoom, d = drag.current;
-    const { cachedBox, rectOf, liveLayout, viewportBox } = boxLookup(camera);
+    const { cachedBox, rectOf, liveLayout } = boxLookup(camera);
     const sizeOf = (id: string): { width: number; height: number } => {
       const entry = cachedBox(id);
       if (entry) return { width: entry.width, height: entry.height };
@@ -1473,9 +1534,9 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     };
     const members = quiet || !doc || points.current ? [] : selection.flatMap(id => { const rect = rectOf(id); return rect ? [{ id, rect }] : []; });
     const sel = union(members.map(member => member.rect));
-    const free = !!doc && selection.every(id => !blocked(doc, id));
+    const free = manualEditing && !!doc && selection.every(id => !blocked(doc, id));
     const single = members.length === 1 ? members[0].id : null;
-    const parentId = single && doc && !d ? doc.nodes[single].parent : '';
+    const parentId = manualEditing && single && doc && !d ? doc.nodes[single].parent : '';
     const parent = parentId && doc!.nodes[parentId] ? rectOf(parentId) : null;
     const sizeText = () => {
       if (!single || d?.kind === 'resize') return `${Math.round(sel!.width / zoom)} × ${Math.round(sel!.height / zoom)}`;
@@ -1523,34 +1584,40 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     const first = (node: Node) => selection.includes(node.id) || node === hovered;
     const covered = coveredLabels([...hovered ? [hovered] : [], ...artboards.filter(node => first(node) && node !== hovered), ...[...artboards].reverse().filter(node => !first(node))].flatMap(board => {
       const at = rectOf(board.id);
-      return at ? [{ id: board.id, x: at.x, y: at.y, width: labelWidths.current.get(board.id) ?? Math.max(at.width, 40) }] : [];
+      return at ? [{ ...at, id: board.id, label: labelWidths.current.get(board.id) ?? Math.max(at.width, 40) }] : [];
     }));
-    if (previewMode) return null;
+    const labels = doc && artboards.map(node => {
+      const rect = rectOf(node.id);
+      if (!rect) return null;
+      const working = turns.find(({ artboards }) => artboards.includes(node.id));
+      const size = sizeOf(node.id);
+      // A main or instance on the page reads as the component chip (board 31): icon, the whole name, the instance count.
+      const comp = node.component || isInstance(doc, node);
+      return <div key={node.id} aria-hidden>
+        <div ref={el => { if (el && !labelWidths.current.has(node.id)) labelWidths.current.set(node.id, el.offsetWidth); }} className={`artboard-label${working || selection.includes(node.id) ? ' is-live' : ''}${selection.includes(node.id) || node === hovered ? ' has-size' : ''}${covered.has(node.id) ? ' is-covered' : ''}`} style={{ left: 0, top: 0, transform: `translate(${rect.x}px, ${rect.y - 24}px)`, maxWidth: comp ? undefined : Math.max(rect.width, 40) }} title={node.name}
+          onPointerDown={event => {
+            event.stopPropagation();
+            if (space || event.button === 1 || tool === 'hand') return pointerDown(event);
+            if (event.button !== 0) return;
+            onCanvas(); select([node.id]);
+            if (manualEditing) startMove(event, [node.id], node.id);
+          }}
+          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); select([node.id]); setMenu({ anchor: new DOMRect(event.clientX, event.clientY, 0, 0), stack: [node.id] }); }}>
+          <LiveGlyph state={working?.status} end={turn?.ended?.by} size={16} />
+          {comp && (node.component ? <Component size={12} strokeWidth={1.5} /> : <Diamond size={12} strokeWidth={1.5} />)}
+          <span className="artboard-text"><span className="artboard-name">{node.name}{node.component && editor.editing?.main === node.id ? ` · ${stateLabel(editor.editing.state)}` : ''}</span>
+          {node.note && <Tooltip label="Has a note"><span className="note-mark"><StickyNote size={12} strokeWidth={1.5} aria-hidden /></span></Tooltip>}
+          {!comp ? <span className="artboard-size">{size.width} × {size.height}</span> : node.component && <span className="artboard-size is-count">{componentIndex(doc, rev).counts.get(node.id) ?? 0}</span>}</span>
+        </div>
+        {boardMarks.shown.includes(node.id) && <WorkingOutline status={boardMarks.by.get(node.id)?.status} done={boardMarks.leaving.includes(node.id)} style={place(rect)} />}
+      </div>;
+    });
     return <>
-      {prefs.pixelGrid && zoom >= 8 && <div className="pixel-grid" aria-hidden style={{ backgroundSize: `${zoom}px ${zoom}px`, backgroundPosition: `${camera.x}px ${camera.y}px` }} />}
-      {doc && artboards.map(node => {
-        const rect = rectOf(node.id);
-        if (!rect) return null;
-        const working = live?.artboards.includes(node.id);
-        const size = sizeOf(node.id);
-        // A main or instance on the page reads as the component chip (board 31): icon, the whole name, the instance count.
-        const comp = node.component || isInstance(doc, node);
-        return <div key={node.id} aria-hidden>
-          <div ref={el => { if (el && !labelWidths.current.has(node.id)) labelWidths.current.set(node.id, el.offsetWidth); }} className={`artboard-label${working || selection.includes(node.id) ? ' is-live' : ''}${selection.includes(node.id) || node === hovered ? ' has-size' : ''}${covered.has(node.id) ? ' is-covered' : ''}`} style={{ left: 0, top: 0, transform: `translate(${rect.x}px, ${rect.y - 24}px)`, maxWidth: comp ? undefined : Math.max(rect.width, 40) }} title={node.name}
-            onPointerDown={event => { event.stopPropagation(); onCanvas(); select([node.id]); startMove(event, [node.id], node.id); }}>
-            <LiveGlyph state={working ? live!.status : null} size={16} />
-            {comp && (node.component ? <Component size={12} strokeWidth={1.5} /> : <Diamond size={12} strokeWidth={1.5} />)}
-            <span className="artboard-text"><span className="artboard-name">{node.name}{node.component && editor.editing?.main === node.id ? ` · ${stateLabel(editor.editing.state)}` : ''}</span>
-            {node.note && <Tooltip label="Has a note"><span className="note-mark"><StickyNote size={12} strokeWidth={1.5} aria-hidden /></span></Tooltip>}
-            {!comp ? <span className="artboard-size">{size.width} × {size.height}</span> : node.component && <span className="artboard-size is-count">{componentIndex(doc, rev).counts.get(node.id) ?? 0}</span>}</span>
-          </div>
-          {boardMarks.shown.includes(node.id) && <WorkingOutline done={boardMarks.leaving.includes(node.id)} style={place(rect)} />}
-        </div>;
-      })}
+      {labels}
       {marked.map(id => {
         const rect = rectOf(id);
         return rect && <div key={id} className={`agent-outline${outlines.leaving.includes(id) ? ' is-leaving' : ''}`} aria-hidden style={place(rect)}>
-          <span className="agent-tag"><Glyph state={turn?.status ?? 'drawing'} size={14} /></span>
+          <span className="agent-tag"><Glyph state={outlines.by.get(id)?.status ?? 'drawing'} size={14} /></span>
         </div>;
       })}
       {agentHover.map(id => {
@@ -1558,14 +1625,14 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
         return rect && <div key={`ah:${id}`} className="hover-outline" aria-hidden style={place(rect)} />;
       })}
       {hover && !locked && !selection.includes(hover) && (() => { const rect = rectOf(hover); return rect && <div className="hover-outline" aria-hidden style={place(rect)} />; })()}
-      {doc && !d && <ComponentChips doc={doc} rev={rev} ids={[single, hover]} screen={rectOf} camera={camera} />}
+      {manualEditing && doc && !d && <ComponentChips doc={doc} rev={rev} ids={[single, hover]} screen={rectOf} camera={camera} />}
       {locked && !d && (() => { const rect = rectOf(locked); return rect && <div className="lock-outline" aria-hidden style={place(rect)}><span className="lock-chip"><Lock size={12} strokeWidth={1.5} /></span></div>; })()}
       {parent && <div className="parent-outline" aria-hidden style={place(parent)} />}
       {members.length > 1 && members.map(({ id, rect }) => <div key={id} className="member-outline" aria-hidden style={place(rect)} />)}
       {sel && <div className="selection" aria-hidden style={place(sel)}>
         {free && (['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'] as Handle[]).map(handle =>
           <span key={handle} className={`handle handle-${handle}`} onPointerDown={event => startResize(event, handle)} onDoubleClick={event => fitHandle(event, handle)} />)}
-        {!boxActive && <span className="size-pill">{sizeText()}</span>}
+        {(manualEditing || tool === 'select') && !boxActive && <span className="size-pill">{sizeText()}</span>}
       </div>}
       {sel && box && <div className="box-handles" aria-hidden style={place(sel)}>
         {box.pads.map(({ side, band, at, pill, value }) => {
@@ -1603,7 +1670,6 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       </div>)}
       <div ref={ghostSlot} className="ghost-slot" aria-hidden />
       {doc && <Pins screen={rectOf} camera={camera} rev={rev} />}
-      {showRulers && <Rulers camera={camera} doc={doc!} file={file} page={page!} selection={selection} sel={sel} boards={liveLayout ? boardRects(doc!, page!) : worldCache.current.boards ??= boardRects(doc!, page!)} prefs={prefs} view={viewportBox} />}
       {draft && <div className="draft" aria-hidden style={{ left: draft.x, top: draft.y, width: draft.width, height: draft.height }} />}
       {pen.current && <PenMarks pen={pen.current} camera={camera} />}
       {points.current && (() => {
@@ -1613,43 +1679,35 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     </>;
   };
 
-  return <div onPointerDownCapture={() => { touchedAt.current = Date.now(); }} onWheelCapture={() => { touchedAt.current = Date.now(); }} className={`canvas-area-inner tool-${tool}${space ? ' is-panning' : ''}${light ? ' is-light' : ''}${previewMode ? ' is-preview' : ''}`} style={background ? { background } : undefined}>
+  const rulerSelWorld = (() => {
+    const cam = getCamera();
+    if (!showRulers || quiet || !doc || points.current || !selection.length || !cam) return null;
+    const { cachedBox } = boxLookup(cam);
+    return union(selection.flatMap(id => { const entry = cachedBox(id); return entry ? [entry.rect] : []; }));
+  })();
+  const rulerBoards = showRulers && doc && page
+    ? (d && d.kind !== 'pan' || editing.current ? boardRects(doc, page) : worldCache.current.boards ??= boardRects(doc, page))
+    : [];
+  const rulerView = () => viewRect.current ?? viewport.current?.getBoundingClientRect() ?? null;
+
+  return <div onPointerDownCapture={() => { touchedAt.current = Date.now(); }} onWheelCapture={() => { touchedAt.current = Date.now(); }} className={`canvas-area-inner tool-${tool}${space ? ' is-panning' : ''}${light ? ' is-light' : ''}${showRulers && prefs.rulers ? ' has-rulers' : ''}`}>
     <div className="underlay" aria-hidden>
-      <Follow>{underlay}</Follow>
+      <PanFollow>{underlay}</PanFollow>
     </div>
     <div ref={viewport} className="viewport" tabIndex={0} aria-label="Canvas"
-      onPointerDown={pointerDown} onPointerMove={pointerHover} onPointerLeave={event => { cancelAnimationFrame(hoverFrame.current); hoverFrame.current = 0; setHover(null); setLocked(null); if (!overlay.current?.contains(event.relatedTarget as globalThis.Node | null)) setPadZone(null); }} onDoubleClick={doubleClick} onContextMenu={contextMenu}
-      onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } }} onDrop={drop} />
-    {menu && selection.length > 0 && <NodeMenu kind="canvas" anchor={menu.anchor} stack={menu.stack} ids={selection} onClose={() => setMenu(null)} />}
+      onPointerDown={pointerDown} onPointerMove={pointerHover} onPointerLeave={event => { cancelAnimationFrame(hoverFrame.current); hoverFrame.current = 0; setHover(null); setLocked(null); const to = event.relatedTarget; /* the Window when the pointer leaves it */ if (!(to instanceof globalThis.Node && overlay.current?.contains(to))) setPadZone(null); }} onDoubleClick={doubleClick} onContextMenu={contextMenu}
+      onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = manualEditing ? 'copy' : 'none'; } }} onDrop={drop} />
+    {menu && selection.length > 0 && <NodeMenu kind="canvas" anchor={menu.anchor} stack={menu.stack} ids={selection} onClose={() => setMenu(null)} onExport={manualEditing ? undefined : exportSelected} />}
     <div ref={overlay} className="overlay">
-      <Follow>{marks}</Follow>
+      <PixelGrid show={manualEditing && prefs.pixelGrid} />
+      <PanFollow>{marks}</PanFollow>
+      {showRulers && <Rulers doc={doc!} file={file} page={page!} selection={selection} selWorld={rulerSelWorld} boards={rulerBoards} prefs={prefs} view={rulerView} />}
     </div>
-    {previewMode && <div className="preview-bar" role="toolbar" aria-label="Interactive preview">
-      <span className="preview-bar-name"><Play size={14} fill="currentColor" aria-hidden /><span>{doc?.nodes[previewMode.boardId]?.name ?? 'Preview'}</span></span>
-      <span className="preview-bar-divider" aria-hidden />
-      <Segmented small label="Preview width" value={previewMode.width === null ? 'auto' : String(previewMode.width)}
-        onChange={value => setPreviewWidth(value === 'auto' ? null : Number(value))}
-        options={PREVIEW_WIDTHS} />
-      <span className="preview-bar-divider" aria-hidden />
-      <Tooltip label="Exit preview" keys="Esc"><IconButton icon={X} label="Exit preview" className="dock-button" onClick={stopPreview} /></Tooltip>
-    </div>}
     <MessagePill />
     <ErrorNotice />
-    {empty && <div className="new-artboard-slot empty-state">
-      <Glyph state="idle" size={56} />
-      <div className="empty-state-copy"><h2 className="empty-state-title">Nothing on the canvas</h2><p className="empty-state-line">Draw a board, or ask your agent for one</p></div>
-      <Button className="button-chip" icon={Plus} aria-busy={adding} onClick={() => void newArtboard(page!)}>New board</Button>
-    </div>}
-    {!previewMode && <div className="dock" role="toolbar" aria-label="Tools">
-      {TOOLS.map(item => <Tooltip key={item.tool} label={item.label} keys={item.key.toUpperCase()}>
-        <IconButton icon={item.icon} label={item.label} pressed={tool === item.tool} className="dock-button" onClick={() => setTool(item.tool)} />
-      </Tooltip>)}
-      <ComponentsButton doc={doc} rev={rev} selected={selection.length === 1 ? selection[0] : null} center={center} />
-      <span className="dock-divider" aria-hidden />
-      <Tooltip label="Undo" keys={`${MOD}Z`}><IconButton icon={Undo2} label="Undo" className="dock-button" disabled={!undo} onClick={() => history(false)} /></Tooltip>
-      <Tooltip label="Redo" keys={`⇧${MOD}Z`}><IconButton icon={Redo2} label="Redo" className="dock-button" disabled={!redo} onClick={() => history(true)} /></Tooltip>
-      <span className="dock-divider" aria-hidden />
-      <Tooltip label="Preview" keys="⇧P"><IconButton icon={Play} label="Preview" className="dock-button" disabled={!previewTarget} onClick={() => { if (previewTarget) startPreview(previewTarget); }} /></Tooltip>
+    {empty && !editor.draft && !editor.thread && <div className="new-artboard-slot empty-state">
+      {startBoard ? <StartBoard key={page} busy={adding} onCreate={preset => void newArtboard(preset)} onConnectAgent={connected ? undefined : () => openSettings('agents')} />
+        : tool === 'comment' && !Object.values(doc.comments).some(c => c.nodeId === page && c.status === 'open') && <span className="empty-state-line">Click to comment</span>}
     </div>}
     {zoomMenu && <Menu anchor={zoomMenu} align="end" label="Zoom" className="menu-wide" onClose={() => setZoomMenu(null)} items={[
       { label: 'Zoom in', keycap: `${MOD}+`, onSelect: () => zoomStep(zoom => stepZoom(zoom, 1)) },
@@ -1657,20 +1715,7 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
       { label: 'Zoom to 100%', keycap: `${MOD}0`, onSelect: () => zoomStep(() => 1) },
       { label: 'Zoom to fit', keycap: '⇧1', onSelect: fitPage },
       { label: 'Zoom to selection', keycap: '⇧2', disabled: !selection.length, onSelect: fitSelection },
-      { label: 'Tidy up boards', disabled: artboards.filter(node => !node.locked).length < 2, onSelect: tidyPage },
       'separator',
-      { label: 'Pixel grid', checked: prefs.pixelGrid, onSelect: () => setPrefs({ pixelGrid: !prefs.pixelGrid }) },
-      { label: 'Snap to pixel', checked: prefs.snap, onSelect: () => setPrefs({ snap: !prefs.snap }) },
-      { label: 'Deep select', checked: prefs.deep, onSelect: () => setPrefs({ deep: !prefs.deep }) },
-      { label: 'Rulers', keycap: '⇧R', checked: prefs.rulers, onSelect: () => setPrefs({ rulers: !prefs.rulers }) },
-      { label: 'Guides', checked: prefs.guides, onSelect: () => setPrefs({ guides: !prefs.guides }) },
-      { label: 'Layout grids', keycap: '⇧G', checked: prefs.layoutGrids, onSelect: () => setPrefs({ layoutGrids: !prefs.layoutGrids }) },
-      'separator',
-      { label: 'Scroll wheel', content: <><span>Scroll wheel</span>
-        <Segmented small label="Scroll wheel" value={prefs.wheel} onChange={wheel => setPrefs({ wheel })} options={[{ value: 'pan', label: 'Pan' }, { value: 'zoom', label: 'Zoom' }]} /></> },
-      { label: 'Nudge', content: <><span>Nudge</span><NudgeFields /></> },
-      'separator',
-      { label: 'Show comments', keycap: '⇧C', checked: prefs.comments, onSelect: () => setPrefs({ comments: !prefs.comments }) },
       { label: 'Hide UI', keycap: `${MOD}\\`, onSelect: toggleUi },
       { label: 'Keyboard shortcuts', keycap: '?', onSelect: () => setShortcuts(true) },
     ]} />}
@@ -1681,11 +1726,26 @@ export function Canvas({ inset, onCanvas, onEscape }: { inset: Inset; onCanvas: 
     ]} />}
     {importUrl && page && <ImportUrl page={page} onClose={() => { setImportUrl(false); viewport.current?.focus({ preventScroll: true }); }} />}
     {shortcuts && <Shortcuts onClose={() => { setShortcuts(false); viewport.current?.focus({ preventScroll: true }); }} />}
-    <div className="zoom-pill" role="group" aria-label="Zoom">
-      <Tooltip label="Zoom out" keys={`${MOD}−`}><IconButton icon={Minus} label="Zoom out" className="dock-button" disabled={!hasCamera} onClick={() => zoomStep(zoom => stepZoom(zoom, -1))} /></Tooltip>
-      <Follow>{({ zoom }) => <button type="button" className="mono zoom-value" aria-haspopup="menu" aria-expanded={!!zoomMenu} aria-label={`Zoom ${Math.round(zoom * 100)}%`}
-        onClick={event => setZoomMenu(zoomMenu ? null : event.currentTarget.getBoundingClientRect())}>{Math.round(zoom * 100)}%</button>}</Follow>
-      <Tooltip label="Zoom in" keys={`${MOD}+`}><IconButton icon={Plus} label="Zoom in" className="dock-button" disabled={!hasCamera} onClick={() => zoomStep(zoom => stepZoom(zoom, 1))} /></Tooltip>
+    <div className="canvas-tools">
+      <div ref={toolsRow} className="canvas-tools-row">
+        {manualEditing && <ControlRail label="Undo and redo" className="history-pill">
+          <Tooltip label="Undo" keys={`${MOD}Z`}><IconButton icon={Undo2} label="Undo" className="dock-button" disabled={!undo} onClick={() => history(false)} /></Tooltip>
+          <Tooltip label="Redo" keys={`⇧${MOD}Z`}><IconButton icon={Redo2} label="Redo" className="dock-button" disabled={!redo} onClick={() => history(true)} /></Tooltip>
+        </ControlRail>}
+        <ControlRail ref={dock} label="Tools" role="toolbar" className="dock" onMouseDown={keepFocus}>
+          {(manualEditing ? TOOLS : REVIEW_TOOLS).map(item => <Tooltip key={item.tool} label={item.label} keys={item.key.toUpperCase()}>
+            <IconButton icon={item.icon} label={item.label} pressed={tool === item.tool} className="dock-button" onClick={() => setTool(item.tool)} />
+          </Tooltip>)}
+          {manualEditing && <ComponentsButton doc={doc} rev={rev} selected={selection.length === 1 ? selection[0] : null} center={center} />}
+          <WorkspaceMode />
+        </ControlRail>
+        <ControlRail label="Zoom" className="zoom-pill">
+          <Tooltip label="Zoom out" keys={`${MOD}−`}><IconButton icon={Minus} label="Zoom out" className="dock-button" disabled={!hasCamera} onClick={() => zoomStep(zoom => stepZoom(zoom, -1))} /></Tooltip>
+          <ZoomFollow>{percent => <ControlRailValue className="zoom-value" aria-haspopup="menu" aria-expanded={!!zoomMenu} aria-label={`Zoom ${percent}%`}
+            onClick={event => setZoomMenu(zoomMenu ? null : event.currentTarget.getBoundingClientRect())}>{percent}%</ControlRailValue>}</ZoomFollow>
+          <Tooltip label="Zoom in" keys={`${MOD}+`}><IconButton icon={Plus} label="Zoom in" className="dock-button" disabled={!hasCamera} onClick={() => zoomStep(zoom => stepZoom(zoom, 1))} /></Tooltip>
+        </ControlRail>
+      </div>
     </div>
   </div>;
 }

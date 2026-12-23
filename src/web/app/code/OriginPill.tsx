@@ -1,49 +1,32 @@
-import { useState } from 'react';
-import { Check, ClipboardCopy, ExternalLink, Eye, EyeOff, RefreshCw, Sparkles, Unlink } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Check, ExternalLink, Eye, EyeOff, GitCompare, Sparkles, Unlink } from 'lucide-react';
 import type { Board } from '../../../shared/code.ts';
 import { stripDocumentSuffix } from '../../../shared/document-path.ts';
 import { openTab } from '../store.ts';
-import { PlainButton, useCopy } from '../ui/controls.tsx';
+import { Chip } from '../ui/controls.tsx';
 import { Menu, type MenuItem } from '../ui/Menu.tsx';
+import { OriginReview } from './OriginReview.tsx';
 import type { ProjectState } from './useProject.ts';
 
 type Item = Pick<Board, 'id' | 'name' | 'module' | 'origin'>;
-type Kind = 'board' | 'element' | 'component';
 type Props = {
   file: string;
   item: Item;
-  kind?: Kind;
   state: ProjectState;
   refUrl?: string;
   overlay?: boolean;
   onToggleOverlay?: () => void;
 };
 
-const REFACTOR: Record<Kind, string> = {
-  board: 'Refactor into clean 3-tier Code Mode (ui/ elements, components/, semantic tokens.css classes, responsive desktop+mobile, hover/focus/active/disabled states, motion.ts)',
-  element: 'Refactor into a clean ui/ primitive (semantic tokens.css classes, hover/focus-visible/active/disabled states, no layout shell)',
-  component: 'Refactor into a clean components/ assembly built from ui/ elements (semantic tokens.css classes, responsive desktop+mobile widths)',
-};
-
-export function agentPortPrompt(file: string, item: Item, kind: Kind = 'board'): string {
-  const origin = item.origin!;
-  const portPath = origin.portId ? `.chort-port/${origin.portId}/PORT.md` : 'chort.json';
-  return [
-    `Port ${kind} "${item.name}" (${item.module}) in ${file} from its Canvas seed (${origin.file}, rev ${origin.rev}).`,
-    `Read ${portPath} and compare visually against ${origin.portId ? `.chort-port/${origin.portId}/screenshot.png` : 'the source canvas'}.`,
-    `${REFACTOR[kind]}, run \`chort code origin ${item.id} --done\`, then \`chort code check --final\` and \`chort code capture ${item.id}\`.`,
-  ].join('\n');
-}
-
-export function OriginPill({ file, item, kind = 'board', state, refUrl, overlay = false, onToggleOverlay }: Props) {
+// What a Draft origin offers: overlay, open, review, unlink. The board header lists it in its own menu, a System card behind OriginPill.
+export function useOriginMenu({ file, item, state, refUrl, overlay = false, onToggleOverlay }: Props): { items: MenuItem[]; dialog: ReactNode } {
   const origin = item.origin;
-  const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const [busy, setBusy] = useState(false);
-  const [copied, copy] = useCopy();
-  if (!origin) return null;
+  const [reviewing, setReviewing] = useState(false);
+  if (!origin) return { items: [], dialog: null };
 
   const sourceName = stripDocumentSuffix(origin.file.split('/').pop() ?? origin.file);
-  const runAction = async (action: 'refresh' | 'clear-seeded' | 'unlink') => {
+  const runAction = async (action: 'clear-seeded' | 'unlink') => {
     if (busy) return;
     setBusy(true);
     try { await state.originAction(item.id, action); }
@@ -52,58 +35,60 @@ export function OriginPill({ file, item, kind = 'board', state, refUrl, overlay 
 
   const items: MenuItem[] = [
     ...(refUrl && onToggleOverlay ? [{
-      label: overlay ? 'Hide reference overlay' : 'Show reference overlay',
+      label: overlay ? 'Hide draft reference' : 'Compare with draft reference',
       icon: overlay ? EyeOff : Eye,
       onSelect: onToggleOverlay,
-    }] : []),
-    {
-      label: copied ? 'Copied port prompt' : 'Copy agent port prompt',
-      icon: copied ? Check : ClipboardCopy,
-      onSelect: () => copy(agentPortPrompt(file, item, kind)),
-    },
-    'separator',
+    }, 'separator' as const] : []),
     {
       label: `Open ${sourceName}`,
       icon: ExternalLink,
       onSelect: () => openTab(origin.file),
     },
     {
-      label: 'Refresh reference from Canvas',
-      icon: RefreshCw,
+      label: 'Review draft changes…',
+      icon: GitCompare,
       disabled: busy,
-      onSelect: () => void runAction('refresh'),
+      onSelect: () => setReviewing(true),
     },
-    ...(origin.seeded ? [{
+    ...(state.manualEditing && origin.seeded ? [{
       label: 'Mark as ported',
       icon: Check,
       disabled: busy,
       onSelect: () => void runAction('clear-seeded'),
     }] : []),
-    'separator',
-    {
+    ...(state.manualEditing ? ['separator' as const, {
       label: 'Unlink Canvas origin',
       icon: Unlink,
       disabled: busy,
       onSelect: () => void runAction('unlink'),
-    },
+    }] : []),
   ];
 
+  return { items, dialog: reviewing && <OriginReview file={file} id={item.id} state={state} onClose={() => setReviewing(false)} /> };
+}
+
+export function OriginPill(props: Pick<Props, 'file' | 'item' | 'state'>) {
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const { items, dialog } = useOriginMenu(props);
+  const origin = props.item.origin;
+  if (!origin) return null;
   return (
     <>
-      <PlainButton
-        className={'code-origin-pill mono' + (origin.seeded ? ' is-seeded' : '') + (overlay ? ' is-overlay' : '')}
+      <Chip
+        icon={Sparkles}
+        className={'code-origin-pill' + (origin.seeded ? ' is-seeded' : '')}
         aria-haspopup="menu"
         aria-expanded={!!anchor}
-        title={origin.seeded ? `Seeded from ${origin.file} (rev ${origin.rev})` : `Origin: ${origin.file} (rev ${origin.rev})`}
+        title={origin.seeded ? `Starter code from ${origin.file} (rev ${origin.rev})` : `Origin: ${origin.file} (rev ${origin.rev})`}
         onClick={(e) => {
           e.stopPropagation();
           setAnchor(anchor ? null : e.currentTarget.getBoundingClientRect());
         }}
       >
-        <Sparkles size={11} strokeWidth={1.75} aria-hidden />
-        <span>{origin.seeded ? 'Seed' : sourceName}</span>
-      </PlainButton>
+        {origin.seeded ? 'Starter code' : stripDocumentSuffix(origin.file.split('/').pop() ?? origin.file)}
+      </Chip>
       {anchor && <Menu anchor={anchor} label="Canvas origin" onClose={() => setAnchor(null)} items={items} />}
+      {dialog}
     </>
   );
 }

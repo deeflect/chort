@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Scan, type LucideIcon } from 'lucide-react';
+import { IconTile } from '../../../ui/controls.tsx';
 import { bindSides, boundSides, tokenSides, expand, expandCss, foldCss, LONGHANDS, rawSides, readSidesCss, sideValue, simplest, tokens as parts, writeSides, type Family, type Mode, type Sides } from '../../../../inspect/box.ts';
 import { apply, type Ctx } from './context.ts';
 import { formatNumber, parseNumber } from './logic.ts';
@@ -52,8 +53,7 @@ export function useSides(ctx: Ctx, family: Family, lead: LucideIcon, label: stri
   const read1 = folded && folded.length <= (radius ? 1 : 2) ? folded.join(' ') : '';
   const summary = live && read1 && !read1.includes(' ') ? live : read1;
   const cycle = () => setMode(current === 'one' ? 'side' : 'one');
-  const toggle = <button type="button" className={`ins-split interactive${current !== 'one' ? ' is-pressed' : ''}`} aria-label={`${label} per ${radius ? 'corner' : 'side'}`}
-    aria-pressed={current !== 'one'} onClick={cycle}><Scan size={14} strokeWidth={1.5} aria-hidden /></button>;
+  const toggle = <IconTile icon={Scan} label={`${label} per ${radius ? 'corner' : 'side'}`} pressed={current !== 'one'} onClick={cycle} />;
   // One side or corner on every node, each keeping its own other sides.
   const edit = (key: number[], n: string) => apply(() => ({ updates: ctx.nodes.map((node, index) => {
     const own = writeSides([node], family, (read[index] ?? [n, n, n, n]).map((v, i) => key.includes(i) ? n : v) as Sides);

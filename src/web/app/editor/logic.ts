@@ -1,3 +1,4 @@
+import { projectPages } from '../../../shared/project-nav.ts';
 // Pure editor maths: camera, fit, layer rows, drop targets, resize. No DOM, so tests import it directly.
 import { BOARD_BACKGROUND, type NewNode, type Operation } from '../../../shared/ops.ts';
 import { isShadcnColorToken, isShadcnRadiusToken } from '../../../shared/tokens.ts';
@@ -6,6 +7,11 @@ import type { GlyphState } from '../ui/glyph/Glyph.tsx';
 
 export type Camera = { x: number; y: number; zoom: number };
 export type Rect = { x: number; y: number; width: number; height: number };
+// The area between two points of a comment drag, in whole px; a side never collapses below 1px.
+export function areaBetween(a: { x: number; y: number }, b: { x: number; y: number }): Rect {
+  const x = Math.round(Math.min(a.x, b.x)), y = Math.round(Math.min(a.y, b.y));
+  return { x, y, width: Math.max(1, Math.round(Math.max(a.x, b.x)) - x), height: Math.max(1, Math.round(Math.max(a.y, b.y)) - y) };
+}
 
 export const MIN_ZOOM = 0.02, MAX_ZOOM = 64;
 const STEPS = [0.02, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 4, 8, 16, 32, 64];
@@ -111,6 +117,12 @@ export function childrenOf(doc: Doc, parent: string, rev?: number): Node[] {
     return list ? [...list] : [];
   }
   return Object.values(doc.nodes).filter(node => node.parent === parent).sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
+}
+
+// These layers in the order the layers list shows them, whatever order they were picked in.
+export function inLayerOrder(doc: Doc, page: string, ids: readonly string[]): string[] {
+  const rows = flattenLayers(doc, page, new Set(Object.keys(doc.nodes))).map(row => row.node.id);
+  return [...ids].sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
 }
 
 // Every parent's children in childrenOf order, built in one pass (cached per revision when rev is known).
@@ -379,7 +391,8 @@ export function threads(doc: Doc): { open: Comment[]; resolved: Comment[] } {
   const all = Object.values(doc.comments).sort((a, b) => (b.messages[0]?.at ?? '').localeCompare(a.messages[0]?.at ?? '') || b.id.localeCompare(a.id));
   return { open: all.filter(comment => comment.status === 'open'), resolved: all.filter(comment => comment.status === 'resolved') };
 }
-export const openCount = (doc: Doc | null) => doc ? Object.values(doc.comments).filter(comment => comment.status === 'open').length : 0;
+// Open threads on one page, or on every page when page is undefined.
+export const openCount = (doc: Doc | null, page?: string | null) => doc ? Object.values(doc.comments).filter(comment => comment.status === 'open' && (page === undefined || pageOfNode(doc, comment.nodeId) === page)).length : 0;
 // "3 replies" under a pin's preview; '' when the thread has only its first message.
 export function replyLabel(comment: Comment): string {
   const count = Math.max(comment.messages.length - 1, 0);
@@ -545,7 +558,18 @@ export function clipboardImages<F extends { name: string; type: string }>(data: 
   const all = fromItems.length ? fromItems : data.files ? [...data.files] : [];
   return all.filter(isCommentImage);
 }
-const SVG_TEXT = /^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!doctype svg[^>]*>\s*)?<svg[\s>][\s\S]*<\/svg>\s*$/i;
+const SVG_XML_DECL = /^\s*(?:<\?xml[^>]*\?>\s*)?/i;
+const SVG_TAIL = /^(?:<!doctype svg[^>]*>\s*)?<svg[\s>][\s\S]*<\/svg>\s*$/i;
+function isSvgText(text: string): boolean {
+  let i = SVG_XML_DECL.exec(text)?.[0].length ?? 0;
+  while (text.startsWith('<!--', i)) {
+    const end = text.indexOf('-->', i + 4);
+    if (end < 0) return false;
+    i = end + 3;
+    while (i < text.length && /\s/.test(text[i]!)) i++;
+  }
+  return SVG_TAIL.test(i === 0 ? text : text.slice(i));
+}
 export type PastePlan<F> = { kind: 'internal' } | { kind: 'images'; files: F[] } | { kind: 'svg'; file?: F; svg?: string } | { kind: 'html'; html: string } | { kind: 'text'; text: string } | { kind: 'unsupported'; reason: string };
 // What a paste or drop brings, first match wins: our own live copy, image (and video) files, SVG, HTML, plain text.
 export function classifyPaste<F extends { name: string; type: string }>(data: { html: string; text: string; files: F[] }, internal: (mark: ClipMark) => boolean): PastePlan<F> | null {
@@ -555,7 +579,7 @@ export function classifyPaste<F extends { name: string; type: string }>(data: { 
   if (images.length) return { kind: 'images', files: images };
   const svg = data.files.find(file => file.type === 'image/svg+xml' || /\.svg$/i.test(file.name));
   if (svg) return { kind: 'svg', file: svg };
-  if (SVG_TEXT.test(data.text)) return { kind: 'svg', svg: data.text };
+  if (isSvgText(data.text)) return { kind: 'svg', svg: data.text };
   // Figma's own clipboard is a private binary inside HTML comments; only its Copy as SVG is readable.
   if (/data-(?:buffer|metadata)="<!--\(figma/.test(data.html)) return { kind: 'unsupported', reason: 'Figma layers paste as SVG: use Copy as SVG in Figma' };
   if (data.html.replace(/<!--[\s\S]*?-->|<meta[^>]*>/gi, '').trim()) return { kind: 'html', html: data.html };
@@ -609,7 +633,7 @@ export function isLocked(doc: Doc, id: string): boolean {
 export type Wheel = 'pan' | 'zoom';
 export type Background = 'dots' | 'grid' | 'none';
 export type Prefs = { pixelGrid: boolean; snap: boolean; deep: boolean; wheel: Wheel; nudge: [number, number]; comments: boolean; threads: ThreadFilter; background: Background; boardColor: string; rulers: boolean; guides: boolean; layoutGrids: boolean };
-export const DEFAULT_PREFS: Prefs = { pixelGrid: false, snap: true, deep: false, wheel: 'pan', nudge: [1, 10], comments: true, threads: { sort: 'newest', hidden: [], allPages: true, resolved: false }, background: 'dots', boardColor: BOARD_BACKGROUND, rulers: false, guides: true, layoutGrids: true };
+export const DEFAULT_PREFS: Prefs = { pixelGrid: false, snap: true, deep: false, wheel: 'pan', nudge: [1, 10], comments: true, threads: { sort: 'newest', hidden: [], scope: 'page', resolved: false }, background: 'dots', boardColor: BOARD_BACKGROUND, rulers: false, guides: true, layoutGrids: true };
 // A board colour is a 6-digit hex; returns it uppercased with '#', or null.
 export const hexColor = (text: string) => { const hex = text.trim().replace(/^#/, ''); return /^[0-9a-f]{6}$/i.test(hex) ? `#${hex.toUpperCase()}` : null; };
 export function readPrefs(raw: unknown): Prefs {
@@ -626,7 +650,8 @@ export function readPrefs(raw: unknown): Prefs {
     threads: {
       sort: threads.sort === 'oldest' || threads.sort === 'unresolved' ? threads.sort : base.sort,
       hidden: Array.isArray(threads.hidden) ? threads.hidden.filter((key): key is string => typeof key === 'string') : base.hidden,
-      allPages: typeof threads.allPages === 'boolean' ? threads.allPages : base.allPages,
+      // The old allPages key is ignored: true was a default saved with every view setting, not a choice.
+      scope: threads.scope === 'all' ? 'all' : base.scope,
       resolved: typeof threads.resolved === 'boolean' ? threads.resolved : base.resolved,
     },
   };
@@ -669,7 +694,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
   { group: 'View', items: [
     { label: 'Zoom in', keys: ['⌘+'] }, { label: 'Zoom out', keys: ['⌘−'] }, { label: 'Zoom to 100%', keys: ['⌘0'] },
     { label: 'Zoom to fit', keys: ['⇧1'] }, { label: 'Zoom to selection', keys: ['⇧2'] }, { label: 'Zoom at click', keys: ['Z', '⌥Z'] },
-    { label: 'Pan', keys: ['←↑→↓'] }, { label: 'Show comments', keys: ['⇧C'] }, { label: 'Rulers', keys: ['⇧R'] }, { label: 'Layout grids', keys: ['⇧G'] }, { label: 'Hide UI', keys: ['⌘\\', '⌘.'] },
+    { label: 'Pan', keys: ['←↑→↓'] }, { label: 'Previous page', keys: ['Page Up'] }, { label: 'Next page', keys: ['Page Down'] }, { label: 'Show comments', keys: ['⇧C'] }, { label: 'Rulers', keys: ['⇧R'] }, { label: 'Layout grids', keys: ['⇧G'] }, { label: 'Hide UI', keys: ['⌘\\', '⌘.'] },
     { label: 'Collapse layers', keys: ['⌥L'] }, { label: 'Settings', keys: ['⌘,'] }, { label: 'Keyboard shortcuts', keys: ['?'] },
   ] },
 ];
@@ -681,7 +706,7 @@ export function filterShortcuts(groups: ShortcutGroup[], query: string): Shortcu
 
 // Comments tab filter (per user, kept with the view settings). hidden lists author keys (authorKey) left out.
 export type ThreadSort = 'newest' | 'oldest' | 'unresolved';
-export type ThreadFilter = { sort: ThreadSort; hidden: string[]; allPages: boolean; resolved: boolean };
+export type ThreadFilter = { sort: ThreadSort; hidden: string[]; scope: 'page' | 'all'; resolved: boolean };
 export const authorKey = (actor: Actor) => `${actor.kind}:${actor.id}`;
 // Thread authors (first message), in order of first appearance.
 export function threadAuthors(doc: Doc): Actor[] {
@@ -697,7 +722,7 @@ export function filterThreads(doc: Doc, filter: ThreadFilter, query: string, pag
     const author = comment.messages[0]?.author;
     if (!filter.resolved && comment.status === 'resolved') return false;
     if (author && filter.hidden.includes(authorKey(author))) return false;
-    if (!filter.allPages && pageOfNode(doc, comment.nodeId) !== page) return false;
+    if (filter.scope !== 'all' && pageOfNode(doc, comment.nodeId) !== page) return false;
     return !q || nodeLabel(doc, comment.nodeId).toLowerCase().includes(q) || comment.messages.some(message => message.text.toLowerCase().includes(q));
   }).sort(filter.sort === 'oldest' ? (a, b) => -newest(a, b)
     : filter.sort === 'unresolved' ? (a, b) => Number(a.status === 'resolved') - Number(b.status === 'resolved') || newest(a, b) : newest);
@@ -706,11 +731,18 @@ export function filterThreads(doc: Doc, filter: ThreadFilter, query: string, pag
 // Pages list: pages and dividers in display order; the Archive page always last.
 export type PageItem = { kind: 'page'; page: Page } | { kind: 'divider'; id: string };
 export function pageItems(doc: Doc): PageItem[] {
-  return [...Object.values(doc.pages).map(page => ({ kind: 'page' as const, page, order: page.order, last: !!page.archive })), ...Object.values(doc.dividers).map(({ id, order }) => ({ kind: 'divider' as const, id, order, last: false }))]
-    .sort((a, b) => Number(a.last) - Number(b.last) || (a.order < b.order ? -1 : a.order > b.order ? 1 : 0)).map(({ order: _, last: __, ...item }) => item as PageItem);
+  return projectPages(doc).map(item => 'divider' in item
+    ? { kind: 'divider', id: item.divider }
+    : { kind: 'page', page: doc.pages[item.id] });
+}
+// The page before or after this one in the Pages list; null at either end.
+export function pageStep(doc: Doc, page: string, delta: 1 | -1): string | null {
+  const pages = pageItems(doc).flatMap(item => item.kind === 'page' ? [item.page.id] : []);
+  const index = pages.indexOf(page);
+  return index < 0 ? null : pages[index + delta] ?? null;
 }
 
-// Notes tab: the page note, then each board with a note on it or inside it (canvas order: left to right, then top to bottom),
+// Brief & notes: each board with a note on it or inside it (canvas order: left to right, then top to bottom),
 // its own note, then noted descendants in tree order.
 export type NoteBoard = { node: Node; layers: Node[] };
 const at = (node: Node, property: string) => Number.parseFloat([...node.styles].reverse().find(([name]) => name === property)?.[1] ?? '') || 0;
@@ -730,18 +762,12 @@ export function pageNotes(doc: Doc, page: string): NoteBoard[] {
   }
   return boards.sort((a, b) => at(a.node, 'left') - at(b.node, 'left') || at(a.node, 'top') - at(b.node, 'top'));
 }
-export function notesMarkdown(doc: Doc, page: string, boards = pageNotes(doc, page)): string {
-  const indent = (text: string) => text.replace(/\n/g, '\n  ');
-  const head = doc.pages[page] ? [`# ${doc.pages[page].name}`, ...doc.pages[page].note ? ['', doc.pages[page].note!] : []] : [];
-  const sections = boards.map(({ node, layers }) => [`## ${node.name}`, ...node.note ? [node.note] : [], ...layers.map(layer => `- **${layer.name}:** ${indent(layer.note!)}`)].join('\n'));
-  return [head.join('\n'), ...sections].filter(Boolean).join('\n\n') + '\n';
-}
 const itemId = (item: PageItem) => item.kind === 'page' ? item.page.id : item.id;
 // arrangePages args: a new divider right after the page, or the divider removed.
 export const addDividerArgs = (doc: Doc, pageId: string) => ({ order: pageItems(doc).flatMap(item => itemId(item) === pageId ? [pageId, { type: 'divider' as const }] : [itemId(item)]) });
 export const removeDividerArgs = (doc: Doc, id: string) => ({ order: pageItems(doc).map(itemId).filter(item => item !== id), removeDividerIds: [id] });
 
-// Theme tab: the ten token types of board 22. A token's type is its tokenMeta type, else its name prefix.
+// Theme tab: token types matching TAILWIND_TOKEN_NAMESPACE. A token's type is its tokenMeta type, else its name prefix.
 export const TOKEN_TYPES = [
   { type: 'color', label: 'Colour', prefix: '--color-', value: '#FFFFFF' },
   { type: 'spacing', label: 'Spacing', prefix: '--spacing-', value: '8px' },
@@ -753,14 +779,34 @@ export const TOKEN_TYPES = [
   { type: 'letterSpacing', label: 'Letter spacing', prefix: '--tracking-', value: '0em' },
   { type: 'shadow', label: 'Shadow', prefix: '--shadow-', value: '0 4px 12px #00000066' },
   { type: 'opacity', label: 'Opacity', prefix: '--opacity-', value: '50%' },
+  { type: 'breakpoint', label: 'Breakpoint', prefix: '--breakpoint-', value: '768px' },
+  { type: 'container', label: 'Container', prefix: '--container-', value: '1200px' },
 ] as const;
 export type TokenType = typeof TOKEN_TYPES[number]['type'] | 'other';
 // Longest prefix first, so --font-weight- wins over --font-.
 const BY_PREFIX = [...TOKEN_TYPES].sort((a, b) => b.prefix.length - a.prefix.length);
+const COLOR_TOKEN_VALUE = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(|transparent$|currentcolor$)/i;
+function resolveTokenValue(doc: Doc, name: string): string {
+  const seen = new Set<string>();
+  let current = name;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const value = (doc.tokens[current] ?? '').trim();
+    const ref = /^var\(\s*(--[a-zA-Z0-9_-]+)\s*\)$/.exec(value);
+    if (!ref || !Object.hasOwn(doc.tokens, ref[1])) return value;
+    current = ref[1];
+  }
+  return '';
+}
 export function tokenType(doc: Doc, name: string): TokenType {
   const meta = doc.tokenMeta[name]?.type;
-  return TOKEN_TYPES.find(item => item.type === meta)?.type
-    ?? BY_PREFIX.find(item => name.startsWith(item.prefix))?.type
+  const explicit = TOKEN_TYPES.find(item => item.type === meta)?.type;
+  if (explicit) return explicit;
+  if (name.endsWith('--line-height')) return 'lineHeight';
+  if (name.endsWith('--letter-spacing')) return 'letterSpacing';
+  if (name.endsWith('--font-weight')) return 'fontWeight';
+  if (name.startsWith('--text-') && COLOR_TOKEN_VALUE.test(resolveTokenValue(doc, name))) return 'color';
+  return BY_PREFIX.find(item => name.startsWith(item.prefix))?.type
     ?? (isShadcnColorToken(name) ? 'color' : isShadcnRadiusToken(name) ? 'radius' : 'other');
 }
 // The prefix hidden in the list and kept on rename: the type's prefix when the name has it, else "--".
@@ -796,7 +842,7 @@ export function newTokenName(doc: Doc, prefix: string): string {
 }
 
 // Live state of an agent turn: the footer word, the changed dots, the page colour.
-export const WORDS = { drawing: 'Drawing', reading: 'Reading', checking: 'Checking', waiting: 'Waiting', working: 'Working' };
+export const WORDS = { drawing: 'Drawing', reading: 'Reading', checking: 'Checking', waiting: 'Thinking', working: 'Working' };
 export const END_SHOWN = 5000, DOT_LIFE = 5 * 60_000;
 type Status = keyof typeof WORDS;
 
@@ -866,11 +912,14 @@ export function pageColor(value: string, tokens: Record<string, string>): string
   return value.trim();
 }
 
-// Labels on one 20px row: each box hides when it overlaps one kept before it, so the first in `boxes` wins.
-export function coveredLabels(boxes: { id: string; x: number; y: number; width: number }[]): Set<string> {
-  const kept: typeof boxes = [], hidden = new Set<string>();
-  for (const box of boxes) {
-    if (kept.some(other => box.x < other.x + other.width && other.x < box.x + box.width && Math.abs(box.y - other.y) < 20)) hidden.add(box.id);
+// Board labels sit 20px tall, 24px above their board (screen px). A label hides when it would lie on another board's artwork,
+// or overlaps a label kept before it, so the first in `boards` wins. `label` is the label's width.
+export function coveredLabels(boards: { id: string; x: number; y: number; width: number; height: number; label: number }[]): Set<string> {
+  const kept: typeof boards = [], hidden = new Set<string>();
+  for (const box of boards) {
+    const across = (x: number, width: number) => box.x < x + width && x < box.x + box.label;
+    if (boards.some(other => other !== box && across(other.x, other.width) && box.y - 24 < other.y + other.height && other.y < box.y - 4)
+      || kept.some(other => across(other.x, other.label) && Math.abs(box.y - other.y) < 20)) hidden.add(box.id);
     else kept.push(box);
   }
   return hidden;

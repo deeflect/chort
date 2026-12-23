@@ -269,19 +269,19 @@ function parseJsxExport(input: string): PaperExportResult {
 
   // 7. Convert self-closing dangerouslySetInnerHTML={{ __html: "..." }} into element inner HTML.
   source = source.replace(
-    /<([a-z][a-z0-9-]*)([^>]*?)\s+dangerouslySetInnerHTML=\{\{\s*__html\s*:\s*("(?:\\.|[^"])*"|'(?:\\.|[^'])*')\s*\}\}([^>]*?)\/>/gi,
-    (_m, tag: string, before: string, htmlLit: string, after: string) => `<${tag}${before}${after}>${unescapeJsString(htmlLit)}</${tag}>`,
+    /<([a-z][a-z0-9-]*)(?=\s)([^>]*?)\sdangerouslySetInnerHTML=\{\{\s*__html\s*:\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')\s*\}\}([^>]*?)\/>/gi,
+    (_m, tag: string, before: string, htmlLit: string, after: string) => `<${tag}${before.trimEnd()}${after}>${unescapeJsString(htmlLit)}</${tag}>`,
   );
 
   // 8. Convert JSX string literal attributes (e.g. id={"n1"}, data-name={"Hero"}, layer-name={"Hero"}, src={"..."}).
   source = source.replace(
-    /\b([a-zA-Z][a-zA-Z0-9:-]*)=\{\s*("(?:\\.|[^"])*"|'(?:\\.|[^'])*')\s*\}/g,
+    /\b([a-zA-Z][a-zA-Z0-9:-]*)=\{\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')\s*\}/g,
     (_m, attr: string, lit: string) => `${attr}="${escapeAttr(sanitizeAssetUrls(unescapeJsString(lit), warn))}"`,
   );
 
   // 9. Replace JSX text string expressions `>{"Hello"}<` with `>Hello<`.
   source = source.replace(
-    />\s*\{\s*("(?:\\.|[^"])*"|'(?:\\.|[^'])*')\s*\}\s*</g,
+    />\s*\{\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')\s*\}\s*</g,
     (_m, lit: string) => `>${escapeText(unescapeJsString(lit))}<`,
   );
 
@@ -522,9 +522,9 @@ export const MIGRATE_PAPER_GUIDE = `# Migrating a live Paper file to chort
 Use this sequence when connected to both the \`paper\` MCP and \`chort\` MCP:
 
 1. **Inventory the source file** — call Paper \`get_basic_info\` and \`get_tree_summary\` to list pages, artboards, dimensions, and fonts.
-2. **Migrate tokens & brief first** — extract any CSS custom properties (from styles or root nodes), write them with chort \`set_tokens\`, and record product/visual rules with \`set_brief\`.
-3. **Create matching pages** — call chort \`add_page\` for each Paper page so artboards land in the same structure.
-4. **Port artboards via JSX** — for each artboard, call Paper \`get_jsx\` with \`format: "inline-styles"\`, clean it with \`parsePaperExport\` (strips \`all: unset; display: block\` boilerplate and converts JSX styles to HTML), create the board via chort \`create_artboard\`, and write the tree via \`write_html\`.
-5. **Recover raster images & fills** — whenever \`parsePaperExport\` flags \`paper-asset:\` or \`paper-gen://\` URLs, fetch the image via Paper \`get_fill_image\` (or local asset) and attach it with chort \`set_image\`.
+2. **Migrate tokens & brief first** — extract any CSS custom properties (from styles or root nodes), write them with chort \`set_tokens\`, and record product/visual rules with \`set_notes\` (passing \`id: "brief"\`).
+3. **Create matching pages** — call chort \`create_page\` for each Paper page so artboards land in the same structure.
+4. **Port artboards via JSX** — for each artboard, call Paper \`get_jsx\` with \`format: "inline-styles"\` and pass it to chort \`import_paper\` (strips \`all: unset; display: block\` boilerplate and converts JSX styles to HTML), or build manually with \`create_artboard\` and \`write_html\`.
+5. **Recover raster images & fills** — whenever \`import_paper\` flags \`paper-asset:\` or \`paper-gen://\` URLs, fetch the image via Paper \`get_fill_image\` (or local asset) and attach it with chort \`set_image\`.
 6. **Verify visually** — capture both Paper \`get_screenshot\` and chort \`get_screenshot\`, run a diff check, and close any spacing, typography, or color deltas before marking the board migrated.
 `;

@@ -1,0 +1,21 @@
+/* The scrim centres its dialog and dims the app. */
+.dialog-scrim { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; align-items: center; justify-content: center; padding: var(--spacing-4); background: var(--color-scrim); }
+
+/* The panel and its parts: a 48 head, a body that scrolls when the window is short, a 64 foot. */
+.dialog { display: flex; flex-direction: column; width: var(--dialog-width-sm); max-width: 100%; max-height: 100%; border-radius: var(--radius-lg); background: var(--color-raised); box-shadow: var(--shadow-panel); outline: none; } /* exception: the dialog takes focus on open so Tab starts inside it */
+.dialog.is-md { width: var(--dialog-width-md); }
+.dialog.is-lg { width: var(--dialog-width-lg); }
+.dialog-form { display: contents; }
+.dialog-head { display: flex; align-items: center; flex: none; gap: var(--spacing-2); height: var(--container-header); padding: 0 var(--spacing-3) 0 var(--spacing-5); }
+.dialog-title { flex: 1; min-width: 0; margin: 0; color: var(--color-fg); font-size: var(--text-title); line-height: var(--leading-ui); font-weight: var(--font-weight-medium); }
+.dialog-body { display: flex; flex-direction: column; gap: var(--spacing-3); padding: var(--spacing-1) var(--spacing-5) var(--spacing-5); min-height: 0; overflow-y: auto; }
+.dialog-body > * { flex-shrink: 0; }
+.dialog-foot { display: flex; align-items: center; flex: none; gap: var(--spacing-2); height: var(--dialog-foot-height); padding: 0 var(--spacing-4) 0 var(--spacing-5); box-shadow: var(--shadow-divider-top); }
+.dialog-meta { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-3); font-size: var(--text-meta); line-height: var(--leading-meta); }
+.dialog-meta.is-error { color: var(--color-danger); }
+
+/* The scrim and panel fade in together, the panel settles from 0.97. */
+.dialog-scrim { transition: opacity var(--duration-fade) var(--ease); }
+.dialog-scrim > [role="dialog"] { transition: scale var(--duration-fade) var(--ease); }
+@starting-style { .dialog-scrim { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) { @starting-style { .dialog-scrim > [role="dialog"] { scale: 0.97; } } }

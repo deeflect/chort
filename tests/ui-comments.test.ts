@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { emptyDoc } from '../src/core/doc/migrate.ts';
 import type { Comment, Doc } from '../src/shared/types.ts';
-import { attachmentName, clipboardImages, DEFAULT_PREFS, filterThreads, isCommentImage, nodeLabel, openCount, pageOfNode, panIntoView, replyLabel, threadAuthors, threads } from '../src/web/app/editor/logic.ts';
+import { areaBetween, attachmentName, clipboardImages, DEFAULT_PREFS, filterThreads, isCommentImage, nodeLabel, openCount, pageOfNode, panIntoView, readPrefs, replyLabel, threadAuthors, threads } from '../src/web/app/editor/logic.ts';
 
 const you = { kind: 'human' as const, id: 'local', name: 'You' };
 const comment = (id: string, at: string, status: 'open' | 'resolved' = 'open'): Comment =>
@@ -34,7 +34,7 @@ describe('threads', () => {
     expect(nodeLabel(d, 'gone')).toBe('');
     const canvasDoc = doc([{ id: 'p', nodeId: 'p1', offset: { x: -120, y: 80 }, status: 'open', messages: [{ author: you, text: 'Canvas note', at: '2026-11-14T10:00:00Z' }] }]);
     expect(filterThreads(canvasDoc, DEFAULT_PREFS.threads, 'page', 'p1').map(c => c.id)).toEqual(['p']);
-    expect(filterThreads(canvasDoc, { ...DEFAULT_PREFS.threads, allPages: false }, '', 'p1').map(c => c.id)).toEqual(['p']);
+    expect(filterThreads(canvasDoc, { ...DEFAULT_PREFS.threads, scope: 'page' }, '', 'p1').map(c => c.id)).toEqual(['p']);
   });
   it('counts replies after the first message', () => {
     const reply = { author: you, text: 'r', at: '2026-11-14T10:00:00Z' };
@@ -77,9 +77,19 @@ describe('filterThreads', () => {
   it('filters by author, page and search', () => {
     expect(threadAuthors(d).map(a => a.id)).toEqual(['local', 'claude']);
     expect(ids(filterThreads(d, { ...base, hidden: ['agent:claude'] }, '', 'p1'))).toEqual(['a']);
-    expect(ids(filterThreads(d, { ...base, allPages: false }, '', 'other'))).toEqual([]);
+    expect(ids(filterThreads(d, { ...base, scope: 'page' }, '', 'other'))).toEqual([]);
     expect(ids(filterThreads(d, base, 'spacing', 'p1'))).toEqual(['c']);
     expect(ids(filterThreads(d, base, 'recipes', 'p1'))).toEqual(['c', 'a']);
+  });
+  it('scopes the list and the open count to the current page unless All pages was chosen', () => {
+    expect(ids(filterThreads(d, base, '', 'other'))).toEqual([]);
+    expect(ids(filterThreads(d, { ...base, scope: 'all' }, '', 'other'))).toEqual(['c', 'a']);
+    expect(openCount(d, 'p1')).toBe(2);
+    expect(openCount(d, 'other')).toBe(0);
+    expect(openCount(d)).toBe(2);
+    // The old allPages: true was a default saved with every view setting, so it reads as This page.
+    expect(readPrefs({ threads: { allPages: true, resolved: true } }).threads).toEqual({ ...base, scope: 'page', resolved: true });
+    expect(readPrefs({ threads: { scope: 'all' } }).threads.scope).toBe('all');
   });
 });
 
@@ -107,5 +117,12 @@ describe('comment clipboard images', () => {
     expect(attachmentName(f('   ', 'image/webp'))).toBe('pasted-image.webp');
     expect(attachmentName(f('shot.png', 'image/png'))).toBe('shot.png');
     expect(attachmentName(f('a'.repeat(250), 'image/png')).length).toBe(200);
+  });
+});
+
+describe('areaBetween', () => {
+  it('normalises a drag in any direction to whole px with at least 1px sides', () => {
+    expect(areaBetween({ x: 80.4, y: 40.6 }, { x: 20.2, y: 10 })).toEqual({ x: 20, y: 10, width: 60, height: 31 });
+    expect(areaBetween({ x: 5, y: 5 }, { x: 5.2, y: 5 })).toEqual({ x: 5, y: 5, width: 1, height: 1 });
   });
 });

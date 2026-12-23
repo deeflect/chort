@@ -1,7 +1,7 @@
 // The camera of each (file, page), on its own channel: panning and zooming never re-render the editor (useEditor).
 // - setCamera stores the value at once, so getCamera() (non-reactive, for handlers) is always current, and schedules
-//   one flush per frame. The flush writes the world transform and notifies useCamera() subscribers in the same rAF
-//   callback, so React commits the screen-space marks before that frame paints.
+//   one flush per frame. The flush writes the world transform, shifts pan-layers on pure pan without React re-renders,
+//   and notifies direct listeners + React subscribers in the same rAF callback.
 // - A page's first camera flushes at once, so the opening fit lands before the first paint.
 // - useHasCamera() re-renders only when a camera first exists (or the active file/page changes), not on every move.
 import { useSyncExternalStore } from 'react';
@@ -10,12 +10,32 @@ import { dotGrid, type Camera } from './logic.ts';
 
 const cameras = new Map<string, Camera>();
 const listeners = new Set<() => void>();
+const panListeners = new Set<() => void>();
+const frameListeners = new Set<(camera: Camera) => void>();
+const panLayers = new Map<HTMLElement, Camera>();
 let frame = 0;
+let settleTimer = 0;
+let moving = false;
+let committedKey: string | null = null;
+let committedZoom = NaN;
+let committedCam: Camera | null = null;
 let pageFor: (file: string) => string | null = () => null;
+let motionSink: ((zoom: number, moving: boolean) => void) | null = null;
 let easing: { key: string; to: Camera } | null = null;
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+const subscribePan = (listener: () => void) => { panListeners.add(listener); return () => { panListeners.delete(listener); }; };
 
 export function setPageResolver(fn: (file: string) => string | null): void { pageFor = fn; }
+export function setMotionSink(fn: ((zoom: number, moving: boolean) => void) | null): void { motionSink = fn; }
+export function onCamera(fn: (camera: Camera) => void): () => void {
+  frameListeners.add(fn);
+  return () => { frameListeners.delete(fn); };
+}
+export function registerPanLayer(el: HTMLElement, base: Camera): () => void {
+  panLayers.set(el, base);
+  el.style.transform = '';
+  return () => { panLayers.delete(el); };
+}
 
 function cameraKey(): string | null {
   const file = getUi().active;
@@ -34,6 +54,13 @@ export function getTargetCamera(): Camera | null {
   return key && easing?.key === key ? easing.to : getCamera();
 }
 
+function setMoving(next: boolean, zoom: number): void {
+  if (moving === next) return;
+  moving = next;
+  if ('willChange' in canvas.style) canvas.style.willChange = next ? 'transform' : '';
+  motionSink?.(zoom, next);
+}
+
 // Writes the active page's camera onto the world element; also called by the canvas on render (mount, file or page switch).
 export function applyCamera(): void {
   const camera = getCamera();
@@ -42,22 +69,45 @@ export function applyCamera(): void {
   // The dots layer's own inline styles only: a custom property here would restyle every board node each frame.
   const grid = dotGrid(camera);
   // Pan moves the layer (its 32px overhang covers one gap), so only a zoom repaints the pattern; 32 % gap puts a dot on the layer's screen origin.
-  dots.style.backgroundSize = `${grid.gap}px ${grid.gap}px`;
-  dots.style.backgroundPosition = `${32 % grid.gap}px ${32 % grid.gap}px`;
+  const size = `${grid.gap}px ${grid.gap}px`;
+  if (dots.style.backgroundSize !== size) {
+    dots.style.backgroundSize = size;
+    dots.style.backgroundPosition = `${32 % grid.gap}px ${32 % grid.gap}px`;
+  }
   dots.style.transform = `translate(${grid.x}px, ${grid.y}px)`;
 }
 
-function flush(): void {
+function commitPanLayers(): void {
+  const key = cameraKey(), camera = getCamera();
+  committedKey = key;
+  committedZoom = camera?.zoom ?? NaN;
+  committedCam = camera;
+  panListeners.forEach(listener => listener());
+}
+
+function flush(forceReact = false): void {
   frame = 0;
   applyCamera();
+  const key = cameraKey(), camera = getCamera();
+  if (camera) {
+    const purePan = !forceReact && key === committedKey && camera.zoom === committedZoom && panLayers.size > 0;
+    if (purePan) {
+      for (const [el, base] of panLayers) el.style.transform = `translate(${camera.x - base.x}px, ${camera.y - base.y}px)`;
+    } else {
+      committedKey = key;
+      committedZoom = camera.zoom;
+      committedCam = camera;
+      panListeners.forEach(listener => listener());
+    }
+    frameListeners.forEach(listener => listener(camera));
+  }
   listeners.forEach(listener => listener());
 }
 
 export function syncCamera(): void {
   cancelAnimationFrame(frame);
   frame = 0;
-  applyCamera();
-  listeners.forEach(listener => listener());
+  flush(true);
 }
 
 export function setCamera(camera: Camera, keepEase = false): void {
@@ -66,27 +116,61 @@ export function setCamera(camera: Camera, keepEase = false): void {
   if (!keepEase) easing = null;
   const first = !cameras.has(key);
   cameras.set(key, camera);
-  if (first) { cancelAnimationFrame(frame); flush(); }
-  else if (!frame) frame = requestAnimationFrame(flush);
+  if (first) {
+    cancelAnimationFrame(frame);
+    motionSink?.(camera.zoom, false);
+    flush(true);
+    return;
+  }
+  setMoving(true, camera.zoom);
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    settleTimer = 0;
+    const current = getCamera();
+    setMoving(false, current?.zoom ?? camera.zoom);
+    commitPanLayers();
+  }, 150) as unknown as number;
+  if (!frame) frame = requestAnimationFrame(() => flush(false));
 }
 
+export const getPanCamera = (): Camera | null => (cameraKey() === committedKey ? committedCam : null) ?? getCamera();
 export const useCamera = () => useSyncExternalStore(subscribe, getCamera);
+export const usePanCamera = () => useSyncExternalStore(subscribePan, getPanCamera);
 export const useHasCamera = () => useSyncExternalStore(subscribe, () => getCamera() !== null);
+export const useZoomPercent = () => useSyncExternalStore(subscribe, () => {
+  const camera = getCamera();
+  return camera ? Math.round(camera.zoom * 100) : null;
+});
 
-// Eases the active camera to `to` (ease-out cubic) over `ms`; 0 sets it at once. Any other camera write (a pan, a zoom)
-// ends the ease, so the person always wins.
+// Eases the active camera to `to` (ease-out cubic, geometric zoom) over `ms`; 0 sets it at once. Any other camera write
+// (a pan, a zoom) ends the ease, so the person always wins.
 export function easeCamera(to: Camera, ms: number): void {
   const from = getCamera(), key = cameraKey();
   if (!key || !from || !ms) { setCamera(to); return; }
   const start = performance.now();
   let last: Camera = from;
   easing = { key, to };
+  setMoving(true, from.zoom);
   const step = (now: number) => {
     if (cameraKey() !== key || getCamera() !== last) { if (easing?.key === key) easing = null; return; }
     const t = Math.min(1, (now - start) / ms), k = 1 - (1 - t) ** 3;
-    last = t < 1 ? { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k, zoom: from.zoom + (to.zoom - from.zoom) * k } : to;
-    setCamera(last, t < 1);
+    if (t < 1) {
+      const zoom = from.zoom > 0 && to.zoom > 0 ? from.zoom * (to.zoom / from.zoom) ** k : from.zoom + (to.zoom - from.zoom) * k;
+      const u = Math.abs(to.zoom - from.zoom) > 1e-6 ? (zoom - from.zoom) / (to.zoom - from.zoom) : k;
+      last = { x: from.x + (to.x - from.x) * u, y: from.y + (to.y - from.y) * u, zoom };
+    } else {
+      last = to;
+      easing = null;
+    }
+    cameras.set(key, last);
+    cancelAnimationFrame(frame);
+    flush(t >= 1);
     if (t < 1) requestAnimationFrame(step);
+    else {
+      clearTimeout(settleTimer);
+      settleTimer = 0;
+      setMoving(false, to.zoom);
+    }
   };
   requestAnimationFrame(step);
 }

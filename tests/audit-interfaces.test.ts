@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEvents } from '../src/core/events.ts';
@@ -130,13 +130,21 @@ test('#12 a cross-file component import carries its media (including token-backe
     const sourceEntry = await h.open.get(source), sourcePage = Object.keys(sourceEntry.store.snapshot().pages)[0];
     const photo = await h.assets.ingestBytes(png(3), h.files.path(source));
     const tokenBg = await h.assets.ingestBytes(png(4), h.files.path(source));
-    await sourceEntry.store.commit(human, 't', { name: 'setTokens', args: { set: { '--hero-bg': `url(${tokenBg.url})` } } });
+    await sourceEntry.store.commit(human, 't', { name: 'setTokens', args: { set: { '--hero-bg': `url(${tokenBg.url})`, '--ink': '#999999' } } });
     const main = (await sourceEntry.store.commit(human, 'h', { name: 'insertNodes', args: { parent: sourcePage, nodes: [{ type: 'frame', name: 'Avatar', styles: [['width', '40px'], ['background-image', 'var(--hero-bg)']], children: [{ type: 'image', name: 'Photo', styles: [], src: photo.url }] }] } })).created[0];
     await sourceEntry.store.commit(human, 'h', { name: 'createComponent', args: { id: main } });
+    const targetEntry = await h.open.get(target);
+    await targetEntry.store.commit(human, 'existing', { name: 'setTokens', args: { set: { '--ink': '#123456' } } });
+    const rev = targetEntry.store.rev;
+    expect((await h.api('files.importFrom', { file: target, sourceFile: source, tokens: true, components: true, preview: true })).body)
+      .toEqual({ componentsImported: 1, tokensImported: 1, tokensSkipped: 1, conflicts: ['--ink'] });
+    expect(targetEntry.store.rev).toBe(rev);
+    await expect(readFile(join(h.files.path(target), photo.url))).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await h.api('files.importFrom', { file: target, sourceFile: source, tokens: true, components: true })).body).toMatchObject({ componentsImported: 1, tokensImported: 1 });
     await h.open.unload(source); await h.open.unload(target);
     await rm(join(h.files.path(source), 'assets'), { recursive: true });
     const reopened = (await h.open.get(target)).store.snapshot();
+    expect(reopened.tokens['--ink']).toBe('#123456');
     const image = Object.values(reopened.nodes).find(node => node.name === 'Photo')!;
     const [, hash, ext] = /^assets\/([a-f0-9]{64})\.([a-z0-9]+)$/.exec(image.src!)!;
     expect([...await readFile((await h.assets.resolve(h.files.path(target), hash, ext)).path)]).toEqual([...png(3)]);

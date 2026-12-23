@@ -1,0 +1,32 @@
+.menu {
+  position: fixed; z-index: var(--z-menu); display: flex; flex-direction: column; min-width: 180px; max-width: 280px; padding: var(--spacing-1); /* menu width bounds */
+  max-height: calc(100dvh - var(--spacing-4)); overflow-y: auto; /* 8 from each window edge, as float.ts places it */
+  border-radius: var(--radius-lg); background: var(--color-raised); box-shadow: var(--shadow-panel);
+  outline: none; /* exception: focus sits on the menu for its keys; the highlighted row (is-active) shows where it is */
+}
+/* The highlight is is-active, which pointer and keyboard share, so :hover adds none (one highlighted row at a time). */
+.menu-row { display: flex; flex: none; align-items: center; gap: var(--spacing-2); height: var(--container-row); padding: 0 var(--spacing-1) 0 var(--spacing-2); border-radius: var(--radius-md); color: var(--color-fg);
+  --hover: transparent; --pressed: var(--color-surface); /* pressed dips below the raised menu */ }
+.menu-row.is-active { background: var(--color-chip); }
+.menu-row.is-active .menu-icon { color: var(--color-fg); }
+.menu-row.is-active .keycap { background: var(--color-raised); }
+.menu-icon { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-icon); color: var(--color-fg-2); }
+.menu-preview { align-items: center; justify-content: center; width: var(--container-icon); }
+.sample-line { width: var(--container-icon); border-top: calc(var(--line-width) * 2) solid currentColor; }
+.sample-line.is-double { border-top-width: calc(var(--line-width) * 3); } /* a double line needs 3px to show both lines */
+.sample-text { font-size: var(--text-meta); line-height: 1; } /* line-height 1: the sample sits centred in the icon slot */
+.sample-chip { width: var(--container-icon); height: var(--container-icon); border-radius: var(--radius-xs); box-shadow: var(--shadow-swatch); }
+.sample-box { width: var(--glyph-small); height: var(--glyph-small); border: var(--line-width) solid var(--color-line-strong); border-radius: var(--line-width); } /* 12px box and 1px corner: the sides read as lines, not a rounded chip */
+.sample-box.is-all { border-color: currentColor; }
+.sample-box.is-top { border-top-color: currentColor; }
+.sample-box.is-right { border-right-color: currentColor; }
+.sample-box.is-bottom { border-bottom-color: currentColor; }
+.sample-box.is-left { border-left-color: currentColor; }
+.menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-trail { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-tile); height: var(--container-tile); color: var(--color-fg-2); }
+.menu-row.is-active .menu-trail { color: var(--color-fg); }
+.menu-custom { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-control); flex: none; padding: 0 var(--spacing-1) 0 var(--spacing-2); color: var(--color-fg); }
+.menu-custom > :first-child { flex: 1; min-width: 0; }
+.menu-wide { width: 220px; max-width: none; } /* wide menu width */
+.menu .menu { width: 200px; } /* submenu width */
+.menu-separator { flex: none; height: 9px; margin: 0 calc(-1 * var(--spacing-1)); background: linear-gradient(var(--color-line), var(--color-line)) center / 100% var(--line-width) no-repeat; } /* off-scale: 9px separator box centres the hairline */

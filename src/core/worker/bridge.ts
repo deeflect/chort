@@ -1,23 +1,38 @@
 import type { Doc, Patch } from '../../shared/types.ts';
 import type { Box, WorkerBridge } from '../../shared/worker.ts';
 import { gotoWorker, launchBrowser } from './browser.ts';
-import { captureUrl, digestPage, snapshotPage } from './snapshot.ts';
+import { captureUrl, digestPage, snapshotPage, type BoardSnapshot } from './snapshot.ts';
 import { BROWSER_RECYCLE_CAPTURES } from '../../shared/config.ts';
-import { fontKey } from '../../shared/font-family.ts';
-import { isBoundary, mainOf, statesOf } from '../../shared/states.ts';
+import { fontKey, localFamilies } from '../../shared/font-family.ts';
+import { isBoundary, mainAt, mainOf, statesOf } from '../../shared/states.ts';
 import { checkVideo, encodeVideo, VIDEO_FPS, type VideoFormat } from '../export.ts';
 
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>['newPage']>>;
-type CaptureOptions = { maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string; theme?: string };
+type CaptureOptions = { width?: number; maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string; stateNodeId?: string; theme?: string };
 // The fonts a page needs change only with added nodes, tokens, or a node's fontKey fields; a resize, reorder or colour change keeps them.
 export const fontsMayChange = (previous: Doc, next: Doc, patches: Patch[]) => patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'themes' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : fontKey(previous.nodes[path[1]]) !== fontKey(next.nodes[path[1]])));
 
-function stateBoundary(doc: Doc, nodeId: string, state?: string): string {
-  let at = doc.nodes[nodeId];
+function stateBoundary(doc: Doc, nodeId: string, state?: string, target?: string): string {
+  const inside = (id: string) => {
+    for (let node = doc.nodes[id]; node; node = doc.nodes[node.parent]) if (node.id === nodeId) return true;
+    return false;
+  };
+  if (target && !inside(target)) throw Error('stateNodeId must be inside the captured node.');
+  let at = doc.nodes[target ?? nodeId];
   while (at && !isBoundary(doc.nodes, at)) at = doc.nodes[at.parent];
   if (state) {
     const main = at?.component ? at : at && mainOf(doc.nodes, at);
-    if (!main || !statesOf(doc.nodes, main.id).includes(state)) throw Error(`Unknown state: ${state} for ${nodeId}`);
+    if (!main && !target) {
+      const nodes = Object.values(doc.nodes);
+      const mains = new Set(state === 'default'
+        ? nodes.filter(n => n.component && statesOf(doc.nodes, n.id).length > 0).map(n => n.id)
+        : nodes.filter(n => Object.hasOwn(n.states ?? {}, state)).map(n => mainAt(doc.nodes, n.id)?.id));
+      mains.delete(undefined);
+      const matches = nodes.filter(n => mains.has(n.component ? n.id : mainOf(doc.nodes, n)?.id) && inside(n.id));
+      if (matches.length === 1) return matches[0].id;
+      if (state !== 'default' && matches.length > 1) throw Error(`Choose stateNodeId for ${state} on ${nodeId}: ${matches.slice(0,12).map(n=>n.id).join(', ')}`);
+    }
+    if (state !== 'default' && (!main || !statesOf(doc.nodes, main.id).includes(state))) throw Error(`Unknown state: ${state} for ${target ?? nodeId}`);
   }
   return at?.id ?? nodeId;
 }
@@ -44,9 +59,12 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
   }
   const browser = async () => {
     if (recycling) await recycling;
-    if (browserPromise) {
-      try { const existing = await browserPromise; if (existing.connected) return existing; }
+    const held = browserPromise;
+    if (held) {
+      try { const existing = await held; if (existing.connected) return existing; }
       catch { /* relaunch below */ }
+      // Another caller waiting on the same dead browser may have relaunched it already.
+      if (browserPromise && browserPromise !== held) return browserPromise;
     }
     browserPromise = (deps.launch ?? launchBrowser)();
     return browserPromise;
@@ -123,12 +141,17 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     let stagedDoc: Doc | undefined;
     let faces = '', publishedFaces = '';
     let opening: Promise<Page> | undefined;
+    let pageQueue: Promise<unknown> = Promise.resolve();
     const mountOptions = () => ({ assetPrefix: deps.assetPrefix?.(currentFile), fontFaces: faces });
     // Callers share one in-flight start, so a warm-up and the first write never open two pages.
     const ensure = () => opening ??= start().finally(() => { opening = undefined; });
-    async function run<T>(fn: (target: Page) => Promise<T>): Promise<T> {
-      if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
-      return withOp(async () => fn(await ensure()));
+    function run<T>(fn: (target: Page) => Promise<T>): Promise<T> {
+      const next = pageQueue.catch(() => {}).then(async () => {
+        if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
+        return withOp(async () => fn(await ensure()));
+      });
+      pageQueue = next;
+      return next;
     }
     async function start() {
       if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
@@ -203,6 +226,12 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
       async sanitizeMarkupBatch(items: Parameters<WorkerBridge['sanitizeMarkupBatch']>[0]) { return items.length ? run(page => page.evaluate(items => window.chortWorker.sanitizeMarkupBatch(items), items)) : {}; },
       async measure(ids: string[]) { return run(page => page.evaluate(ids => window.chortWorker.measure(ids), ids)); },
       async measureCanvas(ids: string[]) { return run(page => page.evaluate(ids => window.chortWorker.measureCanvas(ids), ids)); },
+      async standaloneHtml(id: string) {
+        return run(page => page.evaluate(async (file, board) => {
+          await document.fonts.ready;
+          return window.chortWorker.standaloneHtml(file, board);
+        }, currentFile, id));
+      },
       async computed(ids: string[]) { return run(page => page.evaluate(ids => window.chortWorker.computed(ids), ids)); },
       async textValues(ids: string[]) {
         return run(page => page.evaluate(ids => Object.fromEntries(ids.map(id => {
@@ -270,6 +299,8 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           if (wanted.size) {
             const session = await target.createCDPSession();
             try {
+              // CDP reads the last layout: unflushed nodes report no fonts and restyled ones their previous family.
+              await target.evaluate(() => void document.documentElement.offsetHeight);
               await session.send('DOM.enable'); await session.send('CSS.enable');
               const { root } = await session.send('DOM.getDocument', { depth: -1, pierce: true });
               type Tree = (typeof root);
@@ -296,14 +327,14 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           return target.evaluate((nodeId, fitAxes) => window.chortWorker.measureContent(nodeId, fitAxes), id, axes);
         });
       },
-      async captureSheet(nodeId: string, format: 'png' | 'jpg' | 'webp', scale = 1, entries: { label: string; state?: string; theme?: string }[], options: Pick<CaptureOptions, 'maxLongEdge' | 'region' | 'maxAspect'> = {}): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; missingMedia?: string[] }> {
+      async captureSheet(nodeId: string, format: 'png' | 'jpg' | 'webp', scale = 1, entries: { label: string; state?: string; theme?: string }[], options: Pick<CaptureOptions, 'width' | 'maxLongEdge' | 'region' | 'maxAspect' | 'stateNodeId'> = {}): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; missingMedia?: string[] }> {
         return withOp(async () => {
           if (!entries.length) throw Error('Contact sheet needs at least one state or theme');
           const missingMedia = new Set<string>();
           const tiles: { label: string; data: string; width: number; height: number }[] = [];
           const tileOptions = { ...(options.region ? { region: options.region } : {}), ...(options.maxAspect ? { maxAspect: options.maxAspect } : {}) };
           for (const entry of entries) {
-            const shot = await stage.capture(nodeId, 'png', scale, { ...tileOptions, ...(entry.state !== undefined ? { state: entry.state } : {}), ...(entry.theme !== undefined ? { theme: entry.theme } : {}) });
+            const shot = await stage.capture(nodeId, 'png', scale, { ...tileOptions, width: options.width, stateNodeId: options.stateNodeId, ...(entry.state !== undefined ? { state: entry.state } : {}), ...(entry.theme !== undefined ? { theme: entry.theme } : {}) });
             for (const id of shot.missingMedia ?? []) missingMedia.add(id);
             const box = shot.box && captureClip(shot.box, tileOptions);
             if (!box || box.width <= 0 || box.height <= 0) throw Error('Node has no rendered box');
@@ -358,21 +389,23 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
       async capture(nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale = 1, options: CaptureOptions = {}): Promise<{ bytes: Uint8Array; mime: string; box?: Box; fallback?: string[]; missingMedia?: string[] }> {
         return run(async target => {
           const doc = stagedDoc ?? published;
+          if (options.width !== undefined && !doc.pages[doc.nodes[nodeId]?.parent]) throw Error('Pass a board nodeId to preview a width.');
           const previewed = options.state !== undefined;
           const themed = options.theme !== undefined;
           try {
             if (previewed) {
               const targetState = options.state === 'default' ? undefined : options.state;
-              await target.evaluate((id, state) => window.chortWorker.previewState(id, state), stateBoundary(doc, nodeId, targetState), targetState);
+              await target.evaluate((id, state) => window.chortWorker.previewState(id, state), stateBoundary(doc, nodeId, options.state, options.stateNodeId), targetState);
             }
             if (themed) {
               const targetTheme = options.theme === 'default' ? undefined : options.theme;
               await target.evaluate((id, theme) => window.chortWorker.previewTheme(id, theme), nodeId, targetTheme);
             }
+            if (options.width !== undefined) await target.evaluate((id, width) => window.chortWorker.previewWidth(id,width), nodeId, options.width);
             await isolate(target, nodeId);
             const { box, fallback, missingMedia } = await prepare(target, nodeId, scale);
             if (format === 'svg') {
-              if (published.nodes[nodeId]?.type !== 'svg') throw Error('SVG export requires an SVG node');
+              if (doc.nodes[nodeId]?.type !== 'svg') throw Error('SVG export requires an SVG node');
               const svg = await target.evaluate((id, scale, width, height) => {
                 for (const host of document.querySelectorAll('[data-artboard-id]')) {
                   const node = host.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(id)}"]`);
@@ -414,6 +447,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             captureCount++;
             return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, box, ...(fallback.length ? { fallback } : {}), ...(missingMedia.length ? { missingMedia } : {}) };
           } finally {
+            if (options.width !== undefined) await target.evaluate(id => window.chortWorker.previewWidth(id), nodeId).catch(() => { /* page closed or crashed */ });
             if (previewed) await target.evaluate(() => window.chortWorker.previewState(null)).catch(() => { /* page closed or crashed */ });
             if (themed) await target.evaluate(() => window.chortWorker.previewTheme(null)).catch(() => { /* page closed or crashed */ });
             await reveal(target);
@@ -459,10 +493,10 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     get: (file: string) => pages.get(file),
     browserPid: async () => (await browserPromise)?.process()?.pid ?? null,
     recycle: () => recycleBrowser(),
-    snapshot: async (url: string, width: number) => withOp(async () => snapshotPage(await browser(), url, width)),
+    snapshot: async (url: string, width: number, board?: BoardSnapshot) => withOp(async () => snapshotPage(await browser(), url, width, board)),
     digest: async (url: string, width: number) => withOp(async () => digestPage(await browser(), url, width)),
     captureUrl: async (url: string, width: number, height?: number) => withOp(async () => captureUrl(await browser(), url, width, height)),
-    async captureDoc(file: string, doc: Doc, nodeId: string, scale = 1): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }> {
+    async captureDoc(file: string, doc: Doc, nodeId: string, scale = 1, options?: { withThumb?: boolean }): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; thumbnail?: Uint8Array }> {
       if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
       return withOp(async () => {
         const target = await (await browser()).newPage();
@@ -475,8 +509,9 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           await isolatePage(target, doc, nodeId);
           const { box } = await preparePage(target, nodeId, scale);
           const bytes = await shootBox(target, box, 'png', scale, {});
+          const thumbnail = options?.withThumb ? await shootBox(target, box, 'webp', 1, { maxLongEdge: 480, maxAspect: 10 / 16 }).catch(() => undefined) : undefined;
           captureCount++;
-          return { bytes, mime: 'image/png', width: Math.round(box.width * scale), height: Math.round(box.height * scale) };
+          return { bytes, mime: 'image/png', width: Math.round(box.width * scale), height: Math.round(box.height * scale), ...(thumbnail ? { thumbnail } : {}) };
         } finally {
           await target.close().catch(() => {});
         }
@@ -489,24 +524,17 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         await gotoWorker(target, `${deps.baseUrl}/worker.html`, { waitUntil: 'domcontentloaded' });
         const session = await target.createCDPSession();
         await session.send('Browser.grantPermissions', { origin: new URL(deps.baseUrl).origin, permissions: ['localFonts'] });
-        return await target.evaluate(async () => {
+        const faces = await target.evaluate(async () => {
           const query = (window as Window & { queryLocalFonts?: () => Promise<{ family: string; style: string }[]> }).queryLocalFonts;
           if (!query) return [];
           const fonts = await Promise.race([
             query(),
             new Promise<null>(resolve => setTimeout(() => resolve(null), 2_000)),
           ]);
-          if (!fonts) return [];
-          const families = new Map<string, { family: string; weights: number[]; styles: string[] }>();
-          for (const font of fonts) {
-            const entry = families.get(font.family) ?? { family: font.family, weights: [], styles: [] };
-            const weight = Number(font.style.match(/\b([1-9]00)\b/)?.[1] ?? 400);
-            if (!entry.weights.includes(weight)) entry.weights.push(weight);
-            if (!entry.styles.includes(font.style)) entry.styles.push(font.style);
-            families.set(font.family, entry);
-          }
-          return [...families.values()];
+          return fonts && fonts.map(({ family, style }) => ({ family, style }));
         });
+        if (!faces) throw Error('Listing the installed fonts timed out'); // asked again next time, like any other failure
+        return localFamilies(faces);
       } catch {
         localFontPromise = undefined;
         return [];

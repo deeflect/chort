@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
-import { ArrowDownToLine, ArrowRight, CalendarCheck, CircleHelp, Cloud, Folder, Info, Laptop, Lock, Terminal } from 'lucide-react';
+import { ArrowDownToLine, ArrowRight, CalendarCheck, Cloud, Folder, Info, Laptop, Lock, Terminal } from 'lucide-react';
 import { Footer, Nav } from './Chrome.tsx';
+import { release } from './fixtures.ts';
 import { GlyphMark } from './GlyphMark.tsx';
 import { href, links } from './links.ts';
 import { Ruler, Uncapped } from './Proof.tsx';
@@ -8,12 +9,12 @@ import { GitHubMark } from './ui.tsx';
 import './site.css';
 
 // /compare. Rival facts as of CHECKED; re-check the three pricing pages before changing a cell.
-export const CHECKED = '2026-12-10';
+export const CHECKED = '2026-12-15';
 const columns = ['chort', 'Paper', 'pen.dev', 'Figma MCP'];
 const rows: { label: string; short: string; cells: string[] }[] = [
   { label: 'Price', short: 'Price', cells: ['$0, open source under AGPL-3.0', 'Free, Pro $20 per editor a month', 'Free plan, Pro $16 per user a month', 'Starter free, Pro $16 a seat, AI spends credits'] },
-  { label: 'Agent calls', short: 'Agent calls', cells: ['Unlimited', '100 a week on Free', 'Sources differ on Free limits', 'Rate-limited on every plan'] },
-  { label: 'Agent can edit', short: 'Agent can edit', cells: ['Yes, local MCP', 'Yes, with Paper Desktop running', 'Yes, local MCP', 'Local MCP reads, edits go through gated remote MCP'] },
+  { label: 'Agent calls', short: 'Agent calls', cells: ['Unlimited', '100 a week on Free', 'Unlimited on 5 days a month on Free', 'Rate-limited on every plan'] },
+  { label: 'Agent can edit', short: 'Agent can edit', cells: ['Yes, local MCP', 'Yes, via Desktop or remote MCP (early access)', 'Yes, local MCP', 'Local MCP reads, edits go through gated remote MCP'] },
   { label: 'Design format', short: 'Format', cells: ['HTML, CSS and live React', 'HTML and CSS', '.pen JSON files', 'Figma files'] },
   { label: 'Where files live', short: 'Files', cells: ['~/Documents/chort on your Mac', "Paper's cloud", 'Your repo', "Figma's cloud"] },
 ];
@@ -43,7 +44,7 @@ export function ComparePage() {
         </nav>
         <h1>How chort compares</h1>
         <p>What each canvas costs, how often your agent can call it and where your files end up.</p>
-        <div className="cx-meta"><span><CalendarCheck size={12} strokeWidth={1.5} aria-hidden />Checked {CHECKED}</span><span>paper.design/pricing · pen.dev · figma.com/pricing</span></div>
+        <div className="cx-meta"><span><CalendarCheck size={12} strokeWidth={1.5} aria-hidden />Checked {CHECKED}</span><span><a href="https://paper.design/pricing">Paper pricing</a> · <a href="https://paper.design/docs/mcp">Paper MCP</a> · <a href="https://www.pen.dev/pricing">pen.dev pricing</a> · <a href="https://www.figma.com/pricing/">Figma pricing</a></span></div>
       </header>
 
       <section className="cx-module" aria-labelledby="cx-calls">
@@ -60,7 +61,7 @@ export function ComparePage() {
           </div>
           <div className="cx-row">
             <div className="cx-who"><span className="cx-name">pen.dev</span><span className="cx-price"><span className="wide-only">Free · </span>Pro $16/user/mo</span></div>
-            <div className="cx-track"><span className="cx-note">Sources differ on Free limits<CircleHelp className="narrow-only" size={12} strokeWidth={1.5} aria-hidden /></span><div className="cx-viz"><svg width="100%" height="2" aria-hidden><line x1="0" y1="1" x2="100%" y2="1" stroke="#5F5F63" strokeWidth="2" strokeDasharray="2 6" strokeLinecap="round" /></svg></div></div>
+            <div className="cx-track"><span className="cx-note">Free includes 5 agent days a month</span><div className="cx-viz"><svg width="100%" height="2" aria-hidden><line x1="0" y1="1" x2="100%" y2="1" stroke="#5F5F63" strokeWidth="2" strokeDasharray="2 6" strokeLinecap="round" /></svg></div></div>
           </div>
           <div className="cx-row cx-row-chort">
             <div className="cx-who"><span className="cx-name">chort</span><span className="cx-price">$0 · AGPL-3.0</span></div>
@@ -71,18 +72,19 @@ export function ComparePage() {
 
       <section className="cx-module" aria-labelledby="cx-where">
         <h2 id="cx-where">Where your agent and files live</h2>
+        <p className="cx-meta">The diagram shows Paper’s desktop connection. Its remote MCP also works with the desktop app closed.</p>
         <div className="cx-map wide-only">
           <div className="cx-zones"><span /><span><Laptop size={14} strokeWidth={1.5} aria-hidden />Your Mac</span><span className="cx-cloud"><Cloud size={14} strokeWidth={1.5} aria-hidden />Vendor cloud</span></div>
           <div className="cx-lane"><span className="cx-lane-name">chort</span><div className="cx-mac dots"><Node icon={icon.agent}>Agent</Node><Wire /><Node>Local MCP, edits</Node><Wire /><Node icon={icon.folder} mono>~/Documents/chort</Node></div><div className="cx-cloud" /></div>
           <div className="cx-lane"><span className="cx-lane-name">pen.dev</span><div className="cx-mac dots"><Node icon={icon.agent}>Agent</Node><Wire /><Node>Local MCP, edits</Node><Wire /><Node icon={icon.folder} mono>.pen in your repo</Node></div><div className="cx-cloud" /></div>
-          <div className="cx-lane"><span className="cx-lane-name">Paper</span><div className="cx-mac dots is-open"><Node icon={icon.agent}>Agent</Node><Wire /><Node>MCP via Paper Desktop</Node><Wire /></div><div className="cx-cloud"><i className="cx-stub" /><Node icon={icon.cloud}>Paper's cloud</Node></div></div>
+          <div className="cx-lane"><span className="cx-lane-name">Paper</span><div className="cx-mac dots is-open"><Node icon={icon.agent}>Agent</Node><Wire /><Node>Local MCP via Desktop</Node><Wire /></div><div className="cx-cloud"><i className="cx-stub" /><Node icon={icon.cloud}>Paper's cloud</Node></div></div>
           <div className="cx-lane is-tall"><span className="cx-lane-name">Figma MCP</span><div className="cx-mac dots is-open"><Node icon={icon.agent}>Agent</Node><span className="cx-wire cx-wire-said"><span>edits</span><span>the local MCP only reads</span></span></div><div className="cx-cloud"><i className="cx-stub" /><Node icon={icon.lock}>Remote MCP</Node><Wire /><Node icon={icon.cloud}>Figma's cloud</Node></div></div>
         </div>
         <div className="cx-map narrow-only">
           <div className="cx-zones"><span><Laptop size={14} strokeWidth={1.5} aria-hidden />Your Mac</span><span className="cx-cloud"><Cloud size={14} strokeWidth={1.5} aria-hidden />Vendor cloud</span></div>
           <div className="cx-lane"><div className="cx-mac dots"><span className="cx-lane-name">chort</span><Node icon={icon.agent}>Agent</Node><Drop /><Node>Local MCP, edits</Node><Drop /><Node icon={icon.folder} mono>~/Documents/chort</Node></div><div className="cx-cloud" /></div>
           <div className="cx-lane"><div className="cx-mac dots"><span className="cx-lane-name">pen.dev</span><Node icon={icon.agent}>Agent</Node><Drop /><Node>Local MCP, edits</Node><Drop /><Node icon={icon.folder} mono>.pen in your repo</Node></div><div className="cx-cloud" /></div>
-          <div className="cx-lane"><div className="cx-mac dots is-open"><span className="cx-lane-name">Paper</span><Node icon={icon.agent}>Agent</Node><Drop /><div className="cx-line"><Node>Paper Desktop MCP</Node><Wire /></div></div><div className="cx-cloud is-end"><div className="cx-line"><i className="cx-stub" /><Node icon={icon.cloud}>Paper's cloud</Node></div></div></div>
+          <div className="cx-lane"><div className="cx-mac dots is-open"><span className="cx-lane-name">Paper</span><Node icon={icon.agent}>Agent</Node><Drop /><div className="cx-line"><Node>Local MCP via Desktop</Node><Wire /></div></div><div className="cx-cloud is-end"><div className="cx-line"><i className="cx-stub" /><Node icon={icon.cloud}>Paper's cloud</Node></div></div></div>
           <div className="cx-lane"><div className="cx-mac dots is-open"><span className="cx-lane-name">Figma MCP</span><div className="cx-line"><Node icon={icon.agent}>Agent</Node><span className="cx-wire cx-wire-said"><span>edits</span></span></div><span className="cx-aside">The local MCP only reads</span></div><div className="cx-cloud is-stack"><div className="cx-line"><i className="cx-stub" /><Node icon={icon.lock}>Remote MCP</Node></div><Drop /><Node icon={icon.cloud}>Figma's cloud</Node></div></div>
         </div>
       </section>
@@ -118,7 +120,7 @@ export function ComparePage() {
             <a className="btn btn-veil" href={links.repo} target="_blank" rel="noreferrer"><GitHubMark />GitHub</a>
           </div>
         </div>
-        <p className="cx-close-band"><span>No account. No call limits.</span><span>v0.1.19 · macOS 14+ · Apple silicon</span></p>
+        <p className="cx-close-band"><span>No account. No call limits.</span><span>v{release.version} · macOS 14+ · Apple silicon</span></p>
       </section>
     </main>
     <Footer />

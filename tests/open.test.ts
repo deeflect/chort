@@ -135,6 +135,19 @@ describe('open documents', () => {
       const nextIdle = [...callbacks.values()][0]; callbacks.clear(); nextIdle();
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(open.list()).toEqual([]);
+      // Two tabs that start watching while the file is being unloaded are both still counted after it.
+      await open.get(file);
+      const unloading = open.unload(file);
+      open.retain(file); open.retain(file);
+      await unloading;
+      await open.get(file);
+      open.release(file);
+      for (const callback of [...callbacks.values()]) callback();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(open.list()).toContain(file);
+      open.release(file);
+      for (const callback of [...callbacks.values()]) callback();
+      await vi.waitFor(() => expect(open.list()).toEqual([]));
     } finally { await open.close(); await rm(root, { recursive: true, force: true }); }
   });
 

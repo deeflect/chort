@@ -53,7 +53,7 @@ async function installMockVite(dir: string) {
     "import { join } from 'node:path';",
     "export const version = '8.0.0';",
     "export const createLogger = () => ({ error() {} });",
-    "export async function createServer({ root, plugins }) {",
+    "export async function createServer({ root, plugins, cacheDir }) {",
     "  const fns = [], watchFns = [], invalidated = [], reloaded = [];",
     "  const cssMod = { id: join(root, 'tokens.css'), file: join(root, 'tokens.css') };",
     "  const virtualMods = new Map();",
@@ -67,7 +67,7 @@ async function installMockVite(dir: string) {
     "  const httpServer = http(async (req, res) => {",
     "    if (req.url === '/__test-state') {",
     "      res.writeHead(200, { 'content-type': 'application/json' });",
-    "      res.end(JSON.stringify({ invalidated, reloaded }));",
+    "      res.end(JSON.stringify({ invalidated, reloaded, cacheDir }));",
     "      return;",
     "    }",
     "    if (req.url?.startsWith('/__test-watch?')) {",
@@ -92,7 +92,7 @@ async function installMockVite(dir: string) {
     "    middlewares: { use(fn) { fns.push(fn); } },",
     "    watcher: { on(_ev, fn) { watchFns.push(fn); } },",
     "    ws: { on() {} },",
-    "    transformIndexHtml: async (_u, h) => h,",
+    "    transformIndexHtml: async (_u, h) => { if (h.includes('/__mount/')) throw Error('Cannot pre-transform a middleware URL as a file'); return h; },",
     "    listen: () => new Promise(r => httpServer.listen(0, '127.0.0.1', r)),",
     "    close: () => new Promise(r => httpServer.close(() => r())),",
     "  };",
@@ -120,6 +120,8 @@ it('invalidates CSS on file add/mount, invalidates virtual board modules on mani
     const started = (await app.api('code/start', { file })).body as { origin: string; boards: { id: string; url: string }[] };
     const bundle = new URL(started.boards[0].url).searchParams.get('bundle')!;
 
+    const html = await (await fetch(started.boards[0].url)).text();
+    expect(html).toContain(`src="/__mount/welcome.js?bundle=${bundle}`);
     // First mount registers virtual entry and invalidates local CSS (never node_modules CSS).
     const mount1 = await (await fetch(`${started.origin}/__mount/welcome.js?bundle=${bundle}`)).text();
     const virtualId = /import\("\/@id\/([^"]+)"\)/.exec(mount1)![1];
@@ -136,7 +138,9 @@ it('invalidates CSS on file add/mount, invalidates virtual board modules on mani
 
     // Adding a new .tsx file triggers reloadModule on tokens.css so Tailwind rescans new utilities.
     await fetch(`${started.origin}/__test-watch?event=add&path=sections/NewCard.tsx`);
-    const state = await (await fetch(`${started.origin}/__test-state`)).json() as { invalidated: string[]; reloaded: string[] };
+    const state = await (await fetch(`${started.origin}/__test-state`)).json() as { invalidated: string[]; reloaded: string[]; cacheDir?: string };
+    // The project's own dev server owns node_modules/.vite: sharing it makes each side serve the other stale dependencies.
+    expect(state.cacheDir).toBe('node_modules/.vite-chort');
     expect(state.invalidated).toContain(join(dir, 'tokens.css'));
     expect(state.invalidated).toContain('\0' + virtualId);
     expect(state.invalidated).not.toContain('nm');
@@ -168,8 +172,8 @@ it('normalizes absolute --file paths, exposes status/stop/restart, and returns c
     await installMockVite(abs);
     await app.api('code/trust', { file });
 
-    // Classic open rejects .chort-code with actionable CLI + MCP guidance while retaining code/open.
-    await expect(app.open.get(file)).rejects.toThrow(/chort code.*\?profile=code.*code\/open/);
+    // Draft open rejects .chort-code with actionable code_project, CLI, and MCP guidance.
+    await expect(app.open.get(file)).rejects.toThrow(/code_project.*chort code.*\?profile=code/);
 
     // Absolute --file with trailing slash works seamlessly.
     const boardsRes = await runCli(['code', 'boards', '--file', abs + '/', '--json']);
@@ -193,6 +197,53 @@ it('normalizes absolute --file paths, exposes status/stop/restart, and returns c
   } finally {
     await app.close();
   }
+});
+
+it('checks real Tab stops and dialog names, including portals and replayed states', async () => {
+  const server = createServer((_req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(`<!doctype html><html data-chort-ready="true"><style>
+      .action { opacity: 0; }
+      .row:hover .action, .fixed:focus-visible { opacity: 1; }
+      .fixed { transition: opacity 150ms 60ms; }
+      @media (min-width: 600px) { .wide { opacity: 1; } }
+    </style><body><div id="root">
+      <button id="start" onclick="document.getElementById('panel').hidden=false">Open</button>
+      <div class="row">
+        <a href="#edit" class="action wide" data-chort-src="row.tsx:2:1">Edit</a>
+        <a href="#save" class="action fixed" data-chort-src="ok.tsx:3:1">Save</a>
+      </div>
+      <div aria-hidden="true"><a href="#help" data-chort-src="row.tsx:4:1">Help</a></div>
+      <div style="opacity:0"><button data-chort-src="row.tsx:5:1">Remove</button></div>
+      <div inert aria-hidden="true"><button>Inert</button></div>
+      <button disabled class="action">Disabled</button>
+      <button tabindex="-1" class="action">Programmatic only</button>
+      <dialog>Closed</dialog>
+      <dialog open aria-labelledby="title"><h2 id="title">Settings</h2></dialog>
+      <div role="dialog" aria-label="Details"></div>
+      <div role="dialog" data-chort-src="row.tsx:6:1"><h2>Unnamed</h2></div>
+      <div role="dialog" data-chort-src="row.tsx:6:1"><h2>Repeated instance</h2></div>
+    </div><aside id="panel" hidden>
+      <dialog open aria-labelledby="missing" data-chort-src="panel.tsx:1:1">Discard?</dialog>
+      <button class="action" data-chort-src="panel.tsx:2:1">Discard</button>
+    </aside></body></html>`);
+  });
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+  try {
+    const url = new URL('http://127.0.0.1:' + (server.address() as AddressInfo).port);
+    await withReviewBrowser(async browser => {
+      const inspect = async (width: number, open: boolean) => {
+        const { findings, errors } = await reviewBoard(url, { width, height: 480 }, open ? [{ click: '#start' }] : [], undefined, browser);
+        expect(errors).toEqual([]);
+        const issues = findings.filter(f => ['invisible-focus', 'aria-hidden-focus', 'dialog-needs-name'].includes(f.rule));
+        expect(issues.every(f => f.heuristic)).toBe(true);
+        return issues.map(f => f.rule + ' ' + f.detail.split(' ')[0]).sort();
+      };
+      const common = ['aria-hidden-focus row.tsx:4:1', 'dialog-needs-name row.tsx:6:1', 'invisible-focus row.tsx:5:1'];
+      expect(await inspect(390, false)).toEqual([...common, 'invisible-focus row.tsx:2:1'].sort());
+      expect(await inspect(800, true)).toEqual([...common, 'dialog-needs-name panel.tsx:1:1', 'invisible-focus panel.tsx:2:1'].sort());
+    });
+  } finally { await new Promise<void>(r => server.close(() => r())); }
 });
 
 it('captures full-page screenshots, reports HTTP 4xx/5xx URL + body, and avoids heuristic false positives', async () => {
@@ -445,7 +496,7 @@ it('retries 504 Outdated Optimize Dep, prunes orphan board thumbs, refreshes thu
     expect(checked.indexOf('/__board/home@1440x900')).toBeLessThan(checked.indexOf('/__board/home@390x844'));
     expect(report.ok).toBe(false);
     expect(report.boards[0].findings).toEqual([{ rule: 'horizontal-overflow', detail: 'html (390x844)' }]);
-    expect(report.elements).toEqual([{ elementId: 'btn', errors: ['Element exploded'], findings: [] }]);
+    expect(report.elements).toMatchObject([{ elementId: 'btn', errors: ['Element exploded'], findings: [], runs: [{ width: 960, height: 320, errors: 1 }] }]);
   } finally {
     await code.close();
   }

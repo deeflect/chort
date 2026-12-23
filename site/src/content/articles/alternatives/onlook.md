@@ -23,7 +23,7 @@ Self-hosting from GitHub is free. The team's launch post on Hacker News says a p
 
 ### chort
 
-chort is a design canvas on your Mac that coding agents work on through MCP (Model Context Protocol). The agent writes a board with `write_html`, edits it with tools such as `update_styles` and `set_text_content`, and runs `check_design` to catch overflow, low contrast and tiny text without a screenshot. You pin comments on the canvas, and the agent reads the threads and resolves them. One undo reverts an agent's whole turn.
+chort is a design canvas on your Mac that coding agents work on through MCP (Model Context Protocol). The agent writes a board with `write_html`, edits it with tools such as `update_styles` and `set_text_content`, and runs `check_design` to catch overflow, low contrast and tiny text without a screenshot. You [pin comments on the canvas](/guides/design-feedback-ai-agent-comments), and the agent reads the threads and resolves them. One undo reverts an agent's whole turn.
 
 Boards are real HTML and CSS rendered by Chromium. Code (Beta) boards are live React 19 with Tailwind v4, and agents can export JSX, Tailwind classes or a shadcn handoff. Files are plain folders in ~/Documents/chort, so Git is the history. It is $0, open source under AGPL-3.0, with no account and no call limits. It runs on macOS with Apple silicon only.
 

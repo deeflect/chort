@@ -62,6 +62,20 @@ describe('local components', () => {
     validate(t.doc());
   });
 
+  it('moves a pin on a copy whose main layer was deleted to the instance, and back on undo', async () => {
+    const t = await setup(2);
+    const copy = t.part(t.roots[1], t.label);
+    await t.commit({ name: 'addComment', args: { nodeId: copy.id, offset: { x: 4, y: 5 }, author: human, text: 'Shorter', at: '2026-01-01T00:00:00Z' } });
+    const [id] = Object.keys(t.doc().comments);
+    const { notices } = await t.commit({ name: 'removeNodes', args: { ids: [t.label] } });
+    expect(t.doc().nodes[copy.id]).toBeUndefined();
+    expect(t.doc().comments[id]).toMatchObject({ nodeId: t.roots[1], offset: { x: 4, y: 5 } });
+    expect(notices).toContainEqual({ kind: 'commentsReanchored', comments: [{ id, nodeId: t.roots[1] }] });
+    validate(t.doc());
+    await t.store.undo();
+    expect(t.doc().comments[id].nodeId).toBe(copy.id);
+  });
+
   it('keeps a label override through a shared style edit on the main', async () => {
     const t = await setup();
     const copy = t.part(t.roots[0], t.label);
@@ -244,6 +258,22 @@ describe('local components', () => {
     expect(kids.some(n => n.source)).toBe(false);
     expect(kids.map(n => style(n, 'color'))).toContain('black');
     await expect(t.commit({ name: 'detachInstance', args: { ids: [t.part(t.roots[1], t.label).id] } })).rejects.toThrow('Not an instance root');
+  });
+
+  it('strips canvas position/left/top when instantiating a page-level component main into a flow frame', async () => {
+    const t = await setup(0);
+    await t.commit({ name: 'setStyles', args: { ids: [t.main], set: [['position', 'absolute'], ['left', '800px'], ['top', '40px'], ['padding', '16px']] } });
+    const flex = (await t.commit({ name: 'insertNodes', args: { parent: t.page, nodes: [{ type: 'frame', name: 'Row', styles: [['display', 'flex']] }] } })).created[0];
+    const inFlow = (await t.commit({ name: 'insertInstance', args: { component: t.main, parent: flex } })).created[0];
+    expect(style(t.doc().nodes[inFlow], 'position')).toBeUndefined();
+    expect(style(t.doc().nodes[inFlow], 'left')).toBeUndefined();
+    expect(style(t.doc().nodes[inFlow], 'top')).toBeUndefined();
+    expect(style(t.doc().nodes[inFlow], 'padding')).toBe('16px');
+    // Explicit positioning still works when requested, and page-level instances keep canvas coordinates.
+    const placed = (await t.commit({ name: 'insertInstance', args: { component: t.main, parent: flex, styles: { set: [['left', '12px']] } } })).created[0];
+    expect(style(t.doc().nodes[placed], 'left')).toBe('12px');
+    const onPage = (await t.commit({ name: 'insertInstance', args: { component: t.main, parent: t.page } })).created[0];
+    expect(style(t.doc().nodes[onPage], 'left')).toBe('800px');
   });
 
   // The editor's paste sends trees like NodeMenu's tree(): a main gives source ids, other nodes keep their links.
@@ -617,4 +647,39 @@ describe('component states', () => {
     expect(tailwind).toContain(`(${t.label}): content is not exported */}`); // both quote kinds: no className can hold it
     expect(tailwind).toContain(`(${t.label}): color is not exported */}`);
   });
+});
+
+it('keeps exposed properties on the main and preserves overridden values through rename and reset', async () => {
+  const t = await setup(2);
+  const label = t.label, copy = t.part(t.roots[0], label).id;
+  const define = (id: string, name: string | null) => t.commit(parseOperation('setComponentProperty', { id, name }, human));
+  await expect(define(copy, 'Label')).rejects.toThrow(/main component/);
+  await expect(define(t.icon, 'Icon')).rejects.toThrow(/text or an icon/);
+  await define(label, ' Label ');
+  expect(t.doc().nodes[label].propertyName).toBe('Label');
+  expect(t.doc().nodes[copy].propertyName).toBeUndefined();
+  const { created: [icon] } = await t.commit({ name: 'insertNodes', args: { parent: t.main, nodes: [{ type: 'svg', name: 'Plus', svg: '<svg/>', styles: [] }] } });
+  await expect(define(icon, 'label')).rejects.toThrow(/already in use/);
+  await define(icon, 'Icon');
+  await t.commit({ name: 'setText', args: { id: copy, text: 'Checkout' } });
+  await define(label, 'Caption');
+  await t.commit({ name: 'setText', args: { id: label, text: 'Get started' } });
+  expect(t.doc().nodes[copy].text).toBe('Checkout');
+  expect(t.part(t.roots[1], label).text).toBe('Get started');
+  await t.commit({ name: 'resetOverrides', args: { id: copy, keys: ['@text'] } });
+  expect(t.doc().nodes[copy].text).toBe('Get started');
+  await define(label, null);
+  expect(t.doc().nodes[label].propertyName).toBeUndefined();
+  validate(t.doc());
+});
+
+it('gives an exposed layer the next free name when it arrives in a main already using its name', async () => {
+  const t = await setup(1);
+  const { created: [card, title] } = await t.commit({ name: 'insertNodes', args: { parent: t.page, nodes: [{ type: 'frame', name: 'Card', styles: [], children: [{ type: 'text', name: 'Title', styles: [], text: 'Hi' }] }] } });
+  await t.commit({ name: 'createComponent', args: { id: card } });
+  for (const id of [title, t.label]) await t.commit({ name: 'setComponentProperty', args: { id, name: 'Label' } });
+  await t.commit({ name: 'moveNodes', args: { ids: [title], parent: t.main } });
+  expect(t.doc().nodes[t.label].propertyName).toBe('Label');
+  expect(t.doc().nodes[title].propertyName).toBe('Label 2');
+  validate(t.doc());
 });

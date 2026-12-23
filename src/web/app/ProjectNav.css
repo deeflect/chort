@@ -1,0 +1,30 @@
+.project-icon { flex: none; width: var(--container-icon); color: var(--color-fg-2); }
+.code-file:has(.project-icon) .code-file-btn { margin-left: calc(-1 * var(--spacing-1)); gap: var(--spacing-2); }
+.project-nav { flex: none; max-height: 60%; overflow: auto; padding: var(--spacing-2); box-shadow: var(--shadow-divider); }
+.code-left[data-linked] .project-nav { max-height: calc((100% - 2 * var(--container-header)) * .6); }
+.code-left[data-linked] .code-footer { height: var(--container-header); }
+.project-nav .project-draft, .project-nav .project-code { position: relative; padding: 0; max-height: none; box-shadow: none; }
+.project-nav .project-code { margin-top: var(--spacing-2); }
+.project-nav .code-system-nav { padding: 0; box-shadow: none; }
+.project-heading, .project-nav .section-title, .project-nav + .layers-section .section-title,
+.project-nav + .code-index .code-token-head {
+  font-size: var(--text-meta); font-weight: var(--font-weight-medium); color: var(--color-fg-2);
+}
+.project-heading { display: flex; align-items: center; justify-content: space-between; height: var(--container-row); padding-left: var(--spacing-2); }
+.project-outline { margin: var(--spacing-2) var(--spacing-2) 0; }
+.project-pages, .project-flows { max-height: calc(4 * var(--container-row)); overflow: auto; }
+.project-pages [role=separator] {
+  height: calc(var(--spacing-4) + var(--line-width)); margin: 0 var(--spacing-2);
+  background: linear-gradient(var(--color-line), var(--color-line)) center / 100% var(--line-width) no-repeat;
+}
+.project-nav .page-row.is-selected { box-shadow: none; }
+.project-issues { flex: none; width: var(--container-dot); height: var(--container-dot); background: var(--color-warn); border-radius: var(--radius-pill); }
+.project-nav + .code-index .code-token-head { padding-left: var(--spacing-2); }
+.project-nav + .code-index .code-index-group > .code-token-head > svg { display: none; }
+.project-nav + .code-index .code-index-item { padding-left: var(--spacing-2); }
+.project-nav + .code-index .code-index-item > svg { width: var(--container-icon); }
+.project-nav + .code-scroll .code-layer.is-artboard:not(:hover) { background: none; box-shadow: none; color: var(--color-fg-2); }
+.project-nav + .layers-section .layer.is-artboard:not(.is-selected) { color: var(--color-fg-2); }
+.project-nav + .layers-section .layer-icon, .project-nav + .code-scroll .code-layer-icon { margin-left: var(--spacing-2); width: var(--container-icon); color: inherit; }
+.project-width { margin-left: var(--spacing-2); color: var(--color-fg-2); font-size: var(--text-meta); font-variant-numeric: tabular-nums; }
+.layer:hover .project-width, .layer:focus-visible .project-width { display: none; }

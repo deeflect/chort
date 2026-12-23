@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { createApplication } from '../src/core/main.ts';
-import { diffBoardPng } from '../src/core/code/drift.ts';
+import type { CodeMethods, ReviewResult } from '../src/shared/code.ts';
+import { comparePort, diffBoardPng } from '../src/core/code/drift.ts';
+import { crop } from '../src/core/code/impact.ts';
 import { stitchMatrix } from '../src/core/worker/code-board.ts';
 import { createServer, type AddressInfo } from 'node:net';
 import { execFile } from 'node:child_process';
@@ -33,6 +35,26 @@ it('diffBoardPng reports 0% for identical, small drift and a tight worst region 
   expect(heavy.worstRegion).toEqual({ x: 20, y: 30, width: 50, height: 40 });
   // Size mismatch pads to the larger canvas, so the extra area counts as drift.
   expect(diffBoardPng(png(100, 50), png(100, 100)).worstRegion).toEqual({ x: 0, y: 50, width: 100, height: 50 });
+});
+
+it('blocks at 15% and leaves smaller differences advisory', () => {
+  const base = Buffer.from(png(1000, 100));
+  for (const [width, diffPct, heuristic] of [[149, 14.9, true], [150, 15, false]] as const) {
+    const result: ReviewResult = { errors: [], findings: [] };
+    comparePort(result, { file: 'Draft.chort', rev: 1, nodeId: 'n1' }, base, png(1000, 100, { x: 0, y: 0, width, height: 100 }));
+    expect(result.portDrift?.diffPct).toBe(diffPct);
+    expect(result.findings[0].heuristic).toBe(heuristic);
+  }
+});
+
+it('keeps a changed pixel in wide, sparse crops even when the percentage rounds to zero', () => {
+  const reference = Buffer.from(png(1000, 500));
+  const src = PNG.sync.read(reference);
+  for (const pixel of [src.width - 1, (src.height - 1) * src.width]) src.data.fill(0, pixel * 4, pixel * 4 + 3);
+  const actual = PNG.sync.write(src);
+  const diff = diffBoardPng(reference, actual);
+  expect(diff).toMatchObject({ diffPixels: 2, diffPct: 0 });
+  expect(crop(actual, diff.worstRegion!, diff.firstChangedX)).not.toBe(crop(reference, diff.worstRegion!, diff.firstChangedX));
 });
 
 it('stitchMatrix lays tiles in a labelled grid as PNG or WebP', async () => {
@@ -122,8 +144,11 @@ it('retains port evidence after completion, scopes acceptance to both images, an
   await writeFile(join(dir, 'chort.json'), JSON.stringify(manifest));
   await mkdir(packet, { recursive: true });
   await writeFile(join(dir, 'tsconfig.json'), JSON.stringify({ files: ['motion.ts'], compilerOptions: { skipLibCheck: true } }));
+  await mkdir(join(dir, 'node_modules/oxlint/bin'), { recursive: true });
+  await writeFile(join(dir, 'node_modules/oxlint/bin/oxlint'), '');
   let changeDuringRender = false;
   let fillWidth = 960;
+  const renders: string[] = [];
   const ref = join(packet, 'screenshot.png');
   await writeFile(ref, png(960, 640));
   await app.api('code/trust', { file });
@@ -132,6 +157,7 @@ it('retains port evidence after completion, scopes acceptance to both images, an
     files: app.files, state: app.state, open: () => app.open, assets: app.assets, template: join(process.cwd(), 'templates/code'), parents: [],
     runtime: { start: async () => ({ origin: 'http://127.0.0.1:49999', bundle: 'b' }), status: () => ({ running: true }), close: async () => {} } as never,
     reviewBoard: async (url, view, steps, format) => {
+      renders.push(url.pathname + '@' + view.width);
       if (changeDuringRender) {
         changeDuringRender = false;
         await writeFile(join(dir, 'motion.ts'), 'export const changed = true;');
@@ -149,11 +175,43 @@ it('retains port evidence after completion, scopes acceptance to both images, an
   try {
     await expect(runCli(process.execPath, [join(process.cwd(), 'bin/chort.mjs'), 'code', 'origin', 'welcome', '--accept-drift', '', '--note', 'empty', '--file', file], { env: { ...process.env, CHORT_PORT: String(app.port) } })).rejects.toThrow();
     expect(JSON.parse(await readFile(join(dir, 'chort.json'), 'utf8')).boards[0].origin.seeded).toBe(true);
+    // A bare origin command used to mark the board ported; now it only reads and fails loudly while it is Starter code.
+    await expect(runCli(process.execPath, [join(process.cwd(), 'bin/chort.mjs'), 'code', 'origin', 'welcome', '--file', file], { env: { ...process.env, CHORT_PORT: String(app.port) } })).rejects.toThrow(/still Starter code[\s\S]*--done/);
+    expect(JSON.parse(await readFile(join(dir, 'chort.json'), 'utf8')).boards[0].origin.seeded).toBe(true);
+    await expect(runCli(process.execPath, [join(process.cwd(), 'bin/chort.mjs'), 'code', 'origin', 'welcome', '--request', '0', '--file', file], { env: { ...process.env, CHORT_PORT: String(app.port) } })).rejects.toThrow(/--review token/);
     await service.call('origin', { file, id: 'welcome', action: 'clear-seeded' });
-    const check = async (args = {}) => service.call('check', { file, ...args }) as Promise<import('../src/shared/code.ts').CodeMethods['code/check']['result']>;
+    const check = async (args = {}) => service.call('check', { file, ...args }) as Promise<CodeMethods['code/check']['result']>;
     const initial = await check();
     expect(initial).toMatchObject({ ok: false, scope: 'quick', boards: [{ portDrift: { diffPct: 100 } }] });
     const accept = { fingerprint: initial.boards[0].portDrift!.fingerprint, reason: 'Approved new surface' };
+    const request = { file, id: 'welcome', rev: initial.rev, fingerprint: accept.fingerprint };
+    fillWidth = 96;
+    await expect(service.call('origin', { ...request, action: 'accept-drift', accept })).rejects.toThrow(/run checks again/i);
+    await expect(service.call('drift', request)).rejects.toThrow(/run checks again/i);
+    const small = await check();
+    expect(small).toMatchObject({ ok: true, boards: [{ portDrift: { diffPct: 10 } }] });
+    expect(JSON.stringify(small)).not.toContain('data:image');
+    const advisory = { ...request, fingerprint: small.boards[0].portDrift!.fingerprint };
+    renders.length = 0;
+    const detail = await service.call('drift', advisory) as CodeMethods['code/drift']['result'];
+    const decode = (data: string) => PNG.sync.read(Buffer.from(data.split(',')[1], 'base64'));
+    expect(decode(detail.draft)).toMatchObject({ width: 960, height: 640 });
+    expect(decode(detail.implementation).data[0]).toBe(0);
+    expect(decode(detail.draftCrop)).toMatchObject({ width: 120, height: 360 });
+    expect(decode(detail.draftCrop).data[0]).toBe(255);
+    expect(decode(detail.implementationCrop).data[0]).toBe(0);
+    const acceptSmall = { fingerprint: advisory.fingerprint, reason: 'Intentional inset' };
+    await expect(service.call('origin', { ...advisory, action: 'accept-drift', accept: { ...acceptSmall, reason: '   ' } })).rejects.toThrow();
+    await service.call('origin', { ...advisory, action: 'accept-drift', accept: acceptSmall });
+    expect(renders).toEqual(['/__board/welcome@960', '/__board/welcome@960']);
+    expect(await check()).toMatchObject({ ok: true, boards: [{ portDrift: { accepted: acceptSmall.reason } }] });
+    fillWidth = 960;
+    const blocking = await check();
+    expect(blocking.ok).toBe(false);
+    await expect(service.call('drift', request)).rejects.toThrow(/run checks again/i);
+    const current = { ...request, rev: blocking.rev };
+    expect(await service.call('drift', current)).toMatchObject({ draftCrop: expect.stringMatching(/^data:image/), implementationCrop: expect.stringMatching(/^data:image/) });
+    await expect(service.call('origin', { file, id: 'welcome', rev: initial.rev, action: 'accept-drift', accept })).rejects.toThrow(/run checks again/i);
     await service.call('origin', { file, id: 'welcome', action: 'accept-drift', accept });
     expect(await check()).toMatchObject({ ok: true, boards: [{ portDrift: { accepted: accept.reason } }] });
     fillWidth = 900;
@@ -161,9 +219,19 @@ it('retains port evidence after completion, scopes acceptance to both images, an
     fillWidth = 960;
     const full = await check({ final: true });
     expect(full.ok).toBe(false);
+    expect(full.boards[0].portDrift?.accepted).toBe(accept.reason);
+    expect(full.boards[0]).toMatchObject({ skippedStates: [], runs: [
+      { width: 960, height: 640, reference: true, errors: 0 },
+      { width: 390, height: 640, errors: 0 },
+      { width: 960, height: 640, state: 'hover', errors: 1 },
+      { width: 390, height: 640, state: 'hover', errors: 1 },
+    ] });
+    expect(full.boards[0].runs.filter(run => run.reference)).toHaveLength(1);
+    expect(initial.boards[0].skippedStates).toEqual(['hover']);
     expect(full.boards[0].errors).toEqual(['[hover 960x640] broken hover', '[hover 390x640] broken hover']);
     await expect(check({ final: true, width: 320 })).rejects.toThrow(/final/i);
     await writeFile(ref, png(960, 640, { x: 0, y: 0, width: 80, height: 80 }));
+    await expect(service.call('origin', { file, id: 'welcome', rev: full.rev, action: 'accept-drift', accept })).rejects.toThrow(/run checks again/i);
     expect((await check()).ok).toBe(false);
     await writeFile(ref, 'no image');
     expect((await check()).boards[0].errors.join()).toMatch(/reference/i);
@@ -174,10 +242,21 @@ it('retains port evidence after completion, scopes acceptance to both images, an
     manifest.system = { elements: [{ ...item, id: 'cta' }], components: [{ ...item, id: 'bar', widths: [640, 390] }] };
     await writeFile(join(dir, 'chort.json'), JSON.stringify(manifest));
     await writeFile(ref, png(140, 44));
-    expect(await check({ final: true })).toMatchObject({
+    const system = await check({ final: true });
+    expect(system).toMatchObject({
       elements: [{ elementId: 'cta', errors: ['[hover 960x320] broken hover'], portDrift: { diffPct: 100 } }],
       components: [{ componentId: 'bar', errors: ['[hover 640x320] broken hover', '[hover 390x320] broken hover'], portDrift: { diffPct: 100 } }],
     });
+    expect(await service.call('capture', { file, boardId: 'cta', reference: true, inline: true })).toMatchObject({
+      viewport: { width: 140, height: 44 }, steps: [], data: expect.any(String),
+    });
+    renders.length = 0;
+    const element = { file, id: 'cta', rev: system.rev, fingerprint: system.elements![0].portDrift!.fingerprint };
+    await service.call('drift', element);
+    changeDuringRender = true;
+    await expect(service.call('origin', { ...element, action: 'accept-drift', accept: { fingerprint: element.fingerprint, reason: 'Updated CTA' } })).rejects.toThrow(/run checks again/i);
+    expect(renders).toEqual(['/__element/cta@140', '/__element/cta@140']);
+    expect(JSON.parse(await readFile(join(dir, 'chort.json'), 'utf8')).system.elements[0].origin.acceptedDrift).toBeUndefined();
     changeDuringRender = true;
     await expect(check()).rejects.toThrow('Project changed');
   } finally { await service.close(); }

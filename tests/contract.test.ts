@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { createMcp } from '../src/core/mcp.ts';
+import { projectTool } from '../src/core/code/workflow.ts';
+import { codeTools } from '../src/core/code/profile.ts';
 import { createEvents } from '../src/core/events.ts';
 import { createWorkspaceState } from '../src/core/workspace/state.ts';
 import { createFiles } from '../src/core/workspace/files.ts';
@@ -92,6 +94,7 @@ test('every tool example runs against the fixture', async () => {
     const f = await fixture();
     // The component and image examples need a main, an instance, and an image: n4 becomes a component, n6 an instance of it, and n7 an image.
     await f.entry.store.commit(human, 'h', { name: 'batch', args: { operations: [{ name: 'createComponent', args: { id: 'n4' } }, { name: 'insertInstance', args: { component: 'n4', parent: 'n2' } }, { name: 'insertNodes', args: { parent: 'n2', nodes: [{ type: 'image', name: 'Photo', styles: [['width', '100px'], ['height', '100px']], src: '' }] } }] } });
+    if (['update_styles', 'set_text_content', 'set_image', 'move_nodes', 'delete_nodes'].includes(name)) await f.call('get_node_info', { nodeIds: ['n2', 'n3', 'n4', 'n7'] });
     await expect(f.call(name, examples[name]), name).resolves.toMatchObject({ text: expect.any(String) });
     await f.close();
   }
@@ -106,7 +109,7 @@ test('wrong calls name the bad path, the accepted keys and a working example, an
     ['rename_nodes', { updates: [{ id: 'n3', name: 'Headline' }] }, '- updates[0].id: unknown key; use "nodeId" (string).'],
     ['rename_nodes', { nodeIds: ['n3'], name: 'Headline' }, '- nodeIds: unknown key; it belongs inside each item of "updates" as "nodeId"'],
     ['find_nodes', { query: 'Title', artboardId: 'n2' }, '- artboardId: unknown key; use "nodeId" (string).'],
-    ['find_nodes', { text: 'Title' }, '- text: unknown key; use "textValue"'],
+    ['find_nodes', { text: 'Title', textValue: 'Other' }, '- text: unknown key; use "textValue"'],
     ['find_nodes', { filter: [] }, '- filter: unknown key; use "filters"'],
     ['find_nodes', { filters: { styleName: 'color' } }, '- filters: got object; expected'],
     ['set_text_content', { updates: [{ nodeId: 'n3', textContent: 'Hi' }] }, '- updates[0].textContent: unknown key; use "html" (string).'],
@@ -402,6 +405,56 @@ test('update_styles with an empty value removes the declaration instead of stori
   await f.close();
 });
 
+
+test('every tool name referenced in get_guide topics exists in the registered MCP tool set', async () => {
+  const h = await setup();
+  try {
+    const registered = new Set([...h.registry.tools.map(t => t.name), projectTool.name, ...codeTools.map(t => t.name)]);
+    const nonTools = new Set(['reset_overrides']);
+    const skillTopics = ['guide', 'taste', 'code', 'motion'] as const;
+    for (const topic of skillTopics) {
+      const summary = (await h.call('get_guide', { topic })).text;
+      const full = (await h.call('get_guide', { topic, section: 'all' })).text;
+      if (topic === 'guide') expect(summary).toContain('"section":"The loop"');
+      else { expect(full.length, topic).toBeLessThan(6000); expect(full.endsWith(summary), topic).toBe(true); }
+      const mentioned = [...full.matchAll(/`([a-z]+_[a-z_]+)(?:\s*\([^`]*)?`/g)].map(m => m[1]).filter(n => !nonTools.has(n));
+      expect(mentioned.filter(n => !registered.has(n)), topic).toEqual([]);
+    }
+    const codeTaste = (await h.call('get_guide', { topic: 'code-taste', section: 'all' })).text;
+    expect(codeTaste.length).toBeGreaterThan(200);
+    const motionSection = (await h.call('get_guide', { topic: 'motion', section: '3. GPU only' })).text;
+    expect(motionSection).toContain('GPU only');
+    await expect(h.call('get_guide', { topic: 'code', section: 'Nonexistent' })).rejects.toThrow(/Choose section:/);
+    for (const topic of ['media', 'mobile-status-bar', 'migrate-paper'] as const) {
+      const content = (await h.call('get_guide', { topic })).text;
+      const mentioned = [...content.matchAll(/`([a-z]+_[a-z_]+)(?:\s*\([^`]*)?`/g)].map(m => m[1]).filter(n => !nonTools.has(n));
+      expect(mentioned.filter(n => !registered.has(n)), topic).toEqual([]);
+      if (topic === 'migrate-paper') {
+        expect(content).toContain('set_notes');
+        expect(content).toContain('create_page');
+        expect(content).toContain('import_paper');
+        expect(content).not.toMatch(/set_brief|add_page|parsePaperExport/);
+      }
+    }
+  } finally { await h.close(); }
+});
+
+test('workspace-global tools omit fileId from schemas while tolerating string fileId, and missing files never leak OS paths', async () => {
+  const h = await setup();
+  try {
+    for (const name of ['list_resources', 'get_guide', 'search_icons', 'get_font_family_info']) {
+      const tool = h.registry.tools.find(t => t.name === name)!;
+      expect(tool.schema.shape).not.toHaveProperty('fileId');
+    }
+    await expect(h.call('list_resources', { fileId: 'Any.chort' })).resolves.toMatchObject({ text: expect.any(String) });
+    await expect(h.call('get_guide', { fileId: 'Any.chort', topic: 'code' })).resolves.toMatchObject({ text: expect.stringContaining('code_project') });
+    await expect(h.call('search_icons', { fileId: 'Any.chort', query: 'arrow' })).resolves.toMatchObject({ text: expect.any(String) });
+    await expect(h.call('get_font_family_info', { fileId: 'Any.chort', familyNames: ['Inter'] })).resolves.toMatchObject({ text: expect.any(String) });
+    const missing = await h.call('get_basic_info', { fileId: 'Missing.chort' }).then(() => '', (e: Error) => e.message);
+    expect(missing).toBe('Unknown file "Missing.chort". Call list_resources to see available files.');
+    expect(missing).not.toMatch(/lstat|ENOENT|\/Users\/|\/var\/|\/tmp\//);
+  } finally { await h.close(); }
+});
 
 test('an agent opening its MCP session counts as connected before any tool call', async () => {
   const f = await fixture();

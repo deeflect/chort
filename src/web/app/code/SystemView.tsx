@@ -1,42 +1,53 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, SwatchBook, Timer } from 'lucide-react';
-import type { Board, CodeMethods, SystemComponent, SystemElement, SystemUsage } from '../../../shared/code.ts';
-import { PlainButton, SearchField, Segmented } from '../ui/controls.tsx';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Component, Timer } from 'lucide-react';
+import type { Board, CodeMethods, Manifest, SystemComponent, SystemElement, SystemUsage } from '../../../shared/code.ts';
+import { sharedElements } from '../../../shared/project-nav.ts';
+import { Chip, Disclosure, SearchField, Segmented, Tabs } from '../ui/controls.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { FoundationsBand } from './FoundationsBand.tsx';
+import { SampleRow } from './Samples.tsx';
+import type { Example } from './astro-elements.ts';
 import { SystemComponentCard } from './SystemComponentCard.tsx';
-import { SystemElementCard } from './SystemElementCard.tsx';
+import { STATES, SystemElementCard } from './SystemElementCard.tsx';
+import { nextSpeed } from './model.ts';
+import type { CodeWork } from './presence.ts';
+import { WorkMark } from './WorkMark.tsx';
+import { reducedMotion as osReducedMotion } from '../ui/motion.ts';
 import { groupSystemItems, type FoundationKey } from './SystemIndex.tsx';
 import type { ProjectState } from './useProject.ts';
 
 type Mount = CodeMethods['code/start']['result']['boards'][number];
-type FilterTab = 'all' | 'foundations' | 'elements' | 'components';
+type FilterTab = 'all' | 'elements' | 'components';
 
-const STATES = [
-  { value: 'rest', label: 'Default' },
-  { value: 'hover', label: 'Hover' },
-  { value: 'focus-visible', label: 'Focus' },
-  { value: 'disabled', label: 'Disabled' },
-] as const;
-
-const SPEEDS = [1, 0.5, 0.25, 0.1] as const;
+export function isSpecimenMode(
+  manifest: Manifest | undefined,
+  families: ReadonlyMap<string, unknown>,
+  elements: SystemElement[],
+  components: SystemComponent[],
+): boolean {
+  const hasSpecimens = families.size > 0 || (!!manifest && sharedElements(manifest).length > 0);
+  const hasManual = elements.some((e) => !families.has(e.id)) || components.some((c) => !families.has(c.id));
+  return hasSpecimens && !hasManual;
+}
 
 export function SystemView({
+  location,
   file,
   state,
+  work,
   boards,
   elements,
   components,
   elementMounts,
   componentMounts,
   usage,
-  selectedId,
+  metrics,
+  readyMounts,
+  example, onExample, forced, selectedId,
   onSelect,
   onJumpBoard,
   register,
   send,
-  interact,
-  onToggleInteract,
   speed,
   reducedMotion,
   onSpeed,
@@ -47,21 +58,24 @@ export function SystemView({
   scrollRef,
   onSoloChange,
 }: {
+  location?: ReactNode; // the open-panel pill, in place of the title while the panel is closed
   file: string;
   state: ProjectState;
+  work: CodeWork;
   boards: Board[];
   elements: SystemElement[];
   components: SystemComponent[];
   elementMounts: Mount[];
   componentMounts: Mount[];
   usage?: SystemUsage;
+  metrics: Record<string, { scrollHeight: number }>;
+  readyMounts: ReadonlySet<string>;
+  example?: Example; onExample: (id: string, e: Example) => void; forced: string;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onJumpBoard: (boardId: string) => void;
   register: (id: string, mountId: string, el: HTMLIFrameElement | null) => void;
   send: (id: string, type: string, detail?: object) => void;
-  interact: boolean;
-  onToggleInteract: () => void;
   speed: number;
   reducedMotion: boolean;
   onSpeed: (next: number) => void;
@@ -72,12 +86,24 @@ export function SystemView({
   scrollRef?: (el: HTMLDivElement | null) => void;
   onSoloChange?: (id: string | null) => void;
 }) {
+  const specimens = isSpecimenMode(state.project?.manifest, state.families, elements, components);
+  // Usage is read per source file: elements that share one would each claim every board that imports it.
+  const sharedSources = useMemo(
+    () => new Set(elements.map((e) => e.source).filter((s, i, all) => s && all.indexOf(s) !== i)),
+    [elements],
+  );
+  const elementMountMap = useMemo(() => new Map(elementMounts.map((m) => [m.id, m])), [elementMounts]);
+  const componentMountMap = useMemo(() => new Map(componentMounts.map((m) => [m.id, m])), [componentMounts]);
   const [filter, setFilter] = useState<FilterTab>('all');
   const [query, setQuery] = useState('');
   const [globalState, setGlobalState] = useState('rest');
   const [cardStates, setCardStates] = useState<Record<string, string>>({});
   const [soloId, setSoloId] = useState<string | null>(null);
-  const [openFoundations, setOpenFoundations] = useState(true);
+  const [openFoundations, setOpenFoundations] = useState(!specimens);
+  const foundationsTouched = useRef(false);
+  useEffect(() => {
+    if (!foundationsTouched.current) setOpenFoundations(!specimens);
+  }, [specimens]);
   const [openElements, setOpenElements] = useState(true);
   const [openComponents, setOpenComponents] = useState(true);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -117,10 +143,11 @@ export function SystemView({
   useEffect(() => {
     if (!focusFoundation) return;
     setSoloId(null);
+    setQuery('');
     setFilter((f) => (f === 'elements' || f === 'components' ? 'all' : f));
     setOpenFoundations(true);
     requestAnimationFrame(() => {
-      bodyRef.current?.querySelector(`#sys-${focusFoundation}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      bodyRef.current?.querySelector(`#sys-${focusFoundation}`)?.scrollIntoView({ behavior: osReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
     });
     onClearFoundation();
   }, [focusFoundation, onClearFoundation]);
@@ -128,16 +155,17 @@ export function SystemView({
   useEffect(() => {
     if (!focusTarget) return;
     setSoloId(null);
+    setQuery(''); // a filter could hide the item
     if (focusTarget.kind === 'element') {
-      setFilter((f) => (f === 'foundations' || f === 'components' ? 'all' : f));
+      setFilter((f) => (f === 'components' ? 'all' : f));
       setOpenElements(true);
     } else {
-      setFilter((f) => (f === 'foundations' || f === 'elements' ? 'all' : f));
+      setFilter((f) => (f === 'elements' ? 'all' : f));
       setOpenComponents(true);
     }
     requestAnimationFrame(() => {
       const domId = focusTarget.kind === 'element' ? `sys-el-${focusTarget.id}` : `sys-cmp-${focusTarget.id}`;
-      bodyRef.current?.querySelector(`#${domId}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      bodyRef.current?.querySelector(`#${domId}`)?.scrollIntoView({ behavior: osReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
     });
     onClearFocusTarget?.();
   }, [focusTarget, onClearFocusTarget]);
@@ -151,68 +179,45 @@ export function SystemView({
     }
   };
 
-  const applyCardState = (id: string, next: string) => {
+  const applyCardState = useCallback((id: string, next: string) => {
     setCardStates((prev) => ({ ...prev, [id]: next }));
     send(id, 'state', { state: next, scope: 'stage' });
-  };
+  }, [send]);
 
-  const showFoundations = (filter === 'all' || filter === 'foundations') && !soloId;
+  const toggleSolo = useCallback((id: string) => {
+    setSoloId((prev) => (prev === id ? null : id));
+  }, []);
+
+  const showFoundations = filter === 'all' && !soloId;
   const showElements = (filter === 'all' || filter === 'elements') && !soloIsComponent;
   const showComponents = (filter === 'components' || (filter === 'all' && components.length > 0)) && !soloIsElement;
 
   return (
     <main className="code-system" aria-label="Design system">
       <header className="code-system-bar">
-        <div className="code-system-left">
-          <SwatchBook size={15} strokeWidth={1.5} className="ins-icon" aria-hidden />
+        {location || <div className="code-system-left">
+          <Component size={14} strokeWidth={1.5} className="ins-icon" aria-hidden />
           <h2>System</h2>
-          <Segmented
-            small
-            label="System section filter"
-            value={filter}
-            onChange={(v) => {
-              setSoloId(null);
-              setFilter(v);
-            }}
-            options={[
-              { value: 'all', label: 'All' },
-              { value: 'foundations', label: 'Foundations' },
-              { value: 'elements', label: 'Elements' },
-              { value: 'components', label: 'Components' },
-            ]}
-          />
-        </div>
-        <SearchField className="code-system-search" placeholder="Filter…" aria-label="Filter system" value={query} onChange={setQuery} />
+        </div>}
+        {!specimens && <Tabs
+          plain
+          label="System section filter"
+          value={filter}
+          onChange={(v) => {
+            setSoloId(null);
+            setFilter(v);
+          }}
+          options={[
+            { value: 'all', label: 'All' },
+            { value: 'elements', label: 'Elements' },
+            { value: 'components', label: 'Components' },
+          ]}
+        />}
+        {(!specimens || elements.length > 8) && <SearchField className="code-system-search" placeholder="Filter…" aria-label="Filter system" value={query} onChange={setQuery} />}
         <div className="code-system-right">
-          <div className="code-state-strip" role="group" aria-label="Preview state">
-            {STATES.map((s) => (
-              <PlainButton
-                key={s.value}
-                className={`code-state-btn interactive${globalState === s.value ? ' is-active' : ''}`}
-                aria-pressed={globalState === s.value}
-                onClick={() => applyGlobalState(s.value)}
-              >
-                {s.label}
-              </PlainButton>
-            ))}
-          </div>
-          <Tooltip label={interact ? 'Switch to Design inspect mode (I)' : 'Interact with live elements (I or hold Option)'}>
-            <PlainButton
-              className={`code-system-mode interactive${interact ? ' is-active' : ''}`}
-              aria-pressed={interact}
-              onClick={onToggleInteract}
-            >
-              {interact ? 'Interact' : 'Design'}
-            </PlainButton>
-          </Tooltip>
+          <Segmented size="small" label="Preview state" value={globalState} options={STATES} onChange={applyGlobalState} />
           <Tooltip label="Cycle playback speed">
-            <PlainButton
-              className="code-system-speed mono interactive"
-              onClick={() => onSpeed(SPEEDS[(SPEEDS.indexOf(speed as (typeof SPEEDS)[number]) + 1) % SPEEDS.length])}
-            >
-              <Timer size={13} strokeWidth={1.5} aria-hidden />
-              <span>{speed}×</span>
-            </PlainButton>
+            <Chip icon={Timer} aria-label={`Playback speed ${speed}×`} onClick={() => onSpeed(nextSpeed(speed))}>{speed}×</Chip>
           </Tooltip>
         </div>
       </header>
@@ -228,7 +233,10 @@ export function SystemView({
           <FoundationsBand
             state={state}
             open={openFoundations}
-            onToggle={() => setOpenFoundations((v) => !v)}
+            onToggle={() => {
+              foundationsTouched.current = true;
+              setOpenFoundations((v) => !v);
+            }}
             speed={speed}
             reducedMotion={reducedMotion}
           />
@@ -237,16 +245,8 @@ export function SystemView({
         {showElements && (
           <section className="code-sys-section" aria-label="Elements">
             <div className="code-sys-heading-row">
-              <PlainButton className="code-sys-heading interactive" aria-expanded={openElements} onClick={() => setOpenElements((v) => !v)}>
-                {openElements ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                <span>Elements</span>
-                <small className="mono">{elements.length}</small>
-              </PlainButton>
-              {soloIsElement && (
-                <PlainButton className="code-sys-back interactive" onClick={() => setSoloId(null)}>
-                  All elements
-                </PlainButton>
-              )}
+              <Disclosure open={openElements} onToggle={() => setOpenElements((v) => !v)} label="Elements" count={elements.length} />
+              {soloIsElement && <Chip onClick={() => setSoloId(null)}>All elements</Chip>}
             </div>
             {openElements &&
               (visibleElements.length ? (
@@ -255,28 +255,35 @@ export function SystemView({
                     {groupName && (
                       <div className="code-sys-subhead">
                         <span>{groupName}</span>
-                        <small className="mono">{items.length}</small>
+                        <small>{items.length}</small>
                       </div>
                     )}
                     <div className={`code-elements-grid${soloId ? ' is-solo' : ''}`}>
-                      {items.map((el) => (
+                      {items.map((el) => state.families.has(el.id) ? (
+                        <SampleRow key={el.id} family={state.families.get(el.id)!} forced={forced} globalState={globalState}
+                          selected={selectedId === el.id ? example : undefined} choose={e => onExample(el.id, e)} mark={<WorkMark work={work} id={el.id} />} />
+                      ) : (
                         <SystemElementCard
                           key={el.id}
                           file={file}
                           state={state}
                           element={el}
-                          mount={elementMounts.find((m) => m.id === el.id)}
+                          mark={<WorkMark work={work} id={el.id} radius={12} />}
+                          mount={elementMountMap.get(el.id)}
                           boards={boards}
                           usedBy={usage?.items[el.id]?.usedBy ?? []}
+                          sharedSource={sharedSources.has(el.source)}
+                          contentHeight={metrics[el.id]?.scrollHeight ?? 0}
                           selected={selectedId === el.id}
                           solo={soloId === el.id}
                           running={state.status.running}
-                          interact={interact}
+                          starting={state.starting}
+                          ready={!!elementMountMap.get(el.id) && readyMounts.has(elementMountMap.get(el.id)!.mountId)}
                           activeState={cardStates[el.id] ?? globalState}
-                          onSelect={() => onSelect(el.id)}
+                          onSelect={onSelect}
                           onJumpBoard={onJumpBoard}
-                          onCardState={(next) => applyCardState(el.id, next)}
-                          onToggleSolo={() => setSoloId((prev) => (prev === el.id ? null : el.id))}
+                          onCardState={applyCardState}
+                          onToggleSolo={toggleSolo}
                           register={register}
                           send={send}
                         />
@@ -286,7 +293,7 @@ export function SystemView({
                 ))
               ) : (
                 <p className="code-muted">
-                  {elements.length ? 'No matching elements' : 'Add system.elements in chort.json to preview atomic primitives.'}
+                  {elements.length ? 'No matching elements' : 'No shared elements'}
                 </p>
               ))}
           </section>
@@ -295,16 +302,8 @@ export function SystemView({
         {showComponents && (
           <section className="code-sys-section" aria-label="Components">
             <div className="code-sys-heading-row">
-              <PlainButton className="code-sys-heading interactive" aria-expanded={openComponents} onClick={() => setOpenComponents((v) => !v)}>
-                {openComponents ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                <span>Components</span>
-                <small className="mono">{components.length}</small>
-              </PlainButton>
-              {soloIsComponent && (
-                <PlainButton className="code-sys-back interactive" onClick={() => setSoloId(null)}>
-                  All components
-                </PlainButton>
-              )}
+              <Disclosure open={openComponents} onToggle={() => setOpenComponents((v) => !v)} label="Components" count={components.length} />
+              {soloIsComponent && <Chip onClick={() => setSoloId(null)}>All components</Chip>}
             </div>
             {openComponents &&
               (visibleComponents.length ? (
@@ -313,27 +312,32 @@ export function SystemView({
                     {groupName && (
                       <div className="code-sys-subhead">
                         <span>{groupName}</span>
-                        <small className="mono">{items.length}</small>
+                        <small>{items.length}</small>
                       </div>
                     )}
                     <div className="code-components-stack">
-                      {items.map((cmp) => (
+                      {items.map((cmp) => state.families.has(cmp.id) ? (
+                        <SampleRow key={cmp.id} family={state.families.get(cmp.id)!} forced={forced} globalState={globalState}
+                          selected={selectedId === cmp.id ? example : undefined} choose={e => onExample(cmp.id, e)} mark={<WorkMark work={work} id={cmp.id} />} />
+                      ) : (
                         <SystemComponentCard
                           key={cmp.id}
                           file={file}
                           state={state}
                           component={cmp}
-                          mount={componentMounts.find((m) => m.id === cmp.id)}
+                          mark={<WorkMark work={work} id={cmp.id} radius={12} />}
+                          mount={componentMountMap.get(cmp.id)}
                           boards={boards}
                           usedBy={usage?.items[cmp.id]?.usedBy ?? []}
                           selected={selectedId === cmp.id}
                           solo={soloId === cmp.id}
                           running={state.status.running}
-                          interact={interact}
+                          starting={state.starting}
+                          readyMounts={readyMounts}
                           globalState={globalState}
-                          onSelect={() => onSelect(cmp.id)}
+                          onSelect={onSelect}
                           onJumpBoard={onJumpBoard}
-                          onToggleSolo={() => setSoloId((prev) => (prev === cmp.id ? null : cmp.id))}
+                          onToggleSolo={toggleSolo}
                           register={register}
                           send={send}
                         />
@@ -343,7 +347,7 @@ export function SystemView({
                 ))
               ) : (
                 <p className="code-muted">
-                  {components.length ? 'No matching components' : 'Add system.components in chort.json for repeating chrome and responsive assemblies.'}
+                  {components.length ? 'No matching components' : 'No shared components'}
                 </p>
               ))}
           </section>

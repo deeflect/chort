@@ -4,6 +4,7 @@ import { SelectTrigger } from '../../../ui/controls.tsx';
 import { client } from '../../../store.ts';
 import type { MenuItem } from '../../../ui/Menu.tsx';
 import { formatNumber, parseNumber, scrubDelta, step } from './logic.ts';
+import './styles.css';
 
 type Lead = string | LucideIcon;
 const LeadMark = ({ lead }: { lead?: Lead }) => !lead ? null
@@ -107,4 +108,4 @@ export const Select = ({ lead, className = '', ...props }: { label: string; lead
 // Menu row with a check when it is the current value.
 // more: a preview sample or label style for the row (see Menu's preview slot).
 export const choice = (label: string, current: boolean, onSelect: () => void, icon?: LucideIcon, more?: { preview?: ReactNode; style?: CSSProperties }): MenuItem =>
-  ({ label, icon, onSelect, trailing: <span className="menu-check">{current && <Check size={16} strokeWidth={1.5} aria-hidden />}</span>, ...more });
+  ({ label, icon, onSelect, trailing: <span className="menu-check">{current && <Check size={12} strokeWidth={1.5} aria-hidden />}</span>, ...more });

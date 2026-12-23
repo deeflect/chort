@@ -1,18 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Search, Unlink, type LucideIcon } from 'lucide-react';
-import { Field, Swatch } from '../../../ui/controls.tsx';
+import { Field, Row, Swatch } from '../../../ui/controls.tsx';
 import { place } from '../../../ui/float.ts';
 
 const USE = '\0use';
-export type PickerRow = { key: string; label: string; detail?: string; swatch?: string; icon?: LucideIcon; checked?: boolean };
+export type PickerRow = { key: string; label: string; detail?: string; swatch?: string; icon?: LucideIcon; preview?: string; checked?: boolean };
 
 // Searchable list popover (token picker, font family): the input keeps focus, arrows move, Enter picks, Escape closes.
 // Inline: rendered in place (the colour picker's Tokens tab), no placement or outside click of its own.
 // parse + onUse: a query that is a valid value for the field adds a last row "Use <query>" that sets it as a literal.
-export function Picker({ anchor, rows, label, onPick, onDetach, detachDetail, onClose, limit = 200, plain, inline, parse, onUse }: {
-  anchor?: DOMRect; rows: PickerRow[]; label: string; onPick: (key: string) => void; onDetach?: () => void; detachDetail?: string; onClose: () => void; limit?: number; plain?: boolean; inline?: boolean;
-  parse?: (text: string) => string | null; onUse?: (css: string) => void;
+export function Picker({ anchor, rows, label, onPick, onDetach, detachDetail, onClose, limit = 200, inline, parse, onUse, trailing }: {
+  anchor?: DOMRect; rows: PickerRow[]; label: string; onPick: (key: string) => void; onDetach?: () => void; detachDetail?: string; onClose: () => void; limit?: number; inline?: boolean;
+  parse?: (text: string) => string | null; onUse?: (css: string) => void; trailing?: ReactNode;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -30,6 +30,10 @@ export function Picker({ anchor, rows, label, onPick, onDetach, detachDetail, on
   useEffect(() => { list.current?.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' }); }, [active]);
   const pick = (key: string) => { onClose(); if (key === USE) onUse!(literal!); else onPick(key); };
   const key = (event: React.KeyboardEvent) => {
+    // The trailing button is one Tab from the search, and Enter on a button presses it rather than picking a row.
+    const button = !!(event.target as HTMLElement).closest('button');
+    if (button && event.key === 'Enter') return;
+    if (trailing && event.key === 'Tab' && button === event.shiftKey) return;
     if (event.key === 'Escape') { event.stopPropagation(); onClose(); }
     else if (event.key === 'ArrowDown') setActive(Math.min(shown.length - 1, active + 1));
     else if (event.key === 'ArrowUp') setActive(Math.max(0, active - 1));
@@ -40,28 +44,23 @@ export function Picker({ anchor, rows, label, onPick, onDetach, detachDetail, on
   };
   const mark = (row: PickerRow): ReactNode => row.swatch !== undefined
     ? <Swatch large background={row.swatch} />
-    : row.icon ? <row.icon size={16} strokeWidth={1.5} className="ins-icon" aria-hidden /> : null;
+    : row.preview ? <img className="picker-artwork" alt="" width={14} height={14} src={'data:image/svg+xml,' + encodeURIComponent(row.preview)} />
+    : row.icon ? <row.icon size={14} strokeWidth={1.5} className="ins-icon" aria-hidden /> : null;
   const body = (
     <div ref={root} className={`picker${inline ? ' is-inline' : ''}`} role="dialog" aria-label={label} onKeyDown={key}>
       <Field className="field-menu" icon={Search} autoFocus placeholder="Search" aria-label="Search" value={query} spellCheck={false}
           role="combobox" aria-expanded aria-controls="picker-list" aria-activedescendant={active >= 0 ? `picker-row-${active}` : undefined}
-          onChange={event => { setQuery(event.currentTarget.value); setActive(0); }} />
+          onChange={event => { setQuery(event.currentTarget.value); setActive(0); }} trailing={trailing} />
       <div ref={list} id="picker-list" className="picker-list" role="listbox" aria-label={label}>
-        {shown.map((row, index) => <div key={row.key} id={`picker-row-${index}`} role="option" aria-selected={!!row.checked}
-          className={`picker-row interactive${index === active ? ' is-active' : ''}`} onPointerEnter={() => setActive(index)} onClick={() => pick(row.key)}>
-          {mark(row)}
-          <span className={`${plain ? '' : 'mono '}picker-label`}>{row.label}</span>
-          {row.detail && <span className="mono picker-detail">{row.detail}</span>}
-          <span className="picker-check">{row.checked && <Check size={16} strokeWidth={1.5} aria-hidden />}</span>
-        </div>)}
+        {/* The search keeps focus: rows are options it points at, never tab stops. */}
+        {shown.map((row, index) => <Row key={row.key} size="small" id={`picker-row-${index}`} role="option" aria-selected={!!row.checked} tabIndex={-1}
+          className={`picker-row${index === active ? ' is-active' : ''}`} onPointerEnter={() => setActive(index)} onClick={() => pick(row.key)}
+          lead={mark(row)} label={row.label}
+          trailing={<>{row.detail && <span className="mono">{row.detail}</span>}<span className="menu-check">{row.checked && <Check size={12} strokeWidth={1.5} aria-hidden />}</span></>} />)}
       </div>
       {onDetach && <>
         <div className="menu-separator" role="separator" />
-        <button type="button" className="picker-row picker-detach interactive" onClick={() => { onClose(); onDetach(); }}>
-          <Unlink size={14} strokeWidth={1.5} aria-hidden />
-          <span className="picker-label">Detach</span>
-          {detachDetail && <span className="mono picker-detail">{detachDetail}</span>}
-        </button>
+        <Row size="small" className="picker-detach" icon={Unlink} label="Detach" trailing={detachDetail && <span className="mono">{detachDetail}</span>} onClick={() => { onClose(); onDetach(); }} />
       </>}
     </div>
   );

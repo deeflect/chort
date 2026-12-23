@@ -73,6 +73,22 @@ it('renders aliases, crops sheets, isolates boards, restores previews and checks
     const image = PNG.sync.read(Buffer.from(sheet.bytes));
     expect([...image.data.slice(4 * (image.width * 75 + 47), 4 * (image.width * 75 + 47) + 3)]).toEqual([255, 0, 0]);
 
+    // A full board can show one child in hover without cropping away the surrounding layout.
+    doc.nodes.n2.parent = 'n4';
+    await stage.mount(doc);
+    const hovered = await stage.capture('n4', 'png', 1, { state: 'hover' });
+    const sample = (bytes: Uint8Array) => [...PNG.sync.read(Buffer.from(bytes)).data.slice(4 * 80, 4 * 80 + 3)];
+    expect(sample(hovered.bytes)).toEqual([255, 0, 0]);
+    expect(sample((await stage.capture('n4','png')).bytes)).toEqual([0, 0, 0]);
+    doc.nodes.n8 = { ...doc.nodes.n2, id: 'n8', order:'a1' };
+    await stage.mount(doc);
+    await expect(stage.capture('n4','png',1,{ state:'hover' })).rejects.toThrow(/stateNodeId.*n2.*n8/);
+    expect(sample((await stage.capture('n4','png',1,{state:'hover', stateNodeId:'n2'})).bytes)).toEqual([255,0,0]);
+    await expect(stage.capture('n2','png',1,{ state:'hover', stateNodeId:'n8' })).rejects.toThrow(/inside/);
+    delete doc.nodes.n8;
+    doc.nodes.n2.parent = 'p1';
+    await stage.mount(doc);
+
     const result = await stage.normalize('<img src="file:///private/missing.png" style="width:44px;height:40px">', { parent: 'n4', mode: 'insert-children' });
     expect(result.nodes[0]).toMatchObject({ type: 'image' });
     expect(result.nodes[0].src).toBeUndefined();

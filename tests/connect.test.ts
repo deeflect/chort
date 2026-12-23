@@ -5,7 +5,6 @@ import { delimiter, join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { installed, resolveBin, runConnect, searchDirs, windowsCommand } from '../src/core/connect.ts';
 import { apps, clients, command, createAgents } from '../src/core/agents.ts';
-import { connectSteps } from '../src/web/app/ui/settings/steps.ts';
 import { createEvents } from '../src/core/events.ts';
 import { createWorkspaceState } from '../src/core/workspace/state.ts';
 import { createHttp } from '../src/core/http.ts';
@@ -65,11 +64,14 @@ describe('one-click connect', () => {
     expect(await run(fail({ killed: true, signal: 'SIGTERM', stderr: '' }))).toEqual({ outcome: 'failed', message: 'Timed out' });
   });
 
-  it.each(['claude', 'codex'])('installs the bundled skill for %s without overwriting an edited copy', async bin => {
+  it.each(['claude', 'codex'])('installs the bundled skill and sibling markdown files for %s without overwriting an edited copy', async bin => {
     const root = await mkdtemp(join(tmpdir(), 'chort-skill-'));
-    const skillSource = join(root, 'SKILL.md');
+    const skillDir = join(root, 'chort');
+    const skillSource = join(skillDir, 'SKILL.md');
+    const tasteSource = join(skillDir, 'taste.md');
     const config = join(root, bin);
     const target = join(config, 'skills/chort/SKILL.md');
+    const tasteTarget = join(config, 'skills/chort/taste.md');
     const calls: string[][] = [];
     const exec = vi.fn(async (_path: string, args: string[]) => {
       calls.push(args);
@@ -79,12 +81,17 @@ describe('one-click connect', () => {
     const options = { env: { ...env, CODEX_HOME: config, CLAUDE_CONFIG_DIR: config }, home: root, exists: () => true, exec, skillSource };
     const args = bin === 'codex' ? ['mcp', 'add', 'chort', '--url', 'http://x/mcp'] : ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://x/mcp'];
     try {
+      await mkdir(skillDir, { recursive: true });
       await writeFile(skillSource, '---\nname: chort\n---\n');
+      await writeFile(tasteSource, '# Taste v1\n');
       expect(await runConnect({ bin, args }, options)).toEqual({ outcome: 'connected' });
       expect(await readFile(target, 'utf8')).toBe('---\nname: chort\n---\n');
+      expect(await readFile(tasteTarget, 'utf8')).toBe('# Taste v1\n');
       await writeFile(skillSource, '---\nname: chort\n---\nupdated');
+      await writeFile(tasteSource, '# Taste v2\n');
       expect(await runConnect({ bin, args }, options)).toEqual({ outcome: 'connected' });
       expect(await readFile(target, 'utf8')).toBe('---\nname: chort\n---\nupdated');
+      expect(await readFile(tasteTarget, 'utf8')).toBe('# Taste v2\n');
       await writeFile(target, 'user edits');
       expect(await runConnect({ bin, args }, options)).toEqual({ outcome: 'failed', message: `MCP configured; customized chort skill kept at ${target}` });
       expect(await readFile(target, 'utf8')).toBe('user edits');
@@ -254,6 +261,13 @@ describe('one-click connect', () => {
     expect(JSON.parse(Buffer.from(cursor.searchParams.get('config')!, 'base64').toString())).toEqual({ url });
     expect(byId.vscode.link!(url)).toBe(`vscode:mcp/install?${encodeURIComponent('{"name":"chort","type":"http","url":"http://127.0.0.1:4100/mcp"}')}`);
     expect(JSON.parse(byId.vscode.config(url))).toEqual({ servers: { chort: { type: 'http', url } } });
+    const codeUrl = `${url}?profile=code`;
+    const cursorCode = new URL(byId.cursor.link!(codeUrl));
+    expect(cursorCode.searchParams.get('name')).toBe('chort-code');
+    expect(JSON.parse(byId.cursor.config(codeUrl))).toEqual({ mcpServers: { 'chort-code': { url: codeUrl } } });
+    expect(byId.vscode.link!(codeUrl)).toBe(`vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: 'chort-code', type: 'http', url: codeUrl }))}`);
+    expect(JSON.parse(byId.vscode.config(codeUrl))).toEqual({ servers: { 'chort-code': { type: 'http', url: codeUrl } } });
+    expect(JSON.parse(byId['claude-desktop'].config(codeUrl))).toEqual({ mcpServers: { 'chort-code': { type: 'http', url: codeUrl } } });
     expect(installed({ app: 'Cursor.app' }, { home, exists: path => path === join(home, 'Applications/Cursor.app') })).toBe(true);
     expect(installed({ bin: 'gemini' }, { env: { PATH: join(home, 'a') }, home, exists: () => false })).toBe(false);
   });
@@ -302,13 +316,6 @@ describe('one-click connect', () => {
       await agents.seen(agents.identify('Zed'));
       expect(agents.apps('http://127.0.0.1:4117/mcp').find(app => app.id === 'zed')?.lastSeen).toEqual(expect.any(String));
     } finally { await rm(root, { recursive: true, force: true }); }
-  });
-
-  it('ticks a connect step only on evidence, and a later step proves the earlier ones', () => {
-    expect(connectSteps(false, false, false)).toEqual(['current', 'todo', 'todo']);
-    expect(connectSteps(true, false, false)).toEqual(['done', 'current', 'todo']);
-    expect(connectSteps(false, true, false)).toEqual(['done', 'done', 'current']);
-    expect(connectSteps(false, false, true)).toEqual(['done', 'done', 'done']);
   });
 
   it('refuses unknown ids and runs only the known client with the server URL', async () => {

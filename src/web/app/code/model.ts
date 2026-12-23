@@ -1,11 +1,12 @@
-import type { Board, FramePick, FrameRect, Target } from '../../../shared/code.ts';
+import { flowName, flows } from '../../../shared/project-nav.ts';
+import type { Board, CodeArea, FramePick, FrameRect, Target } from '../../../shared/code.ts';
 import { SNAP_DISTANCE, snapMove, type Line, type Rect, type SpacingGuide } from '../editor/logic.ts';
 export type { Line, SpacingGuide };
 
 export type Pick = FramePick & { boardId: string };
-export type Draft = { pick: Pick; kind: 'comment'; text?: string } | { pick: Pick; kind: 'text'; text: string; hash: string };
+export type Draft = { pick: Pick; kind: 'comment'; text?: string; area?: CodeArea } | { pick: Pick; kind: 'text'; text: string; hash: string };
 export type Position = Required<Omit<Target, 'boardId'>> & { rect: FrameRect };
-export const ALL_FLOWS = '__all__';
+export { ALL_FLOWS } from '../../../shared/project-nav.ts';
 export const BOARD_HEADER_H = 36;
 export const LANE_HEADER_H = 44;
 export const MAX_EXPANDED_HEIGHT = 8000;
@@ -18,16 +19,7 @@ export function referenceOverlay(naturalWidth: number | undefined, viewWidth: nu
   return { width: width * scale, note: width !== viewWidth ? `Reference is ${width}px; this view is ${viewWidth}px` : undefined };
 }
 export const sourceLabel = (source: string) => source.split('/').at(-1) ?? source;
-export const flowName = (b: Board) => b.group?.trim() || 'Boards';
-export function flows(boards: Board[]) {
-  const groups = new Map<string, Board[]>();
-  for (const board of boards) {
-    const name = flowName(board);
-    if (!groups.has(name)) groups.set(name, []);
-    groups.get(name)!.push(board);
-  }
-  return groups;
-}
+export { flowName, flows };
 export function viewports(board: Board) {
   const views = [...new Map(board.viewports.map((v) => [v.width + '×' + v.height, v])).values()];
   if (views.length === 1) {
@@ -62,6 +54,19 @@ export function guardHeightMetric(prevHeight: number | undefined, baseHeight: nu
     if (clamped - prevHeight >= prevGrow * 0.7) return prevHeight;
   }
   return clamped;
+}
+
+// Only growth that follows the frame's own growth can run away. extra: what the viewport units added at this frame height,
+// taken off later reports, so an edit still grows or shrinks the board by its real amount.
+export function measuredHeight(
+  last: { frame: number; extra: number } | undefined,
+  prev: number | undefined,
+  base: number,
+  next: { scrollHeight: number; frame: number },
+) {
+  const height = guardHeightMetric(undefined, base, next.scrollHeight);
+  const kept = last && last.frame !== next.frame ? guardHeightMetric(prev, base, height) : height - (last?.extra ?? 0);
+  return { height: kept, seen: { frame: next.frame, extra: height - kept } };
 }
 
 export function resolveBoardHeights(
@@ -420,6 +425,9 @@ export function layout(boards: Board[], resolutions: Record<string, string>, sca
   return flowLayout(boards, resolutions, scale, heights).nodes;
 }
 
+// Boards open below the top chrome: 12px inset, the 36px Canvas / Interact pill, 12px clear.
+export const TOP_CLEAR = 60;
+
 export function fitCamera(
   boards: Board[],
   resolutions: Record<string, string>,
@@ -427,18 +435,18 @@ export function fitCamera(
   viewport: { width: number; height: number },
   lanes = false,
 ): Camera {
-  if (!boards.length || !viewport.width || !viewport.height) return { x: 24, y: 28, scale: 0.5 };
+  if (!boards.length || !viewport.width || !viewport.height) return { x: 24, y: TOP_CLEAR, scale: 0.5 };
   const pad = 48;
   const availW = Math.max(120, viewport.width - pad * 2);
   const availH = Math.max(120, viewport.height - pad * 2 - 56);
   const unit = flowLayout(boards, resolutions, 1, heights, { lanes }).bounds;
-  if (!unit.width || !unit.height) return { x: pad, y: 28, scale: 0.5 };
+  if (!unit.width || !unit.height) return { x: pad, y: TOP_CLEAR, scale: 0.5 };
   const scale = Math.min(1, Math.max(0.12, Math.min(availW / unit.width, availH / unit.height)));
   const fitted = flowLayout(boards, resolutions, scale, heights, { lanes }).bounds;
   return {
     scale,
     x: Math.round(Math.max(pad, (viewport.width - fitted.width) / 2)),
-    y: Math.round(fitted.height < availH ? (viewport.height - fitted.height) / 2 : 28),
+    y: Math.round(fitted.height < availH ? Math.max(TOP_CLEAR, (viewport.height - fitted.height) / 2) : TOP_CLEAR),
   };
 }
 
@@ -449,11 +457,11 @@ export function initialCamera(
   viewport: { width: number; height: number },
   lanes = false,
 ): Camera {
-  if (!boards.length || !viewport.width) return { x: 24, y: 28, scale: 0.5 };
+  if (!boards.length || !viewport.width) return { x: 24, y: TOP_CLEAR, scale: 0.5 };
   const firstW = viewports(boards[0]).find((v) => v.label === resolutions[boards[0].id])?.width ?? viewports(boards[0])[0].width;
   if (boards.length === 1) {
     const scale = Math.min(1, Math.max(0.35, (viewport.width * 0.69) / firstW));
-    return { scale, x: Math.round((viewport.width - firstW * scale) / 2), y: 28 };
+    return { scale, x: Math.round((viewport.width - firstW * scale) / 2), y: TOP_CLEAR };
   }
   const unit = flowLayout(boards, resolutions, 1, heights, { lanes }).bounds;
   // Keep boards live (>= 0.35) while framing the root board with the next column peeking on the right.
@@ -462,7 +470,7 @@ export function initialCamera(
   const scale = Math.min(1, Math.max(0.38, Math.min(fitAllScale >= 0.38 ? fitAllScale : (viewport.width * targetRatio) / firstW, 1)));
   const fitted = flowLayout(boards, resolutions, scale, heights, { lanes }).bounds;
   const x = fitted.width <= viewport.width - 80 ? Math.round((viewport.width - fitted.width) / 2) : 40;
-  return { scale, x, y: 28 };
+  return { scale, x, y: TOP_CLEAR };
 }
 
 export function zoomCameraAt(
@@ -563,10 +571,27 @@ export function startBoardDrag(
   window.addEventListener('pointercancel', end);
 }
 
+// Pause and speed apply only in Interact, so Canvas never runs paused or slowed where no control shows it.
+export const livePlayback = (interact: boolean, paused: boolean, speed: number) => interact ? { paused, speed } : { paused: false, speed: 1 };
+// Speeds the playback pill cycles through, normal first.
+export const SPEEDS = [1, 0.5, 0.25, 0.1] as const;
+export const nextSpeed = (speed: number) => SPEEDS[(SPEEDS.indexOf(speed as (typeof SPEEDS)[number]) + 1) % SPEEDS.length];
+
 export function warmBoards(rows: FlowNode[], camera: Camera, width: number, height: number, active: string | null) {
   if (camera.scale < 0.35) return [];
   const visible = rows
     .filter((r) => r.y + camera.y + BOARD_HEADER_H + r.height > 0 && r.y + camera.y < height && r.x + camera.x + r.width > 0 && r.x + camera.x < width)
     .map((r) => r.board.id);
   return [...new Set([...(active ? [active] : []), ...visible])].slice(0, 3);
+}
+
+export type Edge = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
+// Moves the named edges of a framed area by a board-pixel delta; dragging past the opposite edge flips it.
+export function resizeArea(r: FrameRect, edge: Edge, dx: number, dy: number): FrameRect {
+  let x1 = r.x, y1 = r.y, x2 = r.x + r.width, y2 = r.y + r.height;
+  if (edge.includes('w')) x1 += dx;
+  if (edge.includes('e')) x2 += dx;
+  if (edge.includes('n')) y1 += dy;
+  if (edge.includes('s')) y2 += dy;
+  return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.max(1, Math.abs(x2 - x1)), height: Math.max(1, Math.abs(y2 - y1)) };
 }

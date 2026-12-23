@@ -6,7 +6,7 @@ import type { ApiMethods } from '../../../../shared/api.ts';
 import type { HistoryRow } from '../../../../shared/types.ts';
 import { api } from '../../../client/api.ts';
 import { relativeTime } from '../../logic.ts';
-import { client, useClient } from '../../store.ts';
+import { client } from '../../store.ts';
 import { Dialog } from '../../ui/Dialog.tsx';
 import { Logo } from '../../ui/Logo.tsx';
 import { Tooltip } from '../../ui/Tooltip.tsx';
@@ -64,7 +64,7 @@ function DiffDialog({ file, row, onClose }: { file: string; row: HistoryRow; onC
       <span className="checkpoint-actor" aria-hidden>{row.actor.kind === 'agent' ? <Logo client={row.actor.id} size={14} /> : <User size={14} strokeWidth={1.5} />}</span>
       <h2 className="turn-diff-title">{row.summary}</h2>
       <span className="mono turn-diff-time">{clock(row.endedAt)}</span>
-      <Segmented small label="Diff view" value={view} onChange={setView} options={[{ value: 'overlay', label: 'Overlay' }, { value: 'side', label: 'Side by side' }]} />
+      <Segmented size="small" label="Diff view" value={view} onChange={setView} options={[{ value: 'overlay', label: 'Overlay' }, { value: 'side', label: 'Side by side' }]} />
       <Tooltip label="Close" keys="Esc"><IconButton icon={X} label="Close" onClick={onClose} /></Tooltip>
     </div>
     <div className="turn-diff-body">
@@ -98,7 +98,7 @@ function Row({ file, row, onDiff }: { file: string; row: HistoryRow; onDiff: () 
     <span className="checkpoint-actor" aria-hidden>{row.actor.kind === 'agent' ? <Logo client={row.actor.id} size={14} /> : <span className="author-tile"><User size={12} strokeWidth={1.5} /></span>}</span>
     <span className="checkpoint-text">
       <span className="checkpoint-summary">{row.summary}</span>
-      <span className="mono checkpoint-meta">{clock(row.endedAt)} · {row.nodeCount} {row.nodeCount === 1 ? 'node' : 'nodes'}</span>
+      <span className="mono checkpoint-meta">{clock(row.endedAt)} · {row.nodeCount} {row.nodeCount === 1 ? 'layer' : 'layers'}</span>
     </span>
     <span className="checkpoint-slot">
       <Tooltip label="Visual diff">
@@ -114,15 +114,16 @@ function Row({ file, row, onDiff }: { file: string; row: HistoryRow; onDiff: () 
 }
 
 export function History() {
-  useClient();
   const { file } = useEditor();
   const [diffRow, setDiffRow] = useState<HistoryRow | null>(null);
   useEffect(() => { void client.refreshHistory(file); setDiffRow(null); }, [file]);
-  const rows = [...(client.history.get(file) ?? [])].sort((a, b) => b.endedAt.localeCompare(a.endedAt));
+  const loaded = client.history.get(file);
+  const rows = [...(loaded ?? [])].sort((a, b) => b.endedAt.localeCompare(a.endedAt));
   const groups: [string, HistoryRow[]][] = [];
   for (const row of rows) { const label = day(row.endedAt); if (groups.at(-1)?.[0] === label) groups.at(-1)![1].push(row); else groups.push([label, [row]]); }
   const agentTurn = rows[0]?.actor.kind === 'agent';
   return <div className="right-body">
+    {loaded && !rows.length && <p className="comp-none">No changes yet</p>}
     {groups.map(([label, items], index) => <section key={label} className="history-day" aria-label={label}>
       <div className="history-head">
         <h3 className="history-title">{label}</h3>

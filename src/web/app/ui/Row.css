@@ -1,0 +1,15 @@
+.row {
+  display: flex; align-items: center; gap: var(--spacing-2); width: 100%; height: var(--container-control); padding: 0 var(--spacing-1) 0 var(--spacing-2); flex: none;
+  border-radius: var(--radius-md); color: var(--color-fg-2); text-align: left;
+} /* A5.3 nav row: 32 high, the 16px icon slot 8 in, a trailing 28px target 4 from the end */
+.row svg { flex: none; color: var(--color-fg-2); }
+.row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-trailing { display: flex; align-items: center; justify-content: center; flex: none; min-width: var(--hit-tool); height: var(--hit-tool); color: var(--color-fg-3); }
+.row:not(:disabled):is(:hover, [data-force~="hover"]) svg { color: var(--color-fg); }
+.row.is-selected { background: var(--color-chip); color: var(--color-fg); }
+.row.is-selected svg { color: var(--color-fg); }
+.row-compact { width: var(--container-control); height: var(--container-control); padding: 0; justify-content: center; }
+/* The 28 high panel row: trailing metadata at the edge, 16px in per level (--indent). */
+.row-small { height: var(--container-row); padding: 0 var(--spacing-2) 0 calc(var(--spacing-2) + var(--indent, 0) * var(--spacing-4)); }
+.row-small .row-trailing { gap: var(--spacing-1); min-width: 0; font-size: var(--text-meta); line-height: var(--leading-meta); font-variant-numeric: tabular-nums; }
+.row[aria-pressed="true"] { background: var(--color-chip); color: var(--color-fg); }

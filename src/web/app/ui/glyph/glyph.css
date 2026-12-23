@@ -4,8 +4,8 @@
 .glyph-fg { color: var(--color-fg); }
 .glyph-fg-2 { color: var(--color-fg-2); }
 .glyph-fg-3 { color: var(--color-fg-3); }
-/* Live glyphs (useLive): fade in while unrolling from the ball; on leaving, swirl to 'done' first, then fade. */
+/* Live glyphs (useLive): fade in while unrolling from the ball; on leaving, swirl to the end state first, then fade. */
 .glyph.is-entering, .glyph-fallback.is-entering { animation: glyph-in var(--duration-fade) var(--ease); }
-.glyph.is-leaving { opacity: 0; transition: color var(--duration-swirl) var(--ease), opacity var(--duration-slow) var(--ease) var(--duration-swirl); }
+.glyph.is-leaving { opacity: 0; transition: color var(--duration-swirl) var(--ease), opacity var(--duration-fade) var(--ease) var(--duration-swirl); }
 .glyph-fallback { display: inline-flex; }
 @keyframes glyph-in { from { opacity: 0; } }

@@ -1,10 +1,12 @@
 ---
 import Article from '../layouts/Article.astro';
 ---
-<Article path="/download" title="Download chort for Mac" description="Download chort, the design canvas for AI agents, for macOS on Apple silicon. Free beta, open source under AGPL-3.0, with automatic updates from GitHub Releases."
+<Article path="/download" title="Download chort for Mac" description="Download chort for macOS on Apple silicon: the local design canvas for AI agents. Free beta, open source under AGPL-3.0, auto-updated via GitHub Releases."
   crumb={{ href: '/', label: 'chort', current: 'Download chort' }} h1="Download chort"
   moreTitle="Meanwhile" more={[{ href: '/changelog', title: 'Changelog' }, { href: '/guides', title: 'Articles' }]}>
-  <p><strong>macOS (Apple silicon):</strong> <a href="https://github.com/deeflect/chort/releases/latest">Download the latest beta DMG on GitHub Releases</a>.</p>
+  <p><strong>macOS (Apple silicon):</strong> <a href="https://github.com/deeflect/chort/releases/latest" data-umami-event="release_click">Download the latest beta DMG on GitHub Releases</a>.</p>
+  <p>With Homebrew, run <code>brew install --cask deeflect/tap/chort</code>.</p>
+  <p>First project? <a href="/guides/design-feedback-ai-agent-comments#try-a-broken-layout-at-two-widths">Fix two overflowing buttons with a pinned comment</a>.</p>
   <p>To hear about new releases, add the <a href="https://github.com/deeflect/chort/releases.atom">release feed</a> to a feed reader, or choose Watch, Custom, Releases on <a href="https://github.com/deeflect/chort">GitHub</a>.</p>
   <p>Free beta. Automatic updates run from GitHub Releases. Open source under <a href="https://github.com/deeflect/chort">AGPL-3.0 on GitHub</a>.</p>
 </Article>

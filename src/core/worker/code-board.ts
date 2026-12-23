@@ -1,7 +1,10 @@
 import { launchBrowser } from './browser.ts';
+import { replayBoard } from './board-state.ts';
 import { withVettedPage } from './snapshot.ts';
 import type { Board, Steps } from '../code/manifest.ts';
+import { describeCrowd, findTextCrowding } from '../../shared/text-crowding.ts';
 
+type Page = Awaited<ReturnType<Browser['newPage']>>;
 type Finding = { rule: string; detail: string; heuristic?: boolean };
 function inspectBoard(): Finding[] {
   const results: Finding[] = [];
@@ -15,7 +18,7 @@ function inspectBoard(): Finding[] {
     if (results.length < 200) results.push({ rule, detail: note ? `${src} (${note})` : src, heuristic });
   };
   const root = document.documentElement;
-  if (root.scrollWidth > root.clientWidth + 1) add('horizontal-overflow', root);
+  if (root.scrollWidth > root.clientWidth + 1 || document.body.scrollWidth > root.clientWidth + 1) add('horizontal-overflow', root);
   for (const font of document.fonts) if (font.status === 'error') results.push({ rule: 'font-load', detail: font.family });
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
@@ -83,7 +86,7 @@ function inspectBoard(): Finding[] {
   const isPill = (r: number, rect: DOMRect) => r >= Math.min(rect.width, rect.height) / 2 - 2;
 
   const rootEl = document.getElementById('root');
-  const all = [...document.querySelectorAll<HTMLElement>('#root *')];
+  const all = [...document.body.querySelectorAll<HTMLElement>('*')];
   const rectMap = new WeakMap<Element, DOMRect>();
   const styleMap = new WeakMap<Element, CSSStyleDeclaration>();
   const getBox = (el: Element) => {
@@ -96,6 +99,8 @@ function inspectBoard(): Finding[] {
     if (!s) { s = getComputedStyle(el); styleMap.set(el, s); }
     return s;
   };
+  // checkVisibility() is false inside skipped content: closed <details> bodies and content-visibility:hidden subtrees.
+  const rendered = (el: Element) => el.getClientRects().length > 0 && el.checkVisibility();
   const isHiddenTree = (el: Element) => {
     for (let p: Element | null = el; p && p !== document.body; p = p.parentElement) {
       if (p.hasAttribute('inert')) return true;
@@ -106,7 +111,7 @@ function inspectBoard(): Finding[] {
   };
 
   for (const el of all) {
-    if (!el.getClientRects().length) continue;
+    if (!rendered(el)) continue;
     const style = getSt(el);
     if (isHiddenTree(el)) continue;
     const box = getBox(el);
@@ -124,6 +129,28 @@ function inspectBoard(): Finding[] {
     const clipY = el.clientHeight > 2 && el.scrollHeight > el.clientHeight + 2 && ['hidden','clip'].includes(style.overflowY) && !lineClamped;
     if ((clipX || clipY) && !isMedia && !hiddenAria && el.innerText?.trim()) {
       add('clipped-content', el, true);
+    }
+    // Visible text or box clipped past the right edge of the viewport outside a horizontal scroller or bounded clip container.
+    if (!isMedia && !hiddenAria && box.width > 2 && box.height > 2 && box.right > root.clientWidth + 1.5) {
+      const hasDirectText = el.childElementCount === 0
+        ? !!el.textContent?.trim()
+        : Array.from(el.childNodes).some(n => {
+            if (n.nodeType !== Node.TEXT_NODE || !n.textContent?.trim()) return false;
+            const r = document.createRange();
+            r.selectNodeContents(n);
+            return r.getBoundingClientRect().right > root.clientWidth + 1.5;
+          });
+      if (hasDirectText) {
+        let contained = false;
+        for (let p: Element | null = el.parentElement; p && p !== root; p = p.parentElement) {
+          const ox = getSt(p).overflowX;
+          if (/(auto|scroll)/.test(ox) || ((ox === 'hidden' || ox === 'clip') && getBox(p).right <= root.clientWidth + 1.5)) {
+            contained = true;
+            break;
+          }
+        }
+        if (!contained) add('horizontal-overflow', el, false, `extends ${Math.round(box.right - root.clientWidth)}px past viewport`);
+      }
     }
 
     // Normal-flow child escaping a bounded parent card/container.
@@ -163,8 +190,18 @@ function inspectBoard(): Finding[] {
       }
     }
 
+    // A styled summary can lose its native marker and read like static text.
+    if (!hiddenAria && el.matches('details > summary') && (style.listStyleType === 'none' || style.display !== 'list-item')) {
+      const custom = ['::before','::after','::marker'].some(pseudo =>
+        !['none','normal'].includes(getComputedStyle(el,pseudo).content));
+      if (!custom && style.backgroundImage === 'none' && !el.querySelector('svg,img,[aria-hidden=true]') &&
+          !/[›»⌄⌃▸▾▶▼▲▽▷+−→↑↓]/.test(el.innerText)) {
+        add('disclosure-marker', el, true, 'No visible expand or collapse indicator');
+      }
+    }
+
     // Accessible name & minimum interactive target size.
-    if (el.matches('button,a[href],input:not([type=hidden]),select,textarea,[role=button]')) {
+    if (el.matches('button,summary,a[href],input:not([type=hidden]),select,textarea,[role=button]')) {
       const labelled = el.getAttribute('aria-labelledby')?.split(/\s+/).map(id => document.getElementById(id)?.textContent).join('').trim();
       const labels = (el as HTMLInputElement).labels;
       if (!(labelled || el.getAttribute('aria-label')?.trim() || el.textContent?.trim() || el.title || el.getAttribute('alt') || (labels && [...labels].some(l => l.textContent?.trim())))) add('accessible-name',el);
@@ -186,7 +223,7 @@ function inspectBoard(): Finding[] {
 
     // Container-level checks: sibling overlap, single-line flex row vertical alignment, and multi-row column lanes.
     const kids = [...el.children].filter((c): c is HTMLElement => {
-      if (c.closest('[aria-hidden="true"]') || !c.getClientRects().length) return false;
+      if (c.closest('[aria-hidden="true"]') || !rendered(c)) return false;
       const cs = getSt(c);
       if (cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05) return false;
       const cr = getBox(c);
@@ -231,7 +268,7 @@ function inspectBoard(): Finding[] {
         const rowRects = kids.map(getBox);
         const stacked = rowRects.every((r, idx) => idx === 0 || r.top >= rowRects[idx - 1].bottom - 1);
         if (stacked) {
-          const cellsByRow = kids.map(row => [...row.children].filter((c): c is HTMLElement => c.getClientRects().length > 0 && getBox(c).width > 2));
+          const cellsByRow = kids.map(row => [...row.children].filter((c): c is HTMLElement => rendered(c) && getBox(c).width > 2));
           const colCount = cellsByRow[0].length;
           if (colCount >= 2 && cellsByRow.every(cells => cells.length === colCount)) {
             for (let col = 0; col < colCount; col++) {
@@ -292,6 +329,62 @@ function inspectBoard(): Finding[] {
   return results;
 }
 
+function advise(findings: Finding[], rule: string, src: string, note: string) {
+  const detail = `${src} (${note})`;
+  if (findings.length < 200 && !findings.some(f => f.rule === rule && f.detail === detail)) {
+    findings.push({ rule, detail, heuristic: true });
+  }
+}
+
+async function checkDialogs(page: Page, findings: Finding[]) {
+  if (!await page.evaluate(() => !!document.querySelector('dialog, [role~="dialog" i], [role~="alertdialog" i]'))) return;
+  // Use the browser's computed name, including labels outside the dialog and React portals.
+  const tree = await page.accessibility.snapshot({ interestingOnly: false });
+  const pending = tree ? [tree] : [];
+  while (pending.length && findings.length < 200) {
+    const node = pending.pop()!;
+    if (node.children) pending.push(...node.children);
+    if ((node.role !== 'dialog' && node.role !== 'alertdialog') || node.name?.trim()) continue;
+    const handle = await node.elementHandle().catch(() => null);
+    if (!handle) continue;
+    try {
+      const src = await handle.evaluate(el => el.closest('[data-chort-src]')?.getAttribute('data-chort-src') ?? el.tagName.toLowerCase());
+      advise(findings, 'dialog-needs-name', src, 'label the dialog with aria-labelledby or aria-label');
+    } finally { await handle.dispose(); }
+  }
+}
+
+async function checkKeyboard(page: Page, findings: Finding[]) {
+  const visited = await page.evaluateHandle(() => new WeakSet<Element>());
+  try {
+    // Include focus left by a replayed state. Bound long forms and stop on focus traps.
+    for (let i = 0; i <= 16 && findings.length < 200; i++) {
+      if (i) await page.keyboard.press('Tab');
+      const stop = await page.evaluate(async seen => {
+        const el = document.activeElement;
+        if (!el || seen.has(el)) return null;
+        seen.add(el);
+        if (el === document.body) return {};
+        const visible = () => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+        // Give :focus-visible and :focus-within transitions a chance to reveal the control.
+        if (!visible()) await new Promise(r => setTimeout(r, 150));
+        if (document.activeElement !== el) return {};
+        const src = el.closest('[data-chort-src]')?.getAttribute('data-chort-src') ?? el.tagName.toLowerCase();
+        const style = getComputedStyle(el);
+        return {
+          src, hidden: !!el.closest('[aria-hidden="true" i]'), invisible: !visible(),
+          noRing: el.matches(':focus-visible') && style.outlineStyle === 'none' && style.boxShadow === 'none',
+        };
+      }, visited);
+      if (!stop) break;
+      if (!stop.src) continue;
+      if (stop.hidden) advise(findings, 'aria-hidden-focus', stop.src, 'focus reached aria-hidden content. Remove aria-hidden or make the subtree inert');
+      if (stop.invisible) advise(findings, 'invisible-focus', stop.src, 'reveal the control on keyboard focus or make it inert while hidden');
+      else if (stop.noRing) advise(findings, 'focus-visible', stop.src, 'No visible keyboard focus indicator');
+    }
+  } finally { await visited.dispose(); }
+}
+
 type Browser = Awaited<ReturnType<typeof launchBrowser>>;
 export async function withReviewBrowser<T>(fn: (browser: Browser) => Promise<T>): Promise<T> {
   const browser = await launchBrowser();
@@ -312,15 +405,6 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
       await page.waitForSelector('html[data-chort-ready=true]', { timeout: 15000 }).catch(async () => {
         await Promise.allSettled(pendingResponses);
         throw Error(errors.join('\n') || 'Board did not mount');
-      });
-      const ready = () => page.evaluate(async () => {
-        const host = window as Window & { __chortReady?: () => Promise<void> };
-        let timer = 0;
-        try {
-          await Promise.race([Promise.all([document.fonts.ready, host.__chortReady?.()]), new Promise<never>((_, reject) => {
-            timer = window.setTimeout(() => reject(Error('Board readiness timed out')), 5000);
-          })]);
-        } finally { clearTimeout(timer); }
       });
       async function capture() {
         let scrollHeight = viewport.height;
@@ -352,25 +436,24 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
         }
         return { bytes, thumbnail, boardThumbnail };
       }
-      await ready();
-      const start = Date.now();
-      for (const step of steps) {
-        if ('at' in step) { await new Promise(resolve => setTimeout(resolve, Math.max(0, step.at - (Date.now() - start)))); continue; }
-        if ('key' in step) { await page.keyboard.press(step.key as Parameters<typeof page.keyboard.press>[0]); continue; }
-        const selector = Object.values(step)[0];
-        await page.waitForSelector(selector, { visible: true, timeout: 3000 });
-        if ('hover' in step) await page.hover(selector);
-        if ('click' in step) await page.click(selector);
-        if ('focus' in step) await page.focus(selector);
-      }
-      await ready();
+      await replayBoard(page, steps);
       const audit = !format || opts.audit;
       const shot = format && audit ? await capture() : undefined;
       const findings: Finding[] = audit ? await page.evaluate(inspectBoard) : [];
       if (audit) {
+        // Measured text collisions are bounded (600 runs, 12 reported); a throwing probe must not hide the other checks.
+        const crowd = await page.evaluate(findTextCrowding, 'body').catch(() => {
+          findings.push({rule:'text-crowding', detail:'Text overlap check unavailable', heuristic:true});
+          return { items: [], total: 0 };
+        });
+        for (const c of crowd.items) findings.push({ rule: c.kind === 'overlap' ? 'text-overlap' : 'text-crowding', detail: describeCrowd(c), heuristic: c.kind === 'touch' });
+        if (crowd.total > crowd.items.length) findings.push({ rule: 'text-crowding', detail: `${crowd.total - crowd.items.length} more text collisions not listed`, heuristic: true });
+      }
+      if (audit) {
+        await checkDialogs(page, findings);
         if (steps.length === 0) {
           // Probe up to 8 visible interactive controls for hover-induced layout jumps (ignores GPU transforms).
-          const handles = await page.$$('#root button, #root a[href], #root [role="button"], #root [role="tab"]');
+          const handles = await page.$$('body :is(button,summary,a[href],[role="button"],[role="tab"])');
           const seenSrc = new Set<string>();
           let probed = 0;
           for (const handle of handles) {
@@ -387,7 +470,7 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
                   return (cs.position === 'static' || cs.position === 'relative') && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') >= 0.05;
                 };
                 const sibs = [...(el.parentElement?.children ?? [])].filter(isFlowSib)
-                  .slice(0, 12).map(c => { const sr = c.getBoundingClientRect(); return [sr.left, sr.top, sr.width, sr.height]; });
+                  .slice(0, 12).map(c => { const sr = c.getBoundingClientRect(); return [sr.left + scrollX, sr.top + scrollY, sr.width, sr.height]; });
                 return { src, ow: el.offsetWidth, oh: el.offsetHeight, sibs };
               });
               if (!before || seenSrc.has(before.src + ':' + before.ow)) continue;
@@ -405,7 +488,7 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
                 for (let i = 0; i < Math.min(sibs.length, prev.sibs.length); i++) {
                   const sr = sibs[i].getBoundingClientRect();
                   const p = prev.sibs[i];
-                  maxDelta = Math.max(maxDelta, Math.abs(sr.left - p[0]), Math.abs(sr.top - p[1]), Math.abs(sr.width - p[2]), Math.abs(sr.height - p[3]));
+                  maxDelta = Math.max(maxDelta, Math.abs(sr.left + scrollX - p[0]), Math.abs(sr.top + scrollY - p[1]), Math.abs(sr.width - p[2]), Math.abs(sr.height - p[3]));
                 }
                 resolve(maxDelta);
               })), before);
@@ -416,14 +499,7 @@ export async function reviewBoard(url: URL, viewport: Board['viewports'][number]
           }
           for (const handle of handles) await handle.dispose().catch(() => {});
         }
-        await page.keyboard.press('Tab');
-        const invisible = await page.evaluate(() => {
-          const el = document.activeElement;
-          if (!el || el === document.body || !el.matches(':focus-visible')) return false;
-          const style = getComputedStyle(el);
-          return style.outlineStyle === 'none' && style.boxShadow === 'none';
-        });
-        if (invisible) findings.push({ rule: 'focus-visible', detail: 'No visible keyboard focus indicator', heuristic: true });
+        await checkKeyboard(page, findings);
       }
       const { bytes, thumbnail, boardThumbnail } = shot ?? (format ? await capture() : {});
       await Promise.allSettled(pendingResponses);
@@ -461,8 +537,9 @@ export async function stitchMatrix(tiles: { label: string; bytes: Uint8Array; wi
   const esc = (s: string) => s.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
   const cols = new Set(tiles.map(t => t.width)).size;
   const browser = sharedBrowser ?? await launchBrowser();
-  const sheet = await browser.newPage();
+  let sheet: Page | undefined;
   try {
+    sheet = await browser.newPage();
     await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: 1 });
     await sheet.setContent(`<!doctype html><html><head><style>
       * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -482,7 +559,7 @@ export async function stitchMatrix(tiles: { label: string; bytes: Uint8Array; wi
     const bytes = new Uint8Array(await sheet.screenshot({ type: format, ...(format === 'webp' && { quality: 85 }), clip: { ...rect, scale: 1 }, captureBeyondViewport: true }));
     return { bytes, width: Math.round(rect.width * ratio), height: Math.round(rect.height * ratio) };
   } finally {
-    await sheet.close();
+    await sheet?.close().catch(() => {});
     if (!sharedBrowser) await browser.close();
   }
 }

@@ -1,0 +1,15 @@
+/* Keyboard shortcuts dialog (ui/Dialog size md); the groups and rows also fill Settings > Shortcuts. */
+.dialog.shortcuts { max-height: min(720px, 100%); } /* dialog height */
+.shortcuts-head { display: flex; align-items: center; gap: var(--spacing-3); flex: none; padding: var(--spacing-3) var(--spacing-3) var(--spacing-3) var(--spacing-4); border-bottom: var(--line-width) solid var(--color-line); }
+.shortcuts-title { margin: 0; flex: none; color: var(--color-fg); font-size: var(--text-ui); line-height: var(--leading-ui); font-weight: var(--font-weight-medium); }
+.shortcuts-search { flex: 1; padding: 0 var(--space-inset); } /* off-scale: 10px inset */
+.shortcuts-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--spacing-4) var(--spacing-4) var(--spacing-5); columns: 2; column-gap: var(--spacing-8); }
+.shortcuts-group { break-inside: avoid; margin-bottom: var(--spacing-5); }
+.shortcuts-group:last-child { margin-bottom: 0; }
+.shortcuts-group-title { display: flex; align-items: center; height: var(--container-row); margin: 0; color: var(--color-fg-3); font-size: var(--text-ui); font-weight: var(--font-weight-regular); }
+.shortcuts-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-2); height: var(--container-row); color: var(--color-fg); }
+.shortcuts-keys { display: flex; gap: var(--spacing-1); }
+
+.dialog.shortcuts.is-filtered { width: 360px; } /* dialog width while filtering */
+.shortcuts.is-filtered .shortcuts-head { padding: var(--spacing-3); gap: var(--spacing-2); }
+.shortcuts.is-filtered .shortcuts-body { columns: 1; padding: var(--spacing-3) var(--spacing-4) var(--spacing-4); }

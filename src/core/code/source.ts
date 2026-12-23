@@ -1,4 +1,5 @@
 import type { CodeToken } from '../../shared/code.ts';
+import { isShadcnColorToken } from '../../shared/tokens.ts';
 import type ts from 'typescript';
 import { createRequire } from 'node:module';
 import { readFileSync, renameSync } from 'node:fs';
@@ -11,21 +12,32 @@ import { localFile } from './manifest.ts';
 
 export const digest = (source: string | Buffer) => createHash('sha256').update(source).digest('hex');
 const require = createRequire(import.meta.url);
-function jsx(file: string, code: string) {
+export function jsx(file: string, code: string) {
   const ts = require('typescript') as typeof import('typescript');
   const ast = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, file.endsWith('.jsx') ? ts.ScriptKind.JSX : ts.ScriptKind.TSX);
   return { ts, ast };
 }
-function walk(node: ts.Node, visit: (node: ts.Node) => void) {
+export function walk(node: ts.Node, visit: (node: ts.Node) => void) {
   visit(node);
   node.forEachChild(child => walk(child, visit));
 }
 
-export function attributeSource(file: string, code: string) {
+export function attributeSource(file: string, code: string, alias: (spec: string) => boolean = () => false) {
   const { ts, ast } = jsx(file, code), output = new MagicString(code);
   const hash = digest(code);
+  const local = new Set(ast.statements.flatMap(s => {
+    const clause = ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && (/^(?:\.{1,2}|[@~])?\//.test(s.moduleSpecifier.text) || alias(s.moduleSpecifier.text)) && !s.importClause?.isTypeOnly ? s.importClause : undefined;
+    const named = clause?.namedBindings && ts.isNamedImports(clause.namedBindings) ? clause.namedBindings.elements.filter(e => !e.isTypeOnly).map(e => e.name.text) : [];
+    return clause?.name ? [clause.name.text, ...named] : named;
+  }));
   walk(ast, node => {
     if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
+    if (ts.isIdentifier(node.tagName) && !/^[a-z]/.test(node.tagName.text) && local.has(node.tagName.text)) {
+      // The owning fiber keeps this prop, so a picked element maps to the exact call that rendered it.
+      const { line, character } = ast.getLineAndCharacterOfPosition(node.getStart(ast));
+      output.appendLeft(node.attributes.end, ' data-chort-call={' + JSON.stringify(file + ':' + (line + 1) + ':' + (character + 1) + '#' + hash) + '}');
+      return;
+    }
     if (!ts.isIdentifier(node.tagName) || !/^[a-z]/.test(node.tagName.text)) return;
     if (node.attributes.properties.some(p => ts.isJsxAttribute(p) && p.name.getText(ast) === 'data-chort-src')) return;
     const { line, character } = ast.getLineAndCharacterOfPosition(node.getStart(ast));
@@ -58,9 +70,9 @@ export async function replaceFile(path: string, data: string, previous?: string)
   } finally { await rm(temp, { force: true }); }
 }
 
-export function parseAnchor(source: string) {
-  const match = /^(.+\.(?:tsx|jsx)):(\d+):(\d+)$/.exec(source);
-  if (!match || Number(match[2]) < 1 || Number(match[3]) < 1) throw Error('Invalid JSX source');
+export function parseAnchor(source: string, review = false) {
+  const match = /^(.+\.(?:tsx|jsx|astro)):(\d+):(\d+)$/.exec(source);
+  if (!match || (!review && match[1].endsWith('.astro')) || Number(match[2]) < 1 || Number(match[3]) < 1) throw Error('Invalid JSX source');
   return { file: match[1], line: Number(match[2]), column: Number(match[3]) };
 }
 
@@ -89,14 +101,14 @@ export async function sourceFiles(root: string) {
       if (entry.name.startsWith('.') || ['node_modules','dist','build','coverage'].includes(entry.name)) continue;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) await visit(path);
-      else if (entry.isFile() && /\.(?:[cm]?[jt]sx?|css|html|json|ya?ml|svg|woff2?|png|jpe?g|webp)$/.test(entry.name)) files.push(relative(root, path));
+      else if (entry.isFile() && /\.(?:[cm]?[jt]sx?|astro|css|html|json|ya?ml|svg|woff2?|png|jpe?g|webp)$/.test(entry.name)) files.push(relative(root, path));
     }
   }
   await visit(root);
   return files.sort();
 }
 
-export const tokenSources = ['tokens.css', 'src/tokens.css', 'styles/tokens.css', 'src/app/globals.css', 'app/globals.css', 'src/globals.css', 'src/index.css'];
+export const tokenSources = ['tokens.css', 'src/tokens.css', 'styles/tokens.css', 'src/styles/tokens.css', 'src/app/globals.css', 'app/globals.css', 'src/globals.css', 'src/index.css'];
 
 export async function tokenFile(root: string) {
   for (const source of tokenSources) {
@@ -123,8 +135,25 @@ function themeDeclaration(decl: postcss.Declaration) {
   return themes.every(theme => theme === themes[0]) ? themes[0] : undefined;
 }
 
-function tokenGroup(name: string, value: string): CodeToken['group'] {
-  if (name.startsWith('--color-') || /^(?:#|(?:rgba?|hsla?|oklch|color)\()/i.test(value)) return 'Colors';
+const isThemeAtRule = (decl: postcss.Declaration) => decl.parent?.type === 'atrule' && decl.parent.name === 'theme';
+const isVarAlias = (value: string) => /^var\(\s*--[\w-]+(?:\s*,[\s\S]+)?\s*\)$/.test(value.trim());
+const COLOR_LITERAL = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(|transparent$|currentcolor$)/i;
+
+function isColorToken(name: string, value: string, lookup: Map<string, string>, seen = new Set<string>()): boolean {
+  if (name.startsWith('--color-') || isShadcnColorToken(name) || COLOR_LITERAL.test(value)) return true;
+  if (seen.has(name)) return false;
+  seen.add(name);
+  const ref = /^var\(\s*(--[\w-]+)(?:\s*,\s*([\s\S]+))?\s*\)$/.exec(value);
+  if (!ref) return false;
+  const target = lookup.get(ref[1]);
+  if (target !== undefined && isColorToken(ref[1], target, lookup, seen)) return true;
+  if (ref[1].startsWith('--color-') || isShadcnColorToken(ref[1])) return true;
+  if (ref[2] && COLOR_LITERAL.test(ref[2].trim())) return true;
+  return false;
+}
+
+function tokenGroup(name: string, value: string, lookup: Map<string, string>): CodeToken['group'] {
+  if (isColorToken(name, value, lookup)) return 'Colors';
   if (/^--radius/.test(name)) return 'Radius';
   if (/^--(?:font|text|leading|tracking|type)/.test(name)) return 'Type';
   if (/^--(?:spacing|space|gap)/.test(name)) return 'Spacing';
@@ -143,10 +172,10 @@ async function tokenUses(root: string, names?: string[]) {
     return [];
   });
   for (const file of await sourceFiles(root)) {
-    if (!/\.(?:css|[cm]?[jt]sx?|html|svg)$/.test(file)) continue;
+    if (!/\.(?:css|[cm]?[jt]sx?|astro|html|svg)$/.test(file)) continue;
     const code = await readFile(await localFile(root, file), 'utf8');
     for (const [,name] of code.matchAll(/var\(\s*(--[\w-]+)(?=\s*[,\)])/g)) uses.set(name,(uses.get(name) ?? 0) + 1);
-    if (file !== 'tokens.css' && /\.(?:[jt]sx|html)$/.test(file)) {
+    if (file !== 'tokens.css' && /\.(?:[jt]sx|astro|html)$/.test(file)) {
       for (const [name, pattern] of tw) {
         const hits = code.match(pattern)?.length ?? 0;
         if (hits) uses.set(name, (uses.get(name) ?? 0) + hits);
@@ -156,17 +185,39 @@ async function tokenUses(root: string, names?: string[]) {
   return uses;
 }
 
+export function parseTokens(css: string) {
+  const raw: { name: string; value: string; theme: string; themeAlias: boolean }[] = [];
+  const concrete = new Set<string>();
+  postcss.parse(css).walkDecls(/^--[\w-]+$/, decl => {
+    const theme = themeDeclaration(decl);
+    if (theme === undefined) return;
+    const value = decl.value.trim();
+    const themeAlias = isThemeAtRule(decl) && isVarAlias(value);
+    if (!themeAlias) concrete.add(`${theme}\0${decl.prop}`);
+    raw.push({ name: decl.prop, value, theme, themeAlias });
+  });
+  const kept = raw.filter(item => !(item.themeAlias && concrete.has(`${item.theme}\0${item.name}`)));
+  const baseLookup = new Map<string, string>();
+  const themeLookups = new Map<string, Map<string, string>>();
+  for (const item of kept) {
+    if (!item.theme) baseLookup.set(item.name, item.value);
+    else {
+      const map = themeLookups.get(item.theme) ?? themeLookups.set(item.theme, new Map()).get(item.theme)!;
+      map.set(item.name, item.value);
+    }
+  }
+  return kept.map(({ name, value, theme }): CodeToken => {
+    const lookup = theme ? new Map([...baseLookup, ...(themeLookups.get(theme) ?? [])]) : baseLookup;
+    return { name, value, group: tokenGroup(name, value, lookup), uses: 0, ...(theme && { theme }) };
+  });
+}
+
 export async function readTokens(root: string) {
   const file = await tokenFile(root);
   if (!file) return { hash: digest(''), tokens: [] };
   const { source, path } = file;
   const css = await readFile(path, 'utf8');
-  const tokens: CodeToken[] = [];
-  postcss.parse(css).walkDecls(/^--[\w-]+$/, decl => {
-    const theme = themeDeclaration(decl);
-    if (theme === undefined) return;
-    tokens.push({ name: decl.prop, value: decl.value.trim(), group: tokenGroup(decl.prop, decl.value.trim()), uses: 0, ...(theme && { theme }) });
-  });
+  const tokens = parseTokens(css);
   if (tokens.length) {
     const uses = await tokenUses(root, [...new Set(tokens.map(t => t.name))]);
     for (const t of tokens) t.uses = uses.get(t.name) ?? 0;
@@ -184,10 +235,11 @@ export async function editToken(root: string, name: string, value: string, hash?
   sheet.walkDecls(name, decl => {
     if (themeDeclaration(decl) === theme) targets.push(decl);
   });
-  if (targets.length !== 1) return { conflict: true };
+  const resolved = targets.length > 1 ? targets.filter(decl => !(isThemeAtRule(decl) && isVarAlias(decl.value))) : targets;
+  if (resolved.length !== 1) return { conflict: true };
   // Parse the replacement by itself, including unmatched quotes and parentheses.
   postcss.parse('a{' + name + ':' + value + '}');
-  targets[0].value = targets[0].value.replace(/^(\s*)[\s\S]*?(\s*)$/, (_, before, after) => before + value + after);
+  resolved[0].value = resolved[0].value.replace(/^(\s*)[\s\S]*?(\s*)$/, (_, before, after) => before + value + after);
   const uses = (await tokenUses(root, [name])).get(name) ?? 0;
   const updated = sheet.toString();
   return await replaceFile(path, updated, css) ? { conflict: false, hash: tokenHash(source, updated), uses } : { conflict: true };

@@ -2,8 +2,9 @@ import type { DesignIssue, DesignReport } from '../../shared/worker.ts';
 import type { Node } from '../../shared/types.ts';
 import type { Renderer } from '../render/apply.ts';
 import { rect } from './measure.ts';
-import { systemIssues } from '../../shared/system.ts';
+import { systemIssues, tokenKind } from '../../shared/system.ts';
 import { isSystemFontFamily } from '../../shared/font-family.ts';
+import { describeCrowd, findTextCrowding } from '../../shared/text-crowding.ts';
 
 let paint: CanvasRenderingContext2D | null | undefined;
 const resolved = new Map<string, [number, number, number, number] | null>(); // canvas readback is slow; computed colors repeat across nodes
@@ -159,6 +160,27 @@ export function createColorNormalizer(ctx: CanvasRenderingContext2D | OffscreenC
   };
 }
 
+function parseRgba(normalized: string): [number, number, number, number] | null {
+  const hex = /^#([0-9a-f]{6})$/i.exec(normalized);
+  if (hex) return [parseInt(hex[1].slice(0, 2), 16), parseInt(hex[1].slice(2, 4), 16), parseInt(hex[1].slice(4, 6), 16), 1];
+  const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(normalized);
+  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])];
+  return null;
+}
+
+function resolveColorTokenValue(tokens: Record<string, string>, name: string): string {
+  const seen = new Set<string>();
+  let current = name;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const value = tokens[current]?.trim() ?? '';
+    const ref = /^var\(\s*(--[\w-]+)\s*\)$/.exec(value);
+    if (!ref || !Object.hasOwn(tokens, ref[1])) return value;
+    current = ref[1];
+  }
+  return '';
+}
+
 function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<string, string[]>, only?: string[]): DesignReport {
   const onlySet = only ? new Set(only) : null;
   const issues: DesignIssue[] = [];
@@ -170,16 +192,48 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
     while (parent) { if (parent.id === rootId) return true; parent = renderer.doc.nodes[parent.parent]; }
     return false;
   }).filter(node => renderer.element(node.id)?.checkVisibility?.({ visibilityProperty: true }) !== false);
-  const hasTokens = Object.keys(renderer.doc.tokens).length > 0;
-  const normalizeColor = hasTokens ? createColorNormalizer() : null;
-  const tokenColors = new Set<string>();
-  if (normalizeColor) {
-    for (const value of Object.values(renderer.doc.tokens)) {
-      if (!COLOR_TOKEN.test(value.trim())) continue;
-      const normalized = normalizeColor(value);
-      if (normalized) tokenColors.add(normalized);
+  const hasColorTokens = Object.keys(renderer.doc.tokens).some(name => tokenKind(renderer.doc, name) === 'color');
+  const normalizeColor = hasColorTokens ? createColorNormalizer() : null;
+  type ColorPalette = { byNorm: Map<string, string>; entries: { name: string; raw: string; rgba: [number, number, number, number] | null }[] };
+  const palettes = new Map<string, ColorPalette>();
+  const paletteFor = (theme?: string): ColorPalette => {
+    const key = theme && renderer.doc.themes?.[theme] ? theme : '';
+    let palette = palettes.get(key);
+    if (palette) return palette;
+    const byNorm = new Map<string, string>();
+    const entries: ColorPalette['entries'] = [];
+    if (normalizeColor) {
+      const merged = key ? { ...renderer.doc.tokens, ...renderer.doc.themes![key] } : renderer.doc.tokens;
+      for (const name of Object.keys(merged)) {
+        const resolved = resolveColorTokenValue(merged, name);
+        if (!COLOR_TOKEN.test(resolved)) continue;
+        const normalized = normalizeColor(resolved);
+        if (!normalized) continue;
+        if (!byNorm.has(normalized)) byNorm.set(normalized, name);
+        entries.push({ name, raw: resolved, rgba: parseRgba(normalized) });
+      }
     }
-  }
+    palette = { byNorm, entries };
+    palettes.set(key, palette);
+    return palette;
+  };
+  const nearestColorToken = (palette: ColorPalette, normalized: string) => {
+    const target = parseRgba(normalized);
+    if (!target) return undefined;
+    let best: { name: string; raw: string } | undefined;
+    let bestDist = Infinity;
+    for (const entry of palette.entries) {
+      if (!entry.rgba) continue;
+      const dist = (entry.rgba[0] - target[0]) ** 2 + (entry.rgba[1] - target[1]) ** 2 + (entry.rgba[2] - target[2]) ** 2 + ((entry.rgba[3] - target[3]) * 255) ** 2;
+      if (dist < bestDist) { bestDist = dist; best = entry; }
+    }
+    return best;
+  };
+  const themeOf = (node: Node) => {
+    let at: Node | undefined = node;
+    while (at) { if (at.theme) return at.theme; at = renderer.doc.nodes[at.parent]; }
+    return undefined;
+  };
   let scrolled = false;
   const artboard = (node: Node) => { let current = node; while (renderer.doc.nodes[current.parent]) current = renderer.doc.nodes[current.parent]; return current; };
   for (const node of members) {
@@ -222,27 +276,53 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
         const threshold = size >= 24 || (size >= 18.66 && Number(css.fontWeight) >= 700) ? 3 : 4.5;
         if (ratio < threshold) issues.push({ rule: 'contrast', nodeId: node.id, message: `${node.name} contrast is ${ratio.toFixed(1)}:1, needs ${threshold}:1` });
       }
-      const family = css.fontFamily.split(',')[0]?.replace(/["']/g, '').trim();
-      if (family && !isSystemFontFamily(family)) {
-        if (!platformFonts?.[node.id]) issues.push({ rule: 'missing-font', nodeId: node.id, message: `${family} font fallback cannot be checked without platform font data`, status: 'unchecked' });
+      // Verify the families that paint text: a span can set its own family, so the node's may paint nothing.
+      const painted = new Set<string>();
+      const collect = (at: Element) => {
+        if ([...at.childNodes].some(child => child.nodeType === 3 && child.textContent?.trim())) painted.add(getComputedStyle(at).fontFamily.split(',')[0]?.replace(/["']/g, '').trim());
+        for (const child of at.children) if (!child.hasAttribute('data-node-id')) collect(child);
+      };
+      collect(element);
+      const fonts = platformFonts?.[node.id];
+      for (const family of painted) {
+        if (!family || isSystemFontFamily(family)) continue;
+        // Chromium reports no fonts for text it has not laid out; that is unknown, not a substitution.
+        if (!fonts?.length) issues.push({ rule: 'missing-font', nodeId: node.id, message: `${family} is unverified: the browser reported no rendered font for this text`, status: 'unchecked' });
         // Static faces report their face name ("Geist SemiBold" for the family Geist).
-        else if (!platformFonts[node.id].some(name => name.toLowerCase().startsWith(family.toLowerCase()))) issues.push({ rule: 'missing-font', nodeId: node.id, message: `${family} fell back to ${platformFonts[node.id].join(', ')}; pick a family from get_font_family_info` });
+        else if (!fonts.some(name => name.toLowerCase().startsWith(family.toLowerCase()))) issues.push({ rule: 'missing-font', nodeId: node.id, message: `${family} fell back to ${fonts.join(', ')}; pick a family from get_font_family_info` });
       }
     }
     if (node.id === board.id && node.styles.some(([name, value]) => name === 'height' && /px$/.test(value)) && element.scrollHeight > element.clientHeight + 1) issues.push({ rule: 'artboard-fit', nodeId: node.id, message: `${node.name} content exceeds fixed height; set height to fit-content` });
-    if (normalizeColor) for (const [property, value] of node.styles) {
+    const styleEntries: [string, string, string?][] = [
+      ...node.styles.map(([p, v]): [string, string, string?] => [p, v]),
+      ...Object.entries(node.states ?? {}).flatMap(([state, pairs]) =>
+        pairs.map(([p, v]): [string, string, string?] => [p, v, state])),
+    ];
+    const palette = normalizeColor ? paletteFor(themeOf(node)) : null;
+    if (normalizeColor && palette) for (const [property, value, state] of styleEntries) {
       if (!COLOR_STYLE_PROP.test(property)) continue;
       if (property === 'background' && /gradient\(/i.test(value)) continue;
       const stripped = stripNonRawColorCalls(value);
+      const label = state ? `${state}:${property}` : property;
       for (const match of stripped.matchAll(RAW_COLOR_LITERAL)) {
         const raw = match[0].trim();
         const normalized = normalizeColor(raw);
-        if (normalized && !tokenColors.has(normalized)) issues.push({ rule: 'off-token', nodeId: node.id, message: `${property} ${raw} matches no token; use var(--name) or add the token` });
+        if (!normalized) continue;
+        const exact = palette.byNorm.get(normalized);
+        if (exact) {
+          issues.push({ rule: 'off-token', nodeId: node.id, message: `${label} ${raw} → write var(${exact})` });
+        } else {
+          const near = nearestColorToken(palette, normalized);
+          const hint = near ? `nearest var(${near.name}) is ${near.raw}, use it or add the token` : 'use var(--name) or add the token';
+          issues.push({ rule: 'off-token', nodeId: node.id, message: `${label} ${raw} matches no token; ${hint}` });
+        }
       }
     }
-    for (const [property, value] of node.styles) for (const match of value.matchAll(/var\(\s*(--[\w-]+)/g)) {
+    for (const [property, value, state] of styleEntries) for (const match of value.matchAll(/var\(\s*(--[\w-]+)/g)) {
       const rest = value.slice(match.index! + match[0].length, value.indexOf(')', match.index!));
-      if (!css.getPropertyValue(match[1]).trim() && !rest.includes(',')) issues.push({ rule: 'off-token', nodeId: node.id, message: `${property} references undefined ${match[1]}` });
+      if (!css.getPropertyValue(match[1]).trim() && !rest.includes(',')) {
+        issues.push({ rule: 'off-token', nodeId: node.id, message: `${state ? `${state}:${property}` : property} references undefined ${match[1]}` });
+      }
     }
   }
   issues.push(...systemIssues(renderer.doc, rootId, members));
@@ -272,13 +352,17 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
       }
     }
   }
+  const rootEl = renderer.element(rootId);
+  if (rootEl) for (const c of findTextCrowding(rootEl).items) {
+    const aId = c.a.node, bId = c.b.node;
+    const nodeId = onlySet && bId && onlySet.has(bId) && (!aId || !onlySet.has(aId)) ? bId : (aId ?? bId ?? rootId);
+    if (renderer.doc.nodes[nodeId]) issues.push({ rule: 'crowding', nodeId, message: describeCrowd({ ...c, a: { ...c.a, src: c.a.node }, b: { ...c.b, src: c.b.node } }) });
+  }
   if (scrolled && typeof window !== 'undefined') window.scrollTo(0, 0);
   return { issues: onlySet ? issues.filter(issue => onlySet.has(issue.nodeId)) : issues };
 }
 
-export function check(renderer: Renderer, rootId: string, platformFonts?: Record<string, string[]>, widths?: number[], only?: string[]): DesignReport {
-  if (!widths?.length) return checkOnce(renderer, rootId, platformFonts, only);
-  if (!renderer.doc.nodes[rootId]) return { issues: [{ rule: 'overflow', nodeId: rootId, message: 'Node not found' }] };
+export function previewWidth(renderer: Renderer, rootId: string, width: number) {
   const host = renderer.hosts?.get(rootId) ?? (typeof document !== 'undefined' ? document.querySelector<HTMLElement>(`[data-artboard-id="${CSS.escape(rootId)}"]`) : null);
   const inner = renderer.element(rootId) ?? host?.shadowRoot?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(rootId)}"]`) ?? null;
   const prevHost = host ? [host.style.getPropertyValue('width'), host.style.getPropertyPriority('width')] as const : null;
@@ -288,23 +372,26 @@ export function check(renderer: Renderer, rootId: string, platformFonts?: Record
     if (prev[0]) el.style.setProperty('width', prev[0], prev[1]);
     else el.style.removeProperty('width');
   };
+  if (host) host.style.width = `${width}px`;
+  if (inner) inner.style.width = `${width}px`;
+  return () => {
+    restore(host, prevHost);
+    restore(inner, prevInner);
+  };
+}
+
+export function check(renderer: Renderer, rootId: string, platformFonts?: Record<string, string[]>, widths?: number[], only?: string[]): DesignReport {
+  if (!widths?.length) return checkOnce(renderer, rootId, platformFonts, only);
+  if (!renderer.doc.nodes[rootId]) return { issues: [{ rule: 'overflow', nodeId: rootId, message: 'Node not found' }] };
   const issues: DesignIssue[] = [];
-  try {
-    for (const width of widths) {
-      if (!Number.isFinite(width) || width <= 0) continue;
-      if (host) host.style.width = `${width}px`;
-      if (inner) inner.style.width = `${width}px`;
-      if (host) void host.offsetWidth;
-      if (inner) void inner.offsetWidth;
+  for (const width of widths) {
+    if (!Number.isFinite(width) || width <= 0) continue;
+    const restore = previewWidth(renderer, rootId, width);
+    try {
       for (const issue of checkOnce(renderer, rootId, platformFonts, only).issues) {
         issues.push({ ...issue, width, message: `[${width}px] ${issue.message}` });
       }
-    }
-  } finally {
-    restore(host, prevHost);
-    restore(inner, prevInner);
-    if (host) void host.offsetWidth;
-    if (inner) void inner.offsetWidth;
+    } finally { restore(); }
   }
   return { issues };
 }

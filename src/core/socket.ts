@@ -22,7 +22,7 @@ const simple = z.discriminatedUnion('type', [
   z.object({ type: z.literal('redo'), file }).strict(),
   z.object({ type: z.literal('undoTurn'), file }).strict(),
   z.object({ type: z.literal('restore'), file, turnId: z.string().min(1) }).strict(),
-  z.object({ type: z.literal('stop'), file, actorId: z.string().min(1) }).strict(),
+  z.object({ type: z.literal('stop'), file, actorId: z.string().min(1), turnId: z.string().min(1).optional() }).strict(),
   z.object({ type: z.literal('retrySave'), file }).strict(),
   z.object({ type: z.literal('op'), id: z.string().min(1), file, name: z.string().min(1), args: z.unknown() }).strict(),
 ]);
@@ -40,8 +40,8 @@ export function createSocket(deps: Deps) {
   };
   const subscriptions = [
     deps.events.on('commit', ({ file, commit }) => broadcast(commitMessage(file, commit), watched => watched.has(file))),
-    deps.events.on('reloaded', ({ file }) => { for (const client of clients.values()) if (client.watched.has(file)) void client.snapshot(file); }),
-    deps.events.on('turn', ({ file, turn }) => broadcast({ type: 'turn', file, turn }, watched => watched.has(file))),
+    deps.events.on('reloaded', ({ file }) => { for (const client of clients.values()) if (client.watched.has(file)) client.snapshot(file).catch(() => {}); /* the workspace is closing or the file is gone */ }),
+    deps.events.on('turn', ({ file, turn, turns }) => broadcast({ type: 'turn', file, turn, turns }, watched => watched.has(file))),
     deps.events.on('agents', ({ list }) => broadcast({ type: 'agents', list })),
     deps.events.on('files', () => broadcast({ type: 'files' })),
     deps.events.on('fileMoved', ({ from, to }) => {
@@ -61,8 +61,8 @@ export function createSocket(deps: Deps) {
     const send = (message: ServerMessage) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message)); };
     async function snapshot(file: string) {
       const entry = await deps.open.get(file);
-      const turns = deps.turns.get(file);
-      send({ type: 'snapshot', file, doc: entry.store.snapshot(), rev: entry.store.rev, turn: [...turns].reverse().find(turn => turn.state === 'running') ?? turns.at(-1) ?? null });
+      const turns = deps.turns.running(file);
+      send({ type: 'snapshot', file, doc: entry.store.snapshot(), rev: entry.store.rev, turn: turns[0] ?? deps.turns.get(file).at(-1) ?? null, turns });
       // Also follows a watch and an external reload, which clears the stacks without a commit.
       send({ type: 'history', file, ...entry.store.can() });
       send({ type: 'saveError', file, state: deps.open.saveError(file) });
@@ -129,7 +129,7 @@ export function createSocket(deps: Deps) {
               deps.turns.noteCommit(message.file, human);
               break;
             }
-            case 'stop': deps.turns.stop(message.file, message.actorId); break;
+            case 'stop': deps.turns.stop(message.file, message.actorId, undefined, message.turnId); break;
             case 'retrySave': await deps.open.retrySave(message.file); break;
           }
         // A failed undo / redo / undoTurn (a refusal) answers with its type as id, so the editor footer shows it.

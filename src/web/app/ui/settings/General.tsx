@@ -38,11 +38,11 @@ export function General({ info }: { info: Info }) {
     </Group>
     <Group title="Rendering">
       {info.browser.found
-        ? <Line icon={Globe} name={info.browser.name ?? 'Browser'} description="Draws and measures your designs" />
+        ? <Line icon={Globe} name={info.browser.name ?? 'Browser'} />
         : <Line icon={CircleAlert} danger name="No browser found" description="Install Google Chrome to render designs" />}
     </Group>
     <Group title="Updates">
-      <Line icon={RotateCw} danger={updateState === 'error'} className={updateState === 'error' ? 'is-error' : ''} name={<>Version <span className="mono">{info.version}</span></>} description={updateDesc}>
+      <Line icon={RotateCw} danger={updateState === 'error'} className={updateState === 'error' ? 'is-error' : ''} name={`Version ${info.version}`} description={updateDesc}>
         {desktop?.showNotes && <Button onClick={() => void desktop.showNotes()}>What’s new</Button>}
         {desktop?.checkForUpdates && <Button className={`set-update${checking ? ' is-checking' : ''}`} icon={checking ? LoaderCircle : undefined} disabled={checking} aria-busy={checking} onClick={() => void checkUpdates()}>
           {checking ? 'Checking' : updateState === 'error' ? 'Try again' : 'Check for updates'}

@@ -39,7 +39,7 @@ it('snaps real ruler drags to visible rendered bounds and preserves guide owners
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
     await page.evaluateOnNewDocument(active => {
-      localStorage.setItem('chort.ui', JSON.stringify({ tabs: [active], active }));
+      localStorage.setItem('chort.ui', JSON.stringify({ manualEditing: true, tabs: [active], active }));
       localStorage.setItem('chort.view', JSON.stringify({ rulers: true, snap: true }));
     }, file);
     await gotoWorker(page, `http://127.0.0.1:${app.port}/`);

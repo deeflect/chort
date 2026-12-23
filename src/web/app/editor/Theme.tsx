@@ -1,30 +1,24 @@
-// Theme tab (Paper board 22): the document's tokens in ten collapsible groups. Every change is one setTokens op.
-import { useState } from 'react';
-import { Check, ChevronDown, ChevronRight, File as FileIcon, FileCode2, FolderInput, Pencil, RotateCcw, Trash2, TriangleAlert, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, File as FileIcon, FileCode2, FolderInput, Pencil, Plus, RotateCcw, Trash2, TriangleAlert } from 'lucide-react';
+import type { ApiMethods } from '../../../shared/api.ts';
 import type { Doc } from '../../../shared/types.ts';
 import { api } from '../../client/api.ts';
 import { useClient } from '../store.ts';
-import { Button, Checkbox, Field, IconButton, SearchField, SelectTrigger, TextArea } from '../ui/controls.tsx';
-import { Dialog } from '../ui/Dialog.tsx';
+import { Button, Checkbox, Disclosure, PlainButton, SearchField, SelectTrigger, TextArea } from '../ui/controls.tsx';
+import { Dialog, DialogBody, DialogFoot, DialogHead } from '../ui/Dialog.tsx';
 import { Menu } from '../ui/Menu.tsx';
-import { Tooltip } from '../ui/Tooltip.tsx';
-import { newTokenName, TOKEN_TYPES, tokenGroups, tokenName, tokenPrefix, type TokenType } from './logic.ts';
+import { newTokenName, TOKEN_TYPES, tokenGroups, tokenPrefix, tokenType } from './logic.ts';
 import { run, useEditor } from './state.ts';
-import { TokenSwatch } from './right/styles/Document.tsx';
+import { Section } from './right/styles/Section.tsx';
+import { TokenEditor, TokenPreview, type Edit } from './TokenEditor.tsx';
+import './Theme.css';
 
-const SHOWN = 5;
-type Edit = { name: string | null; prefix: string; type: TokenType; short: string; value: string };
-
-// B-style dialog shell (W4-06): 480 wide, 48 head, 64 foot.
-function ImportShell({ title, onClose, onSubmit, children, foot }: { title: string; onClose: () => void; onSubmit: (event: React.FormEvent) => void; children: React.ReactNode; foot: React.ReactNode }) {
-  return <Dialog label={title} className="import-dialog" onClose={onClose}>
-    <form className="import-dialog-form" onSubmit={onSubmit}>
-      <div className="import-dialog-head">
-        <h2 className="import-dialog-title">{title}</h2>
-        <Tooltip label="Close" keys="Esc"><IconButton icon={X} label="Close" onClick={onClose} /></Tooltip>
-      </div>
-      <div className="import-dialog-body">{children}</div>
-      <div className="import-dialog-foot">{foot}</div>
+function ImportShell({ title, onClose, onSubmit, children, meta, error, foot }: { title: string; onClose: () => void; onSubmit: (event: React.FormEvent) => void; children: React.ReactNode; meta?: React.ReactNode; error?: string; foot: React.ReactNode }) {
+  return <Dialog label={title} size="sm" onClose={onClose}>
+    <form className="dialog-form" onSubmit={onSubmit}>
+      <DialogHead title={title} onClose={onClose} />
+      <DialogBody>{children}</DialogBody>
+      <DialogFoot meta={meta} error={error}>{foot}</DialogFoot>
     </form>
   </Dialog>;
 }
@@ -33,31 +27,29 @@ function ImportCssDialog({ file, onClose }: { file: string; onClose: () => void 
   const [css, setCss] = useState('');
   const [bind, setBind] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ text: string; detail: string } | null>(null);
+  const [error, setError] = useState('');
   const [result, setResult] = useState<{ imported: number; warnings: string[] } | null>(null);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy || !css.trim()) return;
-    setBusy(true); setError(null);
+    setBusy(true); setError('');
     try {
       const res = await api('tokens.importCss', { file, css, bind });
       if (res.imported > 0) setResult(res);
-      else setError({ text: 'No tokens found', detail: res.warnings.join('\n') });
-    } catch (failure) { setError({ text: "Couldn't import", detail: failure instanceof Error ? failure.message : String(failure) }); }
+      else setError(['No tokens found', ...res.warnings].join('. '));
+    } catch (failure) { setError(`Couldn't import: ${failure instanceof Error ? failure.message : String(failure)}`); }
     finally { setBusy(false); }
   };
-  return <ImportShell title="Import CSS" onClose={onClose} onSubmit={submit} foot={result
-    ? <><span className="import-dialog-meta" /><Button variant="primary" onClick={onClose}>Done</Button></>
-    : <>
-        {error
-          ? <span className="import-dialog-meta is-error" role="alert" title={error.detail || undefined}>{error.text}</span>
-          : <span className="import-dialog-meta mono">:root · @theme</span>}
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" type="submit" aria-busy={busy} disabled={!css.trim()}>Import</Button>
-      </>}>
-    <TextArea className="import-textarea mono" aria-label="CSS tokens" aria-invalid={!!error} autoFocus disabled={busy}
+  return <ImportShell title="Import CSS" onClose={onClose} onSubmit={submit} error={error || undefined}
+    meta={!result && <span className="code-sample">:root · @theme</span>} foot={result
+      ? <Button variant="primary" onClick={onClose}>Done</Button>
+      : <>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" aria-busy={busy} disabled={!css.trim()}>Import</Button>
+        </>}>
+    <TextArea className="import-textarea code-sample" aria-label="CSS tokens" aria-invalid={!!error} autoFocus disabled={busy}
       placeholder={':root {\n  --color-brand: #3b82f6;\n}'}
-      value={css} onChange={event => { setCss(event.currentTarget.value); setResult(null); setError(null); }} />
+      value={css} onChange={event => { setCss(event.currentTarget.value); setResult(null); setError(''); }} />
     <Checkbox label="Bind matching values" checked={bind} disabled={busy} onChange={setBind} />
     {result && <div className="import-result" role="status">
       <p className="import-result-row"><Check size={14} aria-hidden /><span>{result.imported} {result.imported === 1 ? 'token' : 'tokens'} imported</span></p>
@@ -68,158 +60,141 @@ function ImportCssDialog({ file, onClose }: { file: string; onClose: () => void 
 
 function ImportFromDialog({ file, onClose }: { file: string; onClose: () => void }) {
   const { files } = useClient();
-  const candidates = files.filter(item => !item.archived && item.file !== file);
+  const candidates = files.filter(item => item.kind !== 'code' && !item.archived && item.file !== file);
   const [sourceFile, setSourceFile] = useState(candidates[0]?.file ?? '');
   const [tokens, setTokens] = useState(true);
   const [components, setComponents] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  type Summary = ApiMethods['files.importFrom']['result'];
+  const [preview, setPreview] = useState<Summary>();
+  const [result, setResult] = useState<Summary>();
   const selected = candidates.find(item => item.file === sourceFile);
+  const ready = !!selected && (tokens || components);
+  useEffect(() => {
+    setPreview(undefined); setError('');
+    if (!ready) return;
+    let cancelled = false;
+    api('files.importFrom', { file, sourceFile, tokens, components, preview: true })
+      .then(value => { if (!cancelled) setPreview(value); })
+      .catch(e => { if (!cancelled) setError(e.message); });
+    return () => { cancelled = true; };
+  }, [file, sourceFile, tokens, components, ready]);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (busy || !sourceFile || (!tokens && !components)) return;
+    if (busy || !ready || !preview || result || !(preview.componentsImported + preview.tokensImported)) return;
     setBusy(true); setError('');
-    try {
-      await api('files.importFrom', { file, sourceFile, tokens, components });
-      onClose();
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    try { setResult(await api('files.importFrom', { file, sourceFile, tokens, components })); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }
   };
-  return <ImportShell title="Import from file" onClose={onClose} onSubmit={submit} foot={<>
-    {error ? <span className="import-dialog-meta is-error" role="alert" title={error}>Couldn't import</span> : <span className="import-dialog-meta" />}
-    <Button onClick={onClose}>Cancel</Button>
-    <Button variant="primary" type="submit" aria-busy={busy} disabled={!sourceFile || (!tokens && !components)}>Import</Button>
+  const summary = result ?? preview;
+  const disabled = busy || !!result;
+  return <ImportShell title="Copy components and tokens" onClose={onClose} onSubmit={submit} error={error || undefined} foot={<>
+    <Button variant={result ? 'quiet' : 'ghost'} onClick={onClose}>{result ? 'Done' : 'Cancel'}</Button>
+    {!result && <Button variant="primary" type="submit" aria-busy={busy} disabled={busy || !ready || !preview || !(preview.componentsImported + preview.tokensImported)}>Copy</Button>}
   </>}>
-    <SelectTrigger label="Source file" className="import-source" value={selected?.name ?? 'No other files'} disabled={!candidates.length || busy}
+    <SelectTrigger label="Source file" className="import-source" value={selected?.name ?? 'No other drafts'} disabled={!candidates.length || disabled}
       lead={<span className="file-tile" aria-hidden><FileIcon size={14} strokeWidth={1.5} /></span>}
       items={() => candidates.map(item => ({ label: item.name, checked: item.file === sourceFile, onSelect: () => setSourceFile(item.file) }))} />
     <div className="import-checks">
-      <Checkbox label="Tokens" checked={tokens} disabled={busy} onChange={setTokens} />
-      <Checkbox label="Components" checked={components} disabled={busy} onChange={setComponents} />
+      <Checkbox label="Tokens" checked={tokens} disabled={disabled} onChange={setTokens} />
+      <Checkbox label="Components" checked={components} disabled={disabled} onChange={setComponents} />
     </div>
+    {summary && <div className="import-result" role="status">
+      <p>{result ? 'Copied' : 'One-time copy of'} {summary.componentsImported} component{summary.componentsImported === 1 ? '' : 's'} and {summary.tokensImported} token{summary.tokensImported === 1 ? '' : 's'}.</p>
+      {!!summary.tokensSkipped && <p>{result ? 'Skipped' : 'Will skip'} {summary.tokensSkipped} existing token{summary.tokensSkipped === 1 ? '' : 's'}.{summary.conflicts && ' ' + summary.conflicts.join(', ')}</p>}
+    </div>}
   </ImportShell>;
 }
 
-function Preview({ type, value }: { type: TokenType; value: string }) {
-  if (type === 'color') return <span className="token-swatch" style={{ background: value }} aria-hidden />;
-  if (type === 'radius') return <span className="token-radius" aria-hidden />;
-  if (type.startsWith('font') || type === 'lineHeight' || type === 'letterSpacing') return <span className="token-type" aria-hidden>Aa</span>;
-  return null;
+function commonTheme(doc: Doc, frames: string[]) {
+  const themes = new Set(frames.map(id => doc.nodes[id]?.theme ?? null));
+  return themes.size > 1 ? undefined : [...themes][0] ?? null;
 }
 
-// theme: edits to an existing token's value land in that theme's overrides; names and new tokens stay in the default set.
-function EditRow({ doc, edit, theme, onDone }: { doc: Doc; edit: Edit; theme: string | null; onDone: () => void }) {
-  const [short, setShort] = useState(edit.short);
-  const [value, setValue] = useState(edit.value);
-  const name = tokenName(doc, edit.prefix, short, edit.name ?? undefined);
-  const bad = name === null || !value.trim();
-  const commit = () => {
-    if (bad) return;
-    const next = value.trim();
-    if (edit.name === null) void run({ name: 'setTokens', args: { set: { [name]: next }, meta: { [name]: { type: edit.type } } } });
-    else if (name !== edit.name || next !== edit.value) void run({ name: 'setTokens', args: { ...(name !== edit.name && { rename: { [edit.name]: name } }),
-      ...(theme ? next !== edit.value && { themes: { [theme]: { [name]: next } } } : { set: { [name]: next } }) } });
-    onDone();
-  };
-  const keys = (event: React.KeyboardEvent) => {
-    event.stopPropagation();
-    if (event.key === 'Enter') { event.preventDefault(); commit(); }
-    else if (event.key === 'Escape') { event.preventDefault(); onDone(); }
-  };
-  return <div className="token-edit" onKeyDown={keys}>
-    <Preview type={edit.type} value={value} />
-    <Field className="field-inline token-input" aria-label="Token name" aria-invalid={name === null} value={short} autoFocus
-      onFocus={event => event.currentTarget.select()} onChange={event => setShort(event.currentTarget.value)} />
-    <Field className="field-inline token-input token-value-input mono" aria-label="Token value" aria-invalid={!value.trim()} value={value}
-      onChange={event => setValue(event.currentTarget.value)} />
-  </div>;
+export function ThemeSelect({ doc, frames, selected }: { doc: Doc; frames: string[]; selected?: boolean }) {
+  const names = Object.keys(doc.themes ?? {}).sort();
+  if (!names.length || !frames.length) return null;
+  const active = commonTheme(doc, frames);
+  const control = <SelectTrigger label={selected ? 'Theme' : 'Theme for all boards on this page'} className="field-flat theme-select"
+    lead={<span className="theme-select-label">{selected ? 'Theme' : 'All boards'}</span>} value={active === undefined ? 'Mixed' : active ?? 'Default'}
+    items={() => [null, ...names].map(theme => ({
+      label: theme ?? 'Default', checked: active === theme,
+      onSelect: () => void run({ name: 'setTheme', args: { ids: frames, theme } }),
+    }))} />;
+  return selected ? <div className="frame-theme">{control}</div> : control;
 }
 
-export function Theme({ doc, adding, onAdded }: { doc: Doc; adding: DOMRect | null; onAdded: () => void }) {
-  const { file, page, selection } = useEditor();
+// Session-wide, so a selection and back keeps the token groups you opened.
+let openGroups = new Set<string>();
+
+export function Tokens({ doc }: { doc: Doc }) {
+  const { file, page } = useEditor();
   const [query, setQuery] = useState('');
-  const [closed, setClosed] = useState<Set<string>>(new Set());
-  const [full, setFull] = useState<Set<string>>(new Set());
+  const [open, setOpen] = useState(openGroups);
+  const [searchClosed, setSearchClosed] = useState<Set<string>>(new Set());
+  const searching = !!query.trim();
+  const toggle = (type: string) => {
+    const next = new Set(searching ? searchClosed : openGroups);
+    if (!next.delete(type)) next.add(type);
+    if (searching) setSearchClosed(next);
+    else setOpen(openGroups = next);
+  };
+  const [adding, setAdding] = useState<DOMRect | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
-  const [menu, setMenu] = useState<{ name: string; anchor: DOMRect } | null>(null);
+  const [menu, setMenu] = useState<{ name: string; anchor: DOMRect; row: DOMRect } | null>(null);
   const [importCss, setImportCss] = useState(false);
   const [importFrom, setImportFrom] = useState(false);
-  const themeNames = Object.keys(doc.themes ?? {}).sort();
-  const frameTargets = (() => {
-    const picked = selection.filter(id => doc.nodes[id]?.type === 'frame');
-    return picked.length ? picked : Object.values(doc.nodes).filter(node => node.type === 'frame' && node.parent === page).map(node => node.id);
-  })();
-  const activeThemes = new Set(frameTargets.map(id => doc.nodes[id]?.theme ?? 'default'));
-  const activeTheme = activeThemes.size === 1 ? [...activeThemes][0] : 'mixed';
-  const theme = activeTheme !== 'default' && activeTheme !== 'mixed' ? activeTheme : null;
-  const overridden = (name: string) => theme !== null && doc.themes?.[theme]?.[name] !== undefined;
-  const shownValue = (name: string, fallback: string) => theme ? doc.themes?.[theme]?.[name] ?? fallback : fallback;
-  const groups = tokenGroups(doc, query);
-  const toggle = (set: Set<string>, key: string) => { const next = new Set(set); if (!next.delete(key)) next.add(key); return next; };
-  const rename = (name: string) => setEdit({ name, prefix: tokenPrefix(doc, name), type: groups.find(group => group.rows.some(row => row.name === name))?.type ?? 'other',
-    short: name.slice(tokenPrefix(doc, name).length), value: shownValue(name, doc.tokens[name]) });
-  // A new token shows in its group even when the group is empty or filtered out.
-  const shown = edit?.name === null && !groups.some(group => group.type === edit.type)
-    ? [...groups, { type: edit.type, label: TOKEN_TYPES.find(item => item.type === edit.type)!.label, rows: [] }] : groups;
-
-  return <div className="theme">
-    <SearchField className="field-flat theme-search" placeholder="Search tokens" aria-label="Search tokens" value={query} onChange={setQuery} />
-    {themeNames.length > 0 && frameTargets.length > 0 && <SelectTrigger label="Theme" className="field-flat theme-select"
-      lead={<span className="theme-select-label">Theme</span>} value={activeTheme === 'mixed' ? 'Mixed' : activeTheme === 'default' ? 'Default' : activeTheme}
-      items={() => ['default', ...themeNames].map(name => ({
-        label: name === 'default' ? 'Default' : name,
-        checked: activeTheme === name,
-        onSelect: () => void run({ name: 'setTheme', args: { ids: frameTargets, theme: name === 'default' ? null : name } }),
-      }))} />}
-    <div className="theme-list">
-      {shown.map(group => {
-        const open = !closed.has(group.type) || edit?.type === group.type && edit.name === null;
-        const rows = full.has(group.type) || query ? group.rows : group.rows.slice(0, SHOWN);
-        return <div key={group.type} role="group" aria-label={group.label}>
-          <button type="button" className="token-group" aria-expanded={open} onClick={() => setClosed(toggle(closed, group.type))}>
-            <span className="token-chevron">{open ? <ChevronDown size={14} strokeWidth={1.5} aria-hidden /> : <ChevronRight size={14} strokeWidth={1.5} aria-hidden />}</span>
-            <span className="row-label">{group.label}</span>
-            <span className="mono token-count">{group.rows.length}</span>
-          </button>
-          {open && <>
-            {rows.map(row => edit?.name === row.name
-              ? <EditRow key={row.name} doc={doc} edit={edit} theme={theme} onDone={() => setEdit(null)} />
-              : <div key={row.name} className={`token-row interactive${menu?.name === row.name ? ' is-menu' : ''}${overridden(row.name) ? ' is-override' : ''}`} tabIndex={0}
-                  title={theme ? `${row.name} · ${overridden(row.name) ? `set in ${theme}` : 'from Default'}` : row.name}
-                  onClick={() => rename(row.name)}
-                  onContextMenu={event => { event.preventDefault(); setMenu({ name: row.name, anchor: new DOMRect(event.clientX, event.clientY, 0, 0) }); }}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter' || event.key === 'F2') { event.preventDefault(); rename(row.name); }
-                    else if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) { event.preventDefault(); setMenu({ name: row.name, anchor: event.currentTarget.getBoundingClientRect() }); }
-                  }}>
-                  {group.type === 'color'
-                    ? <TokenSwatch doc={doc} name={row.name} theme={theme} value={shownValue(row.name, row.value)}><Preview type={group.type} value={shownValue(row.name, row.value)} /></TokenSwatch>
-                    : <Preview type={group.type} value={shownValue(row.name, row.value)} />}
-                  <span className="token-name">{row.short}</span>
-                  <span className="mono token-value">{shownValue(row.name, row.value)}</span>
-                </div>)}
-            {edit?.name === null && edit.type === group.type && <EditRow doc={doc} edit={edit} theme={null} onDone={() => setEdit(null)} />}
-            {rows.length < group.rows.length && <button type="button" className="token-more" onClick={() => setFull(toggle(full, group.type))}>
-              {group.rows.length - rows.length} more
-            </button>}
-          </>}
-        </div>;
-      })}
-    </div>
-    {adding && <Menu anchor={adding} label="Add token" align="end" onClose={onAdded} items={[
-      ...TOKEN_TYPES.map(item => ({
-        label: item.label, onSelect: () => setEdit({ name: null, prefix: item.prefix, type: item.type, short: newTokenName(doc, item.prefix).slice(item.prefix.length), value: item.value }),
-      })),
+  const frames = Object.values(doc.nodes).filter(n => n.type === 'frame' && n.parent === page).map(n => n.id);
+  const theme = commonTheme(doc, frames);
+  const overrides = theme ? doc.themes?.[theme] : undefined;
+  const values = overrides ? { ...doc.tokens, ...overrides } : doc.tokens;
+  const groups = tokenGroups({ ...doc, tokens: values }, query);
+  const editToken = (name: string, anchor: DOMRect) => {
+    const prefix = tokenPrefix(doc, name);
+    setEdit({ name, anchor, prefix, type: tokenType(doc, name), short: name.slice(prefix.length), value: values[name], theme: theme ?? null });
+  };
+  return <Section title="Tokens" onAdd={setAdding} addLabel="Add token">
+    {Object.keys(doc.tokens).length > 0 && <SearchField className="field-flat theme-search" placeholder="Search tokens" aria-label="Search tokens" value={query} onChange={value => { setQuery(value); setSearchClosed(new Set()); }} />}
+    <ThemeSelect doc={doc} frames={frames} />
+    {query && !groups.length && <span className="token-empty">No matching tokens</span>}
+    {groups.map(group => {
+      const expanded = searching ? !searchClosed.has(group.type) : open.has(group.type);
+      return <div key={group.type} role="group" aria-label={group.label}>
+        <Disclosure className="token-fold" open={expanded} onToggle={() => toggle(group.type)} label={group.label} count={group.rows.length} />
+        {expanded && group.rows.map(({ name, short, value }) => <PlainButton key={name}
+          className={`token-row interactive${overrides?.[name] !== undefined ? ' is-override' : ''}`}
+          title={`${name} · ${value}${theme ? ' · ' + (overrides?.[name] !== undefined ? theme : 'Default') : ''}`}
+          aria-label={`Edit ${short}`} aria-haspopup="dialog" aria-expanded={edit?.name === name}
+          onClick={event => editToken(name, event.currentTarget.getBoundingClientRect())}
+          onContextMenu={event => { event.preventDefault(); setMenu({ name, anchor: new DOMRect(event.clientX, event.clientY), row: event.currentTarget.getBoundingClientRect() }); }}
+          onKeyDown={event => {
+            if (event.key === 'F2') { event.preventDefault(); editToken(name, event.currentTarget.getBoundingClientRect()); }
+          }}>
+          <TokenPreview type={group.type} value={value} tokens={values} />
+          <span className="token-name">{short}</span>
+          <span className="mono token-value">{value}</span>
+        </PlainButton>)}
+      </div>;
+    })}
+    {adding && <Menu anchor={adding} label="Add token" align="end" onClose={() => setAdding(null)} items={[
+      { label: 'New token', icon: Plus, submenu: TOKEN_TYPES.map(item => ({
+        // Its group opens, so the new token is in view once it is saved.
+        label: item.label, onSelect: () => { setOpen(openGroups = new Set(openGroups).add(item.type)); setEdit({ name: null, anchor: adding, prefix: item.prefix, type: item.type,
+          short: newTokenName(doc, item.prefix).slice(item.prefix.length), value: item.value, theme: null }); },
+      })) },
       'separator',
       { label: 'Import CSS', icon: FileCode2, onSelect: () => setImportCss(true) },
-      { label: 'Import from another file', icon: FolderInput, onSelect: () => setImportFrom(true) },
+      { label: 'Copy components and tokens', icon: FolderInput, onSelect: () => setImportFrom(true) },
     ]} />}
     {menu && doc.tokens[menu.name] !== undefined && <Menu anchor={menu.anchor} label="Token" onClose={() => setMenu(null)} items={[
-      { label: 'Rename', icon: Pencil, onSelect: () => rename(menu.name) },
-      ...(theme && overridden(menu.name) ? [{ label: 'Reset to default', icon: RotateCcw, onSelect: () => void run({ name: 'setTokens', args: { themes: { [theme]: { [menu.name]: null } } } }) }] : []),
+      { label: 'Rename', icon: Pencil, onSelect: () => editToken(menu.name, menu.row) },
+      ...(theme && overrides?.[menu.name] !== undefined ? [{ label: 'Reset to default', icon: RotateCcw, onSelect: () => void run({ name: 'setTokens', args: { themes: { [theme]: { [menu.name]: null } } } }) }] : []),
       { label: 'Delete', icon: Trash2, onSelect: () => void run({ name: 'setTokens', args: { remove: [menu.name] } }) },
     ]} />}
+    {edit && <TokenEditor key={JSON.stringify([edit.name ?? edit.type, Object.keys(doc.themes ?? {})])} doc={doc} page={page ?? undefined} edit={edit} onDone={() => setEdit(null)} />}
     {importCss && <ImportCssDialog file={file} onClose={() => setImportCss(false)} />}
     {importFrom && <ImportFromDialog file={file} onClose={() => setImportFrom(false)} />}
-  </div>;
+  </Section>;
 }

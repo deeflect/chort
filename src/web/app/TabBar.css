@@ -1,7 +1,7 @@
 /* Window tab bar, Paper board 13. */
 .tabbar {
-  display: flex; align-items: center; gap: var(--spacing-1); flex: none; height: 40px; /* tab bar height, matches the macOS title bar */
-  padding: 0 10px 0 calc(14px + var(--window-controls)); /* 14 + half the 28px glyph = 28, the centre of the 24px tiles below (16px in) */
+  display: flex; align-items: center; gap: var(--spacing-2); flex: none; height: 40px; /* tab bar height, matches the macOS title bar */
+  padding: 0 var(--spacing-4) 0 calc(var(--space-inset) + var(--window-controls)); /* 10 + half the 28px Home target = 24, the Home sidebar's icon column */
   background: var(--color-canvas); box-shadow: var(--shadow-divider);
   user-select: none;
 }
@@ -19,23 +19,26 @@
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain;
 }
 .tabstrip::-webkit-scrollbar { display: none; }
-.tabstrip.is-fade-left { mask-image: linear-gradient(to right, transparent 0, #000 32px, #000 100%); } /* edge fade cues more tabs left */
-.tabstrip.is-fade-right { mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 32px), transparent 100%); } /* edge fade cues more tabs right */
-.tabstrip.is-fade-left.is-fade-right { mask-image: linear-gradient(to right, transparent 0, #000 32px, #000 calc(100% - 32px), transparent 100%); } /* edge fade on both ends */
+/* An edge fades while more tabs lie past. */
+.tabstrip.is-fade-left { mask-image: linear-gradient(to right, transparent 0, currentColor var(--spacing-8), currentColor 100%); }
+.tabstrip.is-fade-right { mask-image: linear-gradient(to right, currentColor 0, currentColor calc(100% - var(--spacing-8)), transparent 100%); }
+.tabstrip.is-fade-left.is-fade-right { mask-image: linear-gradient(to right, transparent 0, currentColor var(--spacing-8), currentColor calc(100% - var(--spacing-8)), transparent 100%); }
 
 .tab {
   display: flex; align-items: center; gap: var(--spacing-2); flex: 0 0 160px; min-width: 0; height: var(--container-row); /* off-scale: locked tab width */
-  padding: 0 6px 0 var(--spacing-2); border-radius: var(--radius-md); color: var(--color-fg-2); /* off-scale: 6px trailing inset for the close button */
+  padding: 0 var(--spacing-1) 0 var(--spacing-2); border-radius: var(--radius-md); color: var(--color-fg-2); /* the 12px close glyph sits 8 from the end */
 }
 .tab-icon { display: flex; flex: none; color: var(--color-fg-3); }
 .tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.tab-side { flex: none; color: var(--color-fg-3); font-size: var(--text-meta); font-weight: var(--font-weight-regular); }
 .tab-close.icon-button {
-  width: var(--container-tile); height: var(--container-tile); border-radius: var(--radius-sm); color: var(--color-fg-3);
+  width: var(--container-tile); height: var(--container-tile); border-radius: var(--radius-sm); color: var(--color-fg-2);
   --hover: var(--color-chip); --pressed: var(--color-raised); /* steps over the hovered tab's surface */
 }
 .tab:hover .tab-icon, .tab:hover .tab-close { color: var(--color-fg-2); }
 .tab.is-active .tab-close { --hover: var(--color-raised); --pressed: var(--color-surface); }
 .tab.is-active { background: var(--color-chip); box-shadow: var(--shadow-chip); color: var(--color-fg); }
+@starting-style { .tab { opacity: 0; } } /* a new tab fades in where it opens */
 .tab.is-active .tab-icon, .tab.is-active .tab-close { color: var(--color-fg-2); }
 
 .tab-scroll-btn { position: absolute; top: 50%; transform: translateY(-50%); z-index: var(--z-overlay); display: flex; align-items: center; }
@@ -46,7 +49,7 @@
   background: var(--color-raised); box-shadow: var(--shadow-line-strong); color: var(--color-fg-2);
 }
 
-.tab-scroll-rail { position: absolute; left: 0; right: 0; bottom: var(--line-width); height: 2px; pointer-events: none; } /* 2px horizontal scroll position cue */
+.tab-scroll-rail { position: absolute; left: 0; right: 0; bottom: var(--line-width); height: 2px; pointer-events: none; } /* cue */
 .tab-scroll-thumb {
   position: absolute; top: 0; height: 100%; border-radius: var(--radius-pill);
   background: var(--color-line-strong); transition: background-color var(--duration-fast) var(--ease);
@@ -54,8 +57,10 @@
 .tabstrip-wrap:hover .tab-scroll-thumb { background: var(--color-fg-3); }
 
 /* Desktop shell (hiddenInset title bar): clear the traffic lights and drag the window by the empty bar. */
-.app.is-desktop { --window-controls: 70px; } /* 14px inset + 52px lights + 4px, so 18px to the glyph */
+.app.is-desktop { --window-controls: 70px; } /* 14px inset + 52px lights + 4px; the Home glyph lands 8 past the 66px light group */
 /* Bare editor (no tab bar): an empty strip the tab bar's height keeps the traffic lights off the editor. */
 .app.is-desktop:not(:has(> .tabbar))::before { content: ''; flex: none; height: 40px; -webkit-app-region: drag; } /* tab bar height, matches the macOS title bar */
 .is-desktop .tabbar { -webkit-app-region: drag; }
 .is-desktop .tabbar :is(button, [role="tab"], input), .is-desktop .tabstrip-wrap.is-overflow .tabstrip { -webkit-app-region: no-drag; }
+
+.tab.project-tab.is-active { background: var(--color-surface); box-shadow: none; font-weight: var(--font-weight-medium); }

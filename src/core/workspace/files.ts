@@ -1,3 +1,4 @@
+import { flows, projectLinks, projectPages, sharedElements, type ProjectIndex } from '../../shared/project-nav.ts';
 import { cp, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { FileInfo } from '../../shared/types.ts';
@@ -11,6 +12,7 @@ import { createEvents } from '../events.ts';
 import { createWorkspaceState } from './state.ts';
 
 type Deps = { root: string; events: ReturnType<typeof createEvents>; state: ReturnType<typeof createWorkspaceState>; flush?: (file: string) => Promise<void>; exclusive?: <T>(file: string, fn: () => Promise<T>) => Promise<T>; rekey?: (from: string, to: string) => Promise<void> };
+export const starterPath = (path: string) => !path.split(sep).some(part => ['node_modules', 'dist', '.cache', '.astro', '.DS_Store'].includes(part));
 const validName = (name: string) => !!name.trim() && name === name.trim() && !name.startsWith('.') && !/[\\/\0]/.test(name) && !name.includes('..') && name !== 'archive';
 
 async function exists(target: string) {
@@ -95,18 +97,23 @@ export function createFiles(deps: Deps) {
     return { hasBundle, hasRegularFile };
   }
   // Page and board counts per file, reused while its inode, mtime and size are unchanged, so a relist does not parse every document.
-  const counts = new Map<string, { key: string; pages: number; artboards: number }>();
+  const counts = new Map<string, { key: string; pages: number; artboards: number; draftFile?: string; draft?: ProjectIndex['pages']; code?: Omit<ProjectIndex, 'pages'> }>();
   // The file exists as a real folder with a doc.json inside the workspace, without parsing it.
   async function located(file: string) {
     const dir = path(file);
-    await safeParent(dir);
-    const entry = await lstat(dir);
-    if (!entry.isDirectory() || entry.isSymbolicLink()) throw Error('Unsafe workspace path');
-    await contained(dir);
-    const filename = isCodePath(file) ? 'chort.json' : 'doc.json';
-    const docPath = await contained(join(dir, filename));
-    if (!(await lstat(join(dir, filename))).isFile()) throw Error('Unsafe workspace path');
-    return { dir, docPath };
+    try {
+      await safeParent(dir);
+      const entry = await lstat(dir);
+      if (!entry.isDirectory() || entry.isSymbolicLink()) throw Error('Unsafe workspace path');
+      await contained(dir);
+      const filename = isCodePath(file) ? 'chort.json' : 'doc.json';
+      const docPath = await contained(join(dir, filename));
+      if (!(await lstat(join(dir, filename))).isFile()) throw Error('Unsafe workspace path');
+      return { dir, docPath };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw Error(`Unknown file "${file}". Call list_resources to see available files.`);
+      throw error;
+    }
   }
   // Exact paths win for legacy documents left in place, including conflicting or unsafe entries.
   async function resolveFileId(file: string) {
@@ -178,11 +185,18 @@ export function createFiles(deps: Deps) {
     let count = counts.get(file);
     if (count?.key !== key && isCodePath(file)) {
       const manifest = await readManifest(docPath);
-      count = { key, pages: 1, artboards: manifest.boards.length };
+      const entries = [...manifest.boards, ...manifest.system?.elements ?? [], ...manifest.system?.components ?? []];
+      const origins = new Set(entries.flatMap(entry => entry.origin ? [entry.origin.file] : []));
+      count = { key, pages: 1, artboards: manifest.boards.length, draftFile: origins.size === 1 ? [...origins][0] : undefined };
+      if (count.draftFile) count.code = {
+        origins: [...new Set(entries.flatMap(entry => entry.origin ? [entry.origin.nodeId] : []))],
+        flows: [...flows(manifest.boards)].map(([key, boards]) => [key, boards.length]),
+        system: (manifest.system?.elements?.length ?? 0) + (manifest.system?.components?.length ?? 0) + sharedElements(manifest).length,
+      };
       counts.set(file, count);
     } else if (count?.key !== key) {
       const doc = await createDocumentFile(docPath).load();
-      count = { key, pages: Object.values(doc.pages).filter(page => !page.archive).length, artboards: Object.values(doc.nodes).filter(node => Object.hasOwn(doc.pages, node.parent) && !doc.pages[node.parent].archive).length };
+      count = { key, draft: projectPages(doc), pages: Object.values(doc.pages).filter(page => !page.archive).length, artboards: Object.values(doc.nodes).filter(node => Object.hasOwn(doc.pages, node.parent) && !doc.pages[node.parent].archive).length };
       counts.set(file, count);
     }
     let thumb: string | null = null, thumbMtime = 0;
@@ -194,7 +208,7 @@ export function createFiles(deps: Deps) {
     const legacy = stripDocumentSuffix(file) + LEGACY_DOCUMENT_SUFFIX;
     const legacyFile = !isCodePath(file) && file !== legacy && await resolveFileId(legacy) === file ? legacy : undefined;
     const modifiedAt = new Date(Math.max(stats.mtimeMs, thumbMtime)).toISOString();
-    return { ...(isCodePath(file) && { kind: 'code' as const }), file, name: nameOf(file), parent: parentOf(file), archived: archiveOf(file), modifiedAt, openedAt: deps.state.get().opened[file] ?? null, pages: count.pages, artboards: count.artboards, thumb, ...(legacyFile && { legacyFile }) };
+    return { ...(isCodePath(file) && { kind: 'code' as const, ...(count.draftFile && { draftFile: count.draftFile }) }), file, name: nameOf(file), parent: parentOf(file), archived: archiveOf(file), modifiedAt, openedAt: deps.state.get().opened[file] ?? null, pages: count.pages, artboards: count.artboards, thumb, ...(legacyFile && { legacyFile }) };
   }
   async function list(folders: string[] = []): Promise<FileInfo[]> {
     const entries: string[] = [];
@@ -207,13 +221,20 @@ export function createFiles(deps: Deps) {
       try { files.push(await info(file)); }
       catch (error) { console.error(`Skipping unreadable chort file ${file}:`, error); }
     }
+    // The sidebar can list both sides without opening a Draft or running the Code project.
+    const links = projectLinks(files);
+    for (const item of files) if (item.draftFile) {
+      const draft = links.get(item.file)?.draft;
+      const pages = draft && counts.get(draft)?.draft, code = counts.get(item.file)?.code;
+      if (pages && code) item.projectIndex = { pages, ...code };
+    }
     return files.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
   }
   async function listResources() {
     const folders: string[] = [];
     const files = await list(folders);
     const folderItems = await Promise.all(folders.map(async id => ({ type: 'folder' as const, id, name: basename(id), parentId: parentOf(id), archived: archiveOf(id), open: false, active: false, modifiedAt: (await stat(folderPath(id))).mtime.toISOString() })));
-    return [...files.map(item => ({ type: 'file' as const, id: item.file, name: item.name, parentId: item.parent, archived: item.archived, open: !!item.openedAt, active: false, modifiedAt: item.modifiedAt })), ...folderItems];
+    return [...files.map(item => ({ type: 'file' as const, id: item.file, name: item.name, parentId: item.parent, archived: item.archived, ...(item.kind && { kind: item.kind }), ...(item.draftFile && { draftFile: item.draftFile }), open: !!item.openedAt, active: false, modifiedAt: item.modifiedAt })), ...folderItems];
   }
   async function createFolder(name: string, parent: string | null = null) {
     if (!validName(name) || isDocumentPath(name)) throw Error('Invalid folder name');
@@ -224,6 +245,29 @@ export function createFiles(deps: Deps) {
     await mkdir(target);
     deps.events.emit('files', {});
     return (await listResources()).find(item => item.id === id)!;
+  }
+  // Keep Code projects linked when their source draft is renamed, moved, archived or restored.
+  async function relinkDraftOrigins(renames: { from: string; to: string }[]) {
+    const map = new Map(renames.filter(r => r.from !== r.to && !isCodePath(r.from)).map(r => [r.from, r.to]));
+    if (!map.size) return;
+    const entries: string[] = [];
+    await walk(root, '', entries, []);
+    for (const file of entries.filter(isCodePath)) {
+      try {
+        const { docPath } = await located(file);
+        const manifest = await readManifest(docPath);
+        let changed = false;
+        for (const entry of [...manifest.boards, ...(manifest.system?.elements ?? []), ...(manifest.system?.components ?? [])]) {
+          if (!entry.origin) continue;
+          const next = map.get(entry.origin.file);
+          if (next) { entry.origin.file = next; changed = true; }
+        }
+        if (changed) {
+          await writeFile(docPath, JSON.stringify(manifest, null, 2) + '\n');
+          counts.delete(file);
+        }
+      } catch (error) { console.warn(`chort could not update draft link in ${file}:`, (error as Error).message); }
+    }
   }
   async function moveResources(ids: string[], parent: string | null, renamed?: string) {
     if (!ids.length || new Set(ids).size !== ids.length) throw Error('Invalid resource ids');
@@ -272,6 +316,7 @@ export function createFiles(deps: Deps) {
         for (const dir of createdDirs.reverse()) await rmdir(dir).catch(() => {});
         throw error;
       }
+      await relinkDraftOrigins(affected);
       for (const item of affected) if (item.from !== item.to) deps.events.emit('fileMoved', { from: item.from, to: item.to });
       deps.events.emit('files', {});
       return { moved: moves.filter(item => item.from !== item.to).map(item => item.to), alreadyThere: moves.filter(item => item.from === item.to).map(item => item.to) };
@@ -325,6 +370,7 @@ export function createFiles(deps: Deps) {
       counts.delete(file);
       try { await deps.state.update(state => { if (state.opened[file]) { state.opened[destination] = state.opened[file]; delete state.opened[file]; } }); }
       catch (error) { console.error(`chort opened-state save after moving ${file}:`, error); }
+      await relinkDraftOrigins([{ from: file, to: destination }]);
       deps.events.emit('fileMoved', { from: file, to: destination });
       deps.events.emit('files', {});
       return info(destination);
@@ -332,12 +378,17 @@ export function createFiles(deps: Deps) {
     return deps.exclusive ? deps.exclusive(file, action) : action();
   }
   return {
+    // The file createCode would claim for this name, without claiming it.
+    async previewCode(name: string) {
+      if (!validName(name)) throw Error('Invalid file name');
+      for (let i = 2, candidate = name; ; candidate = `${name} ${i++}`) if (!await exists(path(`${candidate}${CODE_SUFFIX}`))) return `${candidate}${CODE_SUFFIX}`;
+    },
     async createCode(name: string, template: string) {
       if (!validName(name)) throw Error('Invalid file name');
       const file = await claim('', name, i => `${name} ${i}`, CODE_SUFFIX);
       try {
-        await cp(template, path(file), { recursive: true });
-        await writeFile(join(path(file), '.gitignore'), 'node_modules/\ndist/\n.cache/\n');
+        await cp(template, path(file), { recursive: true, filter: source => starterPath(relative(template, source)) });
+        await writeFile(join(path(file), '.gitignore'), 'node_modules/\ndist/\n.cache/\n' + (template.endsWith('/astro') ? '.astro/\n.chort-port/\ncomments.json\n' : ''));
         const result = await info(file);
         deps.events.emit('files', {});
         return result;

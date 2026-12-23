@@ -80,8 +80,15 @@ describe('measure', () => {
 
 describe('board labels', () => {
   it('hides a label that overlaps one before it, the first wins', () => {
-    const box = (id: string, x: number, y: number, width: number) => ({ id, x, y, width });
+    const box = (id: string, x: number, y: number, label: number) => ({ id, x, y, label, width: label, height: 0 });
     expect([...coveredLabels([box('hover', 80, 0, 120), box('a', 0, 0, 100), box('b', 0, 0, 60), box('c', 0, 30, 100), box('d', 300, 0, 50)])]).toEqual(['a']);
     expect([...coveredLabels([box('a', 0, 0, 100), box('b', 40, 5, 100)])]).toEqual(['b']);
+  });
+
+  it('hides a label that would lie on another board, even the hovered one', () => {
+    const board = (id: string, x: number, y: number, height: number) => ({ id, x, y, width: 200, height, label: 120 });
+    // Upper ends at 100: a lower board 10px below has its label on Upper's artwork; one 24px below just clears it.
+    expect([...coveredLabels([board('lower', 0, 110, 100), board('upper', 0, 0, 100), board('clear', 300, 124, 100), board('beside', 300, 0, 100)])]).toEqual(['lower']);
+    expect([...coveredLabels([board('a', 0, 0, 100), board('b', 50, 50, 100)])]).toEqual(['b']);
   });
 });

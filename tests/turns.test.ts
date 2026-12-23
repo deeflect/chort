@@ -9,7 +9,7 @@ import { createFiles } from '../src/core/workspace/files.ts';
 import { createOpenDocuments } from '../src/core/workspace/open.ts';
 import { createAgents } from '../src/core/agents.ts';
 import { createApi } from '../src/core/api.ts';
-import type { Actor, Commit } from '../src/shared/types.ts';
+import type { Actor, Commit, Turn } from '../src/shared/types.ts';
 
 const agent: Actor = { kind: 'agent', id: 'codex', name: 'Codex' };
 const other: Actor = { kind: 'agent', id: 'claude-code', name: 'Claude Code' };
@@ -94,6 +94,7 @@ describe('turn tracking', () => {
     turns.stop('a.chort', agent.id);
     expect(first.signal.aborted).toBe(true);
     expect(second.signal.aborted).toBe(true);
+    expect(first.signal.reason.message).toBe('The user stopped this turn in the editor. Stop and ask what to change.');
     expect(turns.get('a.chort').map(turn => turn.ended?.by)).toContain('stopped');
     expect(() => turns.begin({ actor: agent, file: 'a.chort', kind: 'write' })).toThrow('stopped this turn');
     expect(() => turns.begin({ actor: agent, file: 'a.chort', kind: 'read' })).not.toThrow();
@@ -119,6 +120,82 @@ describe('turn tracking', () => {
     time = 15_001;
     expect(() => turns.begin({ actor: agent, file: 'renamed.chort', kind: 'write', sessionId: 'sess-1' })).not.toThrow();
     turns.close();
+  });
+
+  it('settles one session of a client without hiding or stopping the other', () => {
+    vi.useFakeTimers();
+    try {
+      const events = createEvents(); let shown: Turn | null = null;
+      events.on('turn', event => { shown = event.turn; });
+      const turns = createTurns({ events, now: () => 0, setTimer: setTimeout, clearTimer: clearTimeout });
+      const s1 = turns.begin({ actor: agent, file: 'a.chort', kind: 'write', sessionId: 'sess-1' });
+      const s2 = turns.begin({ actor: agent, file: 'a.chort', kind: 'write', sessionId: 'sess-2' });
+      // sess-1's call is cancelled: it ends without a commit and idles after LIVE_IDLE; sess-2 is still at work and stays shown.
+      turns.end(agent, 'a.chort', s1.callId);
+      vi.advanceTimersByTime(30_000);
+      expect(turns.get('a.chort').map(turn => turn.state)).toEqual(['idle', 'running']);
+      expect(shown).toMatchObject({ id: s2.turnId, state: 'running' });
+      // Stop names the turn the editor shows: only sess-2 stops.
+      const again = turns.begin({ actor: agent, file: 'a.chort', kind: 'write', sessionId: 'sess-1' });
+      turns.stop('a.chort', agent.id, undefined, s2.turnId);
+      expect([again.signal.aborted, s2.signal.aborted]).toEqual([false, true]);
+      expect(() => turns.begin({ actor: agent, file: 'a.chort', kind: 'write', sessionId: 'sess-1' })).not.toThrow();
+      // A turn the server cannot place stops nothing; Stop with no turn still stops the whole client.
+      turns.stop('a.chort', agent.id, undefined, 'gone');
+      expect(again.signal.aborted).toBe(false);
+      turns.stop('a.chort', agent.id);
+      expect(again.signal.aborted).toBe(true);
+      turns.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('a Stop naming a turn retired by an interleaved commit stops only its own session', () => {
+    const turns = createTurns({ events: createEvents(), now: () => 0 });
+    const s1 = turns.begin({ actor: agent, file: 'a.chort', kind: 'write', sessionId: 'sess-1' });
+    turns.end(agent, 'a.chort', s1.callId);
+    const s2 = turns.begin({ actor: agent, file: 'a.chort', kind: 'write', sessionId: 'sess-2' });
+    turns.end(agent, 'a.chort', s2.callId, commit(s2.turnId, agent));
+    // sess-2 committed in between, so sess-1's next call opens a new turn; the editor still shows the old one.
+    const s1Next = turns.begin({ actor: agent, file: 'a.chort', kind: 'write', sessionId: 'sess-1' });
+    const s2Next = turns.begin({ actor: agent, file: 'a.chort', kind: 'write', sessionId: 'sess-2' });
+    expect(s1Next.turnId).not.toBe(s1.turnId);
+    turns.stop('a.chort', agent.id, undefined, s1.turnId);
+    expect([s1Next.signal.aborted, s2Next.signal.aborted]).toEqual([true, false]);
+    expect(() => turns.begin({ actor: agent, file: 'a.chort', kind: 'write', sessionId: 'sess-2' })).not.toThrow();
+    // Another client's turn id never stops this one.
+    turns.stop('a.chort', other.id, undefined, s2Next.turnId);
+    expect(s2Next.signal.aborted).toBe(false);
+    turns.close();
+  });
+
+  it('keeps finished turns idle when their call ends, and scopes sessionless finish away from sessioned turns', () => {
+    vi.useFakeTimers();
+    try {
+      const events = createEvents();
+      const emitted: { status: string; state: string }[] = [];
+      events.on('turn', event => { if (event.turn) emitted.push({ status: event.turn.status, state: event.turn.state }); });
+      const turns = createTurns({ events, now: () => 0, setTimer: setTimeout, clearTimer: clearTimeout });
+      const call = turns.begin({ actor: agent, file: 'a.chort', kind: 'read' });
+      turns.finish('a.chort', agent.id);
+      const countAfterFinish = emitted.length;
+      turns.end(agent, 'a.chort', call.callId);
+      expect(turns.get('a.chort')[0].state).toBe('idle');
+      expect(turns.get('a.chort')[0].status).not.toBe('waiting');
+      expect(emitted).toHaveLength(countAfterFinish);
+      vi.advanceTimersByTime(60_000);
+      expect(emitted).toHaveLength(countAfterFinish);
+
+      // Sessionless finish only finishes the sessionless turn, leaving sessioned turns running.
+      const sessionless = turns.begin({ actor: agent, file: 'b.chort', kind: 'write' });
+      const sessioned = turns.begin({ actor: agent, file: 'b.chort', kind: 'write', sessionId: 'sess-1' });
+      turns.end(agent, 'b.chort', sessionless.callId);
+      turns.end(agent, 'b.chort', sessioned.callId);
+      turns.finish('b.chort', agent.id);
+      const byId = new Map(turns.get('b.chort').map(t => [t.id, t.state]));
+      expect(byId.get(sessionless.turnId)).toBe('idle');
+      expect(byId.get(sessioned.turnId)).toBe('running');
+      turns.close();
+    } finally { vi.useRealTimers(); }
   });
 });
 

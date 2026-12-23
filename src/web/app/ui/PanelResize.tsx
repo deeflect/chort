@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import './PanelResize.css';
 
 export type PanelLayout = {
   leftWidth: number;

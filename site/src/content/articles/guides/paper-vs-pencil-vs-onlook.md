@@ -34,7 +34,7 @@ chort and Paper keep the design as real HTML and CSS, Pencil keeps it as .pen JS
 
 The document is real HTML and CSS, laid out by the browser. Agents write boards with write_html and edit nodes with tools such as update_styles, set_text_content, duplicate_nodes, move_nodes and delete_nodes. Files sit in a folder on your own disk: no server, no account, no sync. Git works on them and is the history.
 
-Every agent write is all-or-nothing and undoable, and an agent's whole turn undoes in one step. Agents can also list and restore checkpoints. You comment on the canvas, and agents read the threads and mark them resolved. A check_design tool reports overflow, low contrast, misalignment and tiny text as text, so the agent needs fewer screenshots.
+Every agent write is all-or-nothing and undoable, and an agent's whole turn undoes in one step. Agents can also list and restore checkpoints. You [comment on the canvas](/guides/design-feedback-ai-agent-comments), and agents read the threads and mark them resolved. A check_design tool reports overflow, low contrast, misalignment and tiny text as text, so the agent needs fewer screenshots.
 
 Components have one main component, and every instance follows it. Tokens are CSS custom properties in the Tailwind v4 theme namespaces, so changing one token changes every use. get_jsx returns JSX with inline styles or Tailwind classes. Export covers PNG, JPG, WebP, SVG and PDF, plus a combined PDF and a handoff export. The full tool list costs about 6k tokens of the agent's context, and the set was cut from 75,953 agent calls in design sessions with similar MCP tools.
 

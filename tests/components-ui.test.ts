@@ -87,6 +87,7 @@ describe('components in the editor', () => {
     expect(messageFor(doc, { name: 'setStyles', args: { ids: ['card'], set: [] } }, { kind: 'overridesLost', component: 'card', name: 'Recipe card', instances: 1, roots: ['i1'], layers: ['Title', 'Icon'] }))
       .toEqual({ text: '1 instance lost a change to Recipe card', ids: ['i1'] });
     expect(messageFor(doc, { name: 'removeNodes', args: { ids: ['title'] } }, { kind: 'instancesUpdated', component: 'card', name: 'Recipe card', instances: 2, roots: ['i1', 'i2'] })).toBeNull();
+    expect(messageFor(doc, { name: 'removeNodes', args: { ids: ['title'] } }, { kind: 'commentsReanchored', comments: [{ id: 'c1', nodeId: 'card' }] })).toBeNull();
   });
   it('places a new instance beside the main, stepping past siblings at the same spot', () => {
     const at = (id: string, left: string, top: string, parent = 'p', order = 'z') => node(id, parent, order, { styles: [['left', left], ['top', top]] });

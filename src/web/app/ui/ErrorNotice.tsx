@@ -1,6 +1,7 @@
 import { api } from '../../client/api.ts';
 import { client, useClient } from '../store.ts';
 import { Button } from './controls.tsx';
+import { leaveFade } from './motion.ts';
 import './ErrorNotice.css';
 
 export function ErrorNotice() {
@@ -17,10 +18,10 @@ export function ErrorNotice() {
     } catch (cause) { client.setError(cause); }
   }
   if (!error && connected && !saveErrors.size) return null;
-  return <div className="app-errors" role="alert" aria-live="assertive">
-    {error && <div className="app-error"><span>{error}</span><Button className="app-error-action" onClick={() => client.dismissError()}>Dismiss</Button></div>}
-    {!connected && !error && <div className="app-error">Connection unavailable; reconnecting…</div>}
-    {[...saveErrors].map(([file, state]) => <div className="app-error" key={file}>
+  return <div ref={leaveFade} className="app-errors" role="alert" aria-live="assertive">
+    {error && <div ref={leaveFade} className="app-error"><span>{error}</span><Button className="app-error-action" onClick={() => client.dismissError()}>Dismiss</Button></div>}
+    {!connected && !error && <div ref={leaveFade} className="app-error">Connection unavailable; reconnecting…</div>}
+    {[...saveErrors].map(([file, state]) => <div ref={leaveFade} className="app-error" key={file}>
       <span><strong>{file}:</strong> {state.message}. {state.conflict ? 'The external disk edit is preserved. Resolve it before retrying, or download the unsaved JSON.' : 'The save needs attention. Keep the app open or download the current JSON.'}</span>
       <Button className="app-error-action" onClick={() => client.socket.retrySave(file)}>Retry save</Button>
       <Button className="app-error-action" onClick={() => void download(file)}>Download unsaved JSON</Button>

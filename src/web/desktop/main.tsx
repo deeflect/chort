@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RotateCcw } from 'lucide-react';
 import '../app/tokens.css';
-import '../app/editor/Editor.css'; // the Dialog's scrim and shell
 import type { SystemInfo } from '../../shared/api.ts';
 import { Button } from '../app/ui/controls.tsx';
 import { Glyph } from '../app/ui/glyph/Glyph.tsx';

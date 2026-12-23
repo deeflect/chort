@@ -15,7 +15,7 @@
   --color-line-strong: #EDEDED24;
   --color-canvas-dot: #FFFFFF0A;
   --color-canvas-dot-light: #0000000F;
-  --color-danger: #E5484D;
+  --color-danger: #EA5A5E; /* lighter than Paper (#E5484D), so 12px errors read on raised and chip */
   --color-ok: #30A46C;
   --color-warn: #F5A623;
   --color-mark: #D6453D;
@@ -28,7 +28,6 @@
   --text-lead: 17px;
   --font-weight-regular: 400;
   --font-weight-medium: 500;
-  --tracking-normal: 0em;
   --leading-mono: 16px;
   --leading-ui: 20px;
   --leading-lead: 28px;
@@ -39,6 +38,8 @@
   --container-float: 40px;
   --container-layers: 240px;
   --container-panel: 280px;
+  --container-sample: 148px;
+  --container-library: 720px;
   --spacing-1: 4px;
   --spacing-2: 8px;
   --spacing-3: 12px;
@@ -58,15 +59,23 @@
   --font-ui: "Inter Variable", var(--font-sans), system-ui, sans-serif;
   --font-code: "JetBrains Mono Variable", var(--font-mono), ui-monospace, monospace;
   --shadow-chip: inset 0 1px 0 #FFFFFF0A;
-  --shadow-float: inset 0 0 0 1px var(--color-line-strong), inset 0 1px 0 #FFFFFF0F, 0 4px 12px #00000066;
-  /* Hairlines drawn as inset shadows: an outline, and the divider under, over or right of a block. */
+  /* A5.3 elevation: one hairline and one drop. Controls (rails, pills, pins) sit low; panels (menus, tooltips, dialogs, popovers) a step higher. */
+  --shadow-control: inset 0 0 0 1px var(--color-line-strong), 0 2px 6px #00000033;
+  --shadow-panel: inset 0 0 0 1px var(--color-line-strong), 0 4px 12px #00000033;
+  /* Hairlines drawn as inset shadows: an outline, and the divider under, over, right or left of a block. */
   --line-width: 1px;
   --shadow-line: inset 0 0 0 1px var(--color-line);
   --shadow-line-strong: inset 0 0 0 1px var(--color-line-strong);
   --shadow-divider: inset 0 -1px 0 var(--color-line);
   --shadow-divider-top: inset 0 1px 0 var(--color-line);
   --shadow-divider-end: inset -1px 0 0 var(--color-line);
+  --shadow-divider-start: inset 1px 0 0 var(--color-line);
   --shadow-segment: inset 0 1px 0 #FFFFFF0F;
+  --text-display: 32px;
+  --leading-display: 40px;
+  --text-headline: 24px;
+  --leading-headline: 32px;
+  --text-specimen: 22px;
   --shadow-swatch: inset 0 0 0 1px #00000029;
   /* Board edge outside each artboard: a crisp 1px wireframe hairline behind the board, no drop shadow. */
   --shadow-board: 0 0 0 1px var(--color-line-strong);
@@ -80,22 +89,51 @@
   --container-header: 48px;
   --container-field: 120px;
   --radius-xs: 4px;
+  /* A5.3 type and geometry. Metadata (counts, times, sizes, keys) is Inter 12/16 with tabular figures; JetBrains Mono is for code only (.code-sample). */
+  --text-meta: 12px;
+  --leading-meta: 16px;
+  --text-ruler: 11px;
+  --glyph-tool: 14px; /* standard glyph, in a 16px slot or a 28px target */
+  --glyph-small: 12px; /* secondary glyph: copy, chevrons, inline marks */
+  --hit-tool: var(--container-row); /* 28px round target */
+  --rail-height: var(--container-section); /* 36px floating rail: 4px inset, 28px targets, 2px apart */
+  --rail-ruler: var(--container-tile); /* 20px ruler band */
+  --space-compact: 6px;
+  --space-inset: 10px;
+  --color-on-light: color-mix(in srgb, var(--color-bg) 65%, transparent);
+  --color-on-light-muted: color-mix(in srgb, var(--color-bg) 55%, transparent);
+  --color-primary-pressed: #D4D4D4;
+  --space-tight: 2px; /* between targets in a rail and segments in a track */
+  --space-chrome: var(--spacing-3); /* clear space between floating chrome and a canvas edge or ruler */
+  --color-mark-strong: #BE3E36; /* --color-mark behind white text (counts, size pills, pins), darker so 12px figures read */
+  /* The mark over the canvas: a fill (marquee, bands), a stronger band, and a line. */
+  --color-mark-subtle: color-mix(in srgb, var(--color-mark) 10%, transparent);
+  --color-mark-soft: color-mix(in srgb, var(--color-mark) 18%, transparent);
+  --color-mark-strong-tint: color-mix(in srgb, var(--color-mark) 60%, transparent);
+  /* Dialog (ui/Dialog): form, reference and window widths, and the foot under them. */
+  --dialog-width-sm: 480px;
+  --dialog-width-md: 640px;
+  --dialog-width-lg: 760px;
+  --dialog-foot-height: 64px;
   /* Focus ring: one global :focus-visible outline below; --ring-focus is the same ring as a shadow for wrappers that ring through :focus-within. */
   --ring-color: var(--color-fg-2);
   --ring-width: 1px;
   --ring-offset: -1px;
   --ring-focus: inset 0 0 0 var(--ring-width) var(--ring-color);
-  /* Hover and pressed steps (backgrounds); a control overrides one with --hover / --pressed, its text colour with --hover-color. */
+  /* Hover/pressed fills; override with --hover, --pressed, --hover-color. */
   --state-hover: var(--color-surface);
   --state-pressed: var(--color-chip);
+  --state-pressed-strong: color-mix(in srgb, var(--color-chip) 95%, var(--color-fg)); /* the press step for controls whose hover is already the chip */
+  --color-scrim: color-mix(in srgb, var(--color-canvas) 52%, transparent); /* behind every modal dialog */
   /* Motion: state changes only. */
   --duration-fast: 120ms;
   --duration-base: 150ms;
-  /* Live agent view: content and glyphs fading in, marks fading out, one glyph swirl (engine.ts CLOSE + OPEN). */
+  /* Live agent view: content and glyphs fading in, marks fading out, one glyph swirl. */
   --duration-fade: 200ms;
   --duration-slow: 300ms;
   --duration-swirl: 620ms;
-  --ease: ease-out;
+  --duration-skeleton: 1600ms;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
   /* Stacking, back to front. Menus and dialogs share a level: whichever opens later sits on top. */
   --z-overlay: 10;
   --z-panel: 20;
@@ -122,21 +160,27 @@ body {
 }
 button, input { font: inherit; color: inherit; margin: 0; }
 button { background: none; border: 0; padding: 0; cursor: default; }
-@media (prefers-reduced-motion: reduce) { :root { --duration-fast: 0s; --duration-base: 0s; --duration-fade: 0s; --duration-slow: 0s; --duration-swirl: 0s; } }
+/* Reduced motion keeps fades and colour steps, drops travel and shimmer. */
+@media (prefers-reduced-motion: reduce) {
+  :root { --duration-slow: 0s; --duration-swirl: 0s; --duration-skeleton: 0s; }
+  *, ::before, ::after { transition-property: opacity, color, background-color, border-color, box-shadow, fill, stroke !important; }
+}
 
 /* States, once. data-force="hover pressed focus" shows a state without a pointer (the #gallery page only). */
 :focus-visible, [data-force~="focus"] { outline: var(--ring-width) solid var(--ring-color); outline-offset: var(--ring-offset); }
 @property --hover { syntax: '*'; inherits: false; }
 @property --pressed { syntax: '*'; inherits: false; }
 @property --hover-color { syntax: '*'; inherits: false; }
-.interactive { transition-property: background-color, color, border-color, box-shadow, opacity; transition-duration: var(--duration-fast); transition-timing-function: var(--ease); }
+.interactive { transition-property: background-color, color, border-color, box-shadow, opacity, scale; transition-duration: var(--duration-fast); transition-timing-function: var(--ease); }
 .interactive:not(:disabled, [aria-disabled="true"], .is-active, .is-selected, .is-current, .is-pressed, [aria-checked="true"]):is(:hover, [data-force~="hover"]) {
   background-color: var(--hover, var(--state-hover)); color: var(--hover-color, var(--color-fg)); }
 /* Selected + hover: the selected fill keeps, a strong hairline marks the pointer. --selected-ring adds to a control's own selected shadow. */
-.interactive:not(:disabled, [aria-disabled="true"], [role="checkbox"], [role="switch"]):is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]):is(:hover, [data-force~="hover"]) {
+.interactive:not(:disabled, [aria-disabled="true"], [role="checkbox"], [role="switch"]):is(.is-selected, [aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]):is(:hover, [data-force~="hover"]) {
   box-shadow: var(--selected-ring, var(--shadow-line-strong)); }
-.interactive:not(:disabled, [aria-disabled="true"]):is(:active, [data-force~="pressed"], [aria-busy="true"]) { background-color: var(--pressed, var(--state-pressed)); color: var(--hover-color, var(--color-fg)); }
+.interactive:not(:disabled, [aria-disabled="true"]):is(:active, [data-force~="pressed"], [aria-busy="true"]) { background-color: var(--pressed, var(--state-pressed-strong)); color: var(--hover-color, var(--color-fg)); } /* one step past the selected fill, so a press shows on a selected control too */
 .interactive:is(:disabled, [aria-disabled="true"]) { opacity: var(--opacity-disabled); }
-.mono { font-family: var(--font-code); font-size: var(--text-mono); line-height: var(--leading-mono); }
+/* .mono is metadata, not code: Inter 12/16 with tabular figures. True monospace is .code-sample (source, commands, JSON, CSS, logs). */
+.mono { font-family: var(--font-ui); font-size: var(--text-meta); line-height: var(--leading-meta); font-variant-numeric: tabular-nums; }
+.code-sample { font-family: var(--font-code); font-size: var(--text-mono); line-height: var(--leading-mono); font-variant-numeric: normal; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .app { display: flex; flex-direction: column; height: 100%; }

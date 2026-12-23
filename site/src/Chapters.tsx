@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, FileCode2, Folder, GitCommitHorizontal, Layers, Moon, PenTool, Redo2, Rocket, Scale, Sun, Sunset, Undo2, Users } from 'lucide-react';
+import { Activity, ArrowRight, Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, FileCode2, Folder, GitCommitHorizontal, Layers, Moon, PenTool, Redo2, Rocket, Scale, Sun, Sunset, Undo2, Users } from 'lucide-react';
 import { checkLines, commits, files, members, proof, release, releaseTasks, undoSteps } from './fixtures.ts';
 import { AgentCursor, AgentRail, Avatar, Segmented, SelectionBox } from './ui.tsx';
 
@@ -9,7 +9,8 @@ export function AgentsChapter() {
   return <section className="chapter" data-land data-reveal>
     <div className="chapter-head">
       <h2>Direct agents on the canvas</h2>
-      <p>Pin a comment and the agent fixes it. One ⌘Z undoes its whole turn.</p>
+      <p>Pin a comment and ask your agent to fix it. In History, choose Undo turn to reverse its latest turn.</p>
+      <a className="pf-link" href="/guides/design-feedback-ai-agent-comments#try-a-broken-layout-at-two-widths">Fix overflowing buttons with a pinned comment<ArrowRight size={16} strokeWidth={1.5} aria-hidden /></a>
     </div>
     <div className={`agents-frame${reverted ? ' is-reverted' : ''}`}>
       <div className="agents-canvas dots">
@@ -54,7 +55,6 @@ export function AgentsChapter() {
           <ol>{undoSteps.map((s, i) => <li key={s.detail} className={i < 2 ? 'is-turn' : undefined}><span>{s.label}</span><span className="mono">{s.detail}</span></li>)}</ol>
           <button type="button" className="btn btn-outline btn-sm undo-btn" aria-pressed={reverted} onClick={() => setReverted(r => !r)}>
             <span className="undo-label">{reverted ? <Redo2 size={16} aria-hidden /> : <Undo2 size={16} aria-hidden />}{reverted ? "Redo Claude's turn" : "Undo Claude's turn"}</span>
-            <kbd>{reverted ? '⇧⌘Z' : '⌘Z'}</kbd>
           </button>
         </div>
       </aside>
@@ -88,6 +88,7 @@ export function ThemesChapter() {
         <div className="demo release" data-demo={theme}>
           <div className="release-head">
             <span className="release-title"><Rocket size={16} strokeWidth={1.75} aria-hidden />Release {release.version}</span>
+            {' '}
             <span className="mono release-count">{count} of {releaseTasks.length}</span>
           </div>
           <div className="release-track"><div className="release-bar" style={{ transform: `scaleX(${count / releaseTasks.length})` }} /></div>

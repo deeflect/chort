@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PNG } from 'pngjs';
-import type { Actor, Doc } from '../src/shared/types.ts';
+import type { Actor } from '../src/shared/types.ts';
 import { emptyDoc, migrate } from '../src/core/doc/migrate.ts';
 import { applyOperation } from '../src/core/doc/ops.ts';
 import { parseOperation } from '../src/core/doc/parse.ts';
@@ -9,7 +9,7 @@ import { serialize } from '../src/core/doc/file.ts';
 import { buildHandoff } from '../src/core/handoff.ts';
 import { pixelDiffPng, summarizeDocDiff } from '../src/core/doc/diff.ts';
 import { parseCssTokens } from '../src/core/sync.ts';
-import { formatShadcnTokensCss } from '../src/shared/tokens.ts';
+import { formatShadcnTokensCss, formatTailwindTokensCss, tailwindTokenMap } from '../src/shared/tokens.ts';
 import { createTemplateDoc, importFromDoc, TEMPLATE_IDS } from '../src/core/templates.ts';
 import { MIGRATE_PAPER_GUIDE, parsePaperExport } from '../src/core/migrate-paper.ts';
 
@@ -292,6 +292,79 @@ describe('Wave 4A — CSS/Tailwind Token Parser', () => {
     expect(edge.css).not.toContain('--color-sidebar-width');
     expect(edge.css).toContain('  --sidebar-width: 16rem;');
     expect(edge.css).toContain('@theme inline {\n  --color-brand: var(--brand);\n  --font-heading: var(--font-sans);\n}');
+
+    // Avoids double-prefixing custom tokens while preserving Tailwind v4 built-in scales and avoiding collisions.
+    const dedup = formatShadcnTokensCss(
+      [
+        ['--space-card', '24px'],
+        ['--space-6', '32px'],
+        ['--weight-400', '400'],
+        ['--weight-bold', '700'],
+        ['--line-height-body', '1.5'],
+        ['--line-height-tight', '1.1'],
+        ['--letter-spacing-display', '0.04em'],
+        ['--gap', '12px'],
+      ],
+      {
+        '--space-card': { type: 'spacing' },
+        '--space-6': { type: 'spacing' },
+        '--weight-400': { type: 'fontWeight' },
+        '--weight-bold': { type: 'fontWeight' },
+        '--line-height-body': { type: 'lineHeight' },
+        '--line-height-tight': { type: 'lineHeight' },
+        '--letter-spacing-display': { type: 'letterSpacing' },
+        '--gap': { type: 'spacing' },
+      },
+    );
+    expect(dedup.css).toContain('  --spacing-card: 24px;');
+    expect(dedup.css).toContain('  --spacing-space-6: 32px;');
+    expect(dedup.css).toContain('  --font-weight-400: 400;');
+    expect(dedup.css).toContain('  --font-weight-weight-bold: 700;');
+    expect(dedup.css).toContain('  --leading-body: 1.5;');
+    expect(dedup.css).toContain('  --leading-line-height-tight: 1.1;');
+    expect(dedup.css).toContain('  --tracking-display: 0.04em;');
+    expect(dedup.css).toContain('  --spacing-gap: 12px;');
+    expect(dedup.css).not.toContain('--spacing-space-card');
+    expect(dedup.css).not.toContain('--font-weight-weight-400');
+
+    // tailwindTokenMap and formatTailwindTokensCss agree on collisions (existing + peer collisions).
+    const collisionEntries: [string, string][] = [
+      ['--space-card', '16px'],
+      ['--spacing-card', '4px'],
+      ['--weight-heavy', '800'],
+      ['--heavy', '900'],
+    ];
+    const collisionMeta = {
+      '--space-card': { type: 'spacing' },
+      '--spacing-card': { type: 'spacing' },
+      '--weight-heavy': { type: 'fontWeight' },
+      '--heavy': { type: 'fontWeight' },
+    };
+    const twCss = formatTailwindTokensCss(collisionEntries, collisionMeta);
+    const sharedMap = tailwindTokenMap(collisionEntries.map(([n]) => n), collisionMeta);
+    expect([...twCss.map.entries()]).toEqual([...sharedMap.entries()]);
+    expect(sharedMap.get('--space-card')).toBe('--spacing-space-card');
+    expect(sharedMap.get('--spacing-card')).toBe('--spacing-card');
+    expect(new Set(sharedMap.values()).size).toBe(4);
+
+    // Paired --text-* sub-tokens stay intact in :root and tailwindTokenMap, and --text-* var() color aliases classify as color.
+    const textPairs = formatShadcnTokensCss(
+      [
+        ['--color-ink', '#111111'],
+        ['--text-primary', 'var(--color-ink)'],
+        ['--text-sm', '14px'],
+        ['--text-sm--line-height', '20px'],
+        ['--text-sm--letter-spacing', '0.01em'],
+        ['--text-sm--font-weight', '600'],
+      ],
+      { '--text-sm--line-height': { type: 'lineHeight' } },
+    );
+    expect(textPairs.css).toContain('  --text-sm--line-height: 20px;');
+    expect(textPairs.css).not.toContain('--leading-text-sm--line-height');
+    expect(textPairs.css).not.toContain('--tracking-text-sm--letter-spacing');
+    expect(textPairs.css).not.toContain('--font-weight-text-sm--font-weight');
+    expect(textPairs.css).toContain('  --color-text-primary: var(--text-primary);');
+    expect(tailwindTokenMap(['--text-sm--line-height'], { '--text-sm--line-height': { type: 'lineHeight' } }).get('--text-sm--line-height')).toBe('--text-sm--line-height');
   });
 });
 
@@ -339,6 +412,7 @@ describe('Wave 4A — Starter Templates & Cross-File Import', () => {
     });
     const compId = res.created[0];
     applyOperation(source, { name: 'createComponent', args: { id: compId } });
+    applyOperation(source, { name: 'setComponentProperty', args: { id: res.created[1], name: 'Caption' } });
     applyOperation(source, { name: 'setStyles', args: { ids: [compId], set: [['opacity', '0.8']], state: 'hover' } });
 
     const target = createTemplateDoc('blank');
@@ -357,6 +431,7 @@ describe('Wave 4A — Starter Templates & Cross-File Import', () => {
     const componentsPage = Object.values(target.pages).find(p => p.name === 'Components')!;
     const importedMain = Object.values(target.nodes).find(n => n.parent === componentsPage.id && n.name === 'Primary Button')!;
     expect(importedMain.component).toBe(true);
+    expect(Object.values(target.nodes).find(n => n.parent === importedMain.id)?.propertyName).toBe('Caption');
     expect(importedMain.source).toBeUndefined();
     expect(importedMain.states?.hover).toEqual([['opacity', '0.8']]);
 
@@ -366,6 +441,57 @@ describe('Wave 4A — Starter Templates & Cross-File Import', () => {
     expect(overwrite.tokensImported).toBe(Object.keys(source.tokens).length);
     for (const op of overwrite.operations) applyOperation(target, op);
     expect(target.tokens['--color-accent']).toBe(source.tokens['--color-accent']);
+  });
+
+  it('merges source.themes without clobbering target overrides and preserves node.theme on imported components', () => {
+    const source = createTemplateDoc('landing');
+    applyOperation(source, {
+      name: 'setTokens',
+      args: {
+        themes: {
+          dark: { '--color-bg': '#09090B', '--color-text': '#FAFAFA' },
+          brand: { '--color-accent': '#7C3AED' },
+        },
+      },
+    });
+    const sourcePage = Object.keys(source.pages)[0];
+    const [compId] = applyOperation(source, {
+      name: 'insertNodes',
+      args: {
+        parent: sourcePage,
+        nodes: [{
+          type: 'frame',
+          name: 'Dark Card',
+          theme: 'dark',
+          styles: [['width', '200px'], ['height', '100px']],
+        }],
+      },
+    }).created;
+    applyOperation(source, { name: 'createComponent', args: { id: compId } });
+
+    const target = createTemplateDoc('blank');
+    applyOperation(target, {
+      name: 'setTokens',
+      args: {
+        set: { '--color-bg': '#FFFFFF' },
+        themes: { dark: { '--color-bg': '#111111' } },
+      },
+    });
+
+    const merged = importFromDoc(target, source, { tokens: true, components: true, overwriteTokens: false });
+    for (const op of merged.operations) applyOperation(target, op);
+    validate(target);
+    // Keeps existing target dark override for --color-bg, merges new --color-text and brand theme.
+    expect(target.themes?.dark?.['--color-bg']).toBe('#111111');
+    expect(target.themes?.dark?.['--color-text']).toBe('#FAFAFA');
+    expect(target.themes?.brand?.['--color-accent']).toBe('#7C3AED');
+    const importedCard = Object.values(target.nodes).find(n => n.name === 'Dark Card')!;
+    expect(importedCard.theme).toBe('dark');
+
+    // overwriteTokens: true replaces existing target dark override too.
+    const overwritten = importFromDoc(target, source, { tokens: true, overwriteTokens: true });
+    for (const op of overwritten.operations) applyOperation(target, op);
+    expect(target.themes?.dark?.['--color-bg']).toBe('#09090B');
   });
 });
 
@@ -397,6 +523,18 @@ describe('Wave 4A — Clean-Room Paper Migration', () => {
     expect(res.warnings.some(w => w.includes('className'))).toBe(true);
     expect(res.warnings.some(w => w.includes('paper-asset:abc123'))).toBe(true);
     expect(res.warnings.some(w => w.includes('paper-gen://hero-01'))).toBe(true);
+  });
+
+  it('keeps escaped quotes and trailing backslashes in JSX strings', () => {
+    const jsx = String.raw`<div id={"n1"} title={'it\'s <'}   dangerouslySetInnerHTML={{ __html: "<b>\"yes\"</b>" }} data-b="2"/><p>{"A & B\\"}</p>`;
+    expect(parsePaperExport(jsx).html).toBe(String.raw`<div id="n1" title="it's &lt;" data-b="2"><b>"yes"</b></div><p>A &amp; B\</p>`);
+  });
+
+  it('leaves unterminated JSX strings alone after a long run of escapes', () => {
+    for (const prefix of ['<div dangerouslySetInnerHTML={{ __html: "', '<div a={"', '<div>{"']) {
+      const jsx = prefix + '\\'.repeat(50000) + '!';
+      expect(parsePaperExport(jsx).html).toBe(jsx);
+    }
   });
 
   it('parses Paper JSON backups defensively and warns on unsupported node kinds or bad JSON', () => {

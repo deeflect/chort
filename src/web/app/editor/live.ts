@@ -69,3 +69,13 @@ export function useMarks(ids: readonly string[], hold?: number): { shown: string
   return { shown: Object.keys(step.marks), leaving: step.leaving };
 }
 
+// useMarks over what running turns name, with the turn that named each: a mark that outlives its call keeps that call's status.
+export function useTurnMarks(turns: Turn[], key: 'targets' | 'artboards', hold?: number): { shown: string[]; leaving: string[]; by: Map<string, Turn> } {
+  const by = useRef(new Map<string, Turn>()).current;
+  const ids = [...new Set(turns.flatMap(turn => turn[key]))];
+  for (const id of ids) by.set(id, turns.find(turn => turn[key].includes(id))!);
+  const marks = useMarks(ids, hold);
+  for (const id of by.keys()) if (!marks.shown.includes(id)) by.delete(id);
+  return { ...marks, by };
+}
+

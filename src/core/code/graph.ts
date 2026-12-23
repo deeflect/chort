@@ -7,11 +7,11 @@ import { localFile } from './manifest.ts';
 import { sourceFiles, tokenSources } from './source.ts';
 
 const require = createRequire(import.meta.url);
-const CODE_EXT = /\.(?:[cm]?[jt]sx?)$/;
+const CODE_EXT = /\.(?:[cm]?[jt]sx?|astro)$/;
 const TRY_EXTS = ['', '.tsx', '.ts', '.jsx', '.js', '/index.tsx', '/index.ts', '/index.jsx', '/index.js'];
 const parsedFileCache = new Map<string, { mtimeMs: number; size: number; specs: string[] }>();
 
-type PathAlias = { prefix: string; suffix: string; targets: string[] };
+type PathAlias = { exact: boolean; prefix: string; suffix: string; targets: string[] };
 
 export async function readTsconfig(root: string, rel: string): Promise<Record<string, unknown> | null> {
   const raw = await localFile(root, rel).then(path => readFile(path, 'utf8')).catch(() => '');
@@ -35,7 +35,7 @@ export function tsconfigRef(fromRel: string, ref: unknown, fileDefault: boolean)
 
 type TsconfigScope = { baseUrl?: string; paths?: PathAlias[]; refs: string[] };
 
-async function readAliases(root: string): Promise<{ baseUrl: string; aliases: PathAlias[] }> {
+export async function readAliases(root: string): Promise<{ baseUrl: string; aliases: PathAlias[] }> {
   const loaded = new Map<string, Promise<TsconfigScope>>(), loading = new Set<string>();
   // Effective baseUrl/paths of one config after `extends` (child overrides parent); targets become root-relative.
   const load = (rel: string): Promise<TsconfigScope> => {
@@ -61,7 +61,7 @@ async function readAliases(root: string): Promise<{ baseUrl: string; aliases: Pa
           paths = Object.entries(opts.paths).filter(([, targets]) => Array.isArray(targets)).map(([pat, targets]) => {
             const star = pat.indexOf('*');
             return {
-              prefix: star >= 0 ? pat.slice(0, star) : pat,
+              exact: star < 0, prefix: star >= 0 ? pat.slice(0, star) : pat,
               suffix: star >= 0 ? pat.slice(star + 1) : '',
               targets: (targets as unknown[]).filter((t): t is string => typeof t === 'string').map(t => posix.join(from, t)),
             };
@@ -87,40 +87,36 @@ async function readAliases(root: string): Promise<{ baseUrl: string; aliases: Pa
   return { baseUrl: rootBase, aliases };
 }
 
-function resolveImport(fromFile: string, spec: string, fileSet: Set<string>, baseUrl: string, aliases: PathAlias[]): string | null {
-  const tryBase = (candidate: string): string | null => {
-    const norm = posix.normalize(candidate).replace(/^\.\//, '');
-    if (norm.startsWith('../') || norm === '..') return null;
-    for (const ext of TRY_EXTS) {
-      const full = norm + ext;
-      if (fileSet.has(full)) return full;
-    }
+export const matchesAlias = (spec: string, alias: PathAlias) => alias.exact ? spec === alias.prefix
+  : spec.startsWith(alias.prefix) && spec.endsWith(alias.suffix) && spec.length >= alias.prefix.length + alias.suffix.length;
+
+function* importCandidates(fromFile: string, spec: string, baseUrl: string, aliases: PathAlias[]) {
+  function* expand(candidate: string) {
+    const norm = posix.normalize(candidate);
+    if (norm.startsWith('../') || norm === '..' || norm.split('/').includes('node_modules')) return;
+    for (const ext of TRY_EXTS) yield norm + ext;
     if (/\.[cm]?js$/.test(norm)) {
       const stem = norm.replace(/\.[cm]?js$/, '');
-      for (const ext of ['.tsx', '.ts', '.jsx', '.js']) {
-        if (fileSet.has(stem + ext)) return stem + ext;
-      }
+      for (const ext of ['.tsx', '.ts', '.jsx', '.js']) yield stem + ext;
     }
-    return null;
-  };
-  if (spec.startsWith('./') || spec.startsWith('../')) {
-    return tryBase(posix.join(dirname(fromFile), spec));
   }
-  if (spec.startsWith('/')) {
-    return tryBase(spec.slice(1));
-  }
+  if (spec.startsWith('./') || spec.startsWith('../')) return yield* expand(posix.join(dirname(fromFile), spec));
+  if (spec.startsWith('/')) return yield* expand(spec.slice(1));
   for (const alias of aliases) {
-    if (!spec.startsWith(alias.prefix) || !spec.endsWith(alias.suffix)) continue;
+    if (!matchesAlias(spec, alias)) continue;
     const mid = spec.slice(alias.prefix.length, spec.length - alias.suffix.length);
-    for (const target of alias.targets) {
-      const hit = tryBase(target.includes('*') ? target.replace('*', mid) : target);
-      if (hit) return hit;
-    }
+    for (const target of alias.targets) yield* expand(target.replace('*', () => mid));
   }
-  return baseUrl ? tryBase(posix.join(baseUrl, spec)) : null;
+  if (baseUrl) yield* expand(posix.join(baseUrl, spec));
+}
+
+function resolveImport(fromFile: string, spec: string, fileSet: Set<string>, baseUrl: string, aliases: PathAlias[]): string | null {
+  for (const path of importCandidates(fromFile, spec, baseUrl, aliases)) if (fileSet.has(path)) return path;
+  return null;
 }
 
 function extractSpecifiers(file: string, code: string): string[] {
+  if (file.endsWith('.astro')) code = /^\s*---[ \t]*\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(code)?.[1] ?? '';
   const typescript = require('typescript') as typeof import('typescript');
   const kind = file.endsWith('.tsx') ? typescript.ScriptKind.TSX
     : file.endsWith('.jsx') ? typescript.ScriptKind.JSX
@@ -161,7 +157,7 @@ function reachable(start: string, graph: Map<string, Set<string>>): Set<string> 
   return seen;
 }
 
-async function importGraph(root: string) {
+export async function importGraph(root: string) {
   const files = (await sourceFiles(root)).map(f => f.split('\\').join('/'));
   const fileSet = new Set(files);
   const { baseUrl, aliases } = await readAliases(root);
@@ -205,9 +201,52 @@ function scopeOf(manifest: Manifest, fileSet: Set<string>, importsOf: Map<string
   return scope;
 }
 
+// Root-relative file a module specifier points at, through the same aliases as the import graph.
+export async function resolveLocalImport(root: string, fromFile: string, spec: string) {
+  const { baseUrl, aliases } = await readAliases(root);
+  // Probe only candidates for this import. Walking a checkout per inspector click is expensive.
+  for (const path of importCandidates(fromFile, spec, baseUrl, aliases)) {
+    if (CODE_EXT.test(path) && await localFile(root, path).catch(() => null)) return path;
+  }
+  return null;
+}
+
 export async function linkedScope(root: string, manifest: Manifest) {
   const { fileSet, importsOf } = await importGraph(root);
   return scopeOf(manifest, fileSet, importsOf);
+}
+
+// Boards that reach `file`, plus transitive importers that no board or system preview renders.
+export async function fileConsumers(root: string, manifest: Manifest, file: string, graph?: Awaited<ReturnType<typeof importGraph>>) {
+  const { fileSet, importsOf } = graph ?? await importGraph(root);
+  if (!fileSet.has(file)) return null;
+  const covered = new Set<string>(), boards: string[] = [];
+  for (const b of manifest.boards) {
+    if (!fileSet.has(b.module)) continue;
+    const deps = reachable(b.module, importsOf);
+    for (const f of deps) covered.add(f);
+    if (deps.has(file)) boards.push(b.id);
+  }
+  for (const item of [...manifest.system?.elements ?? [], ...manifest.system?.components ?? []]) {
+    if (fileSet.has(item.module)) for (const f of reachable(item.module, importsOf)) covered.add(f);
+  }
+  const reverse = new Map<string, string[]>();
+  for (const [from, deps] of importsOf) for (const dep of deps) {
+    const list = reverse.get(dep);
+    if (list) list.push(from); else reverse.set(dep, [from]);
+  }
+  const seen = new Set<string>([file]), queue = [file], uncovered: string[] = [];
+  while (queue.length) {
+    const current = queue.shift()!;
+    for (const from of reverse.get(current) ?? []) {
+      if (seen.has(from)) continue;
+      seen.add(from);
+      if (!covered.has(from)) uncovered.push(from);
+      queue.push(from);
+    }
+  }
+  uncovered.sort();
+  return { boards, uncovered };
 }
 
 export async function analyzeSystemUsage(root: string, manifest: Manifest): Promise<SystemUsage> {

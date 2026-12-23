@@ -1,16 +1,21 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { aside } from './float.ts';
+import './Popover.css';
 
 // Detail popover: opened from the right panel it sits left of the panel, top-aligned with its anchor; elsewhere under the anchor.
 // Escape and outside click close it, and focus goes back to whatever opened it.
-export function Popover({ anchor, label, onClose, children, className = '' }: { anchor: DOMRect; label: string; onClose: () => void; children: ReactNode; className?: string }) {
+export function Popover({ anchor, label, onClose, children, centered, initialFocus = 'input, button', className = '' }: { anchor: DOMRect; label: string; onClose: () => void; children: ReactNode; centered?: boolean; initialFocus?: string; className?: string }) {
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     return () => { if (opener?.isConnected) opener.focus(); };
   }, []);
-  useLayoutEffect(() => { aside(anchor, root.current!, 8); root.current!.querySelector<HTMLElement>('input, button')?.focus(); }, [anchor]);
+  useLayoutEffect(() => {
+    const pop = root.current!;
+    aside(anchor, pop, 8, centered);
+    pop.querySelector<HTMLElement>(initialFocus)?.focus();
+  }, [anchor, centered, initialFocus]);
   useLayoutEffect(() => {
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as globalThis.Node) && !(event.target as HTMLElement).closest?.('.menu, .colour, .picker')) onClose(); };
     // Escape with focus outside closes this first; the canvas skips a prevented key.

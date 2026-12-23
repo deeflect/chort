@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { defineConfig } from 'astro/config';
 import react from '@astrojs/react';
 import { satteri } from '@astrojs/markdown-satteri';
@@ -12,12 +13,24 @@ const external = { name: 'external-links', element: { filter: ['a'], visit: (nod
 } } };
 
 // The marketing site. Pages build to dist/<path>.html (no trailing slash, as the URLs were); Portless passes PORT in dev.
+// cf builds the static pages with Astro. Bundle the custom Worker alongside them.
+const cloudflareWorker = {
+  name: 'cloudflare-worker',
+  hooks: {
+    'astro:build:done'() {
+      if (process.env.CLOUDFLARE_CF_AUTH === 'true') {
+        execFileSync('cf-wrangler', ['build'], { stdio: 'inherit' });
+      }
+    },
+  },
+};
+
 export default defineConfig({
   site: 'https://chort.design',
   outDir: './dist',
   trailingSlash: 'never',
   build: { format: 'file' },
-  integrations: [react()],
+  integrations: [react(), cloudflareWorker],
   markdown: { syntaxHighlight: false, processor: satteri({ features: { smartPunctuation: false }, hastPlugins: [tableScroll, external] }) },
   devToolbar: { enabled: false },
   server: { port: Number(process.env.PORT) || 4321 },

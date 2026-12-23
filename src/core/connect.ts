@@ -284,7 +284,7 @@ export async function runConnect(spec: { bin: string; args: string[] }, deps: De
     const target = join(config, 'skills', code ? 'chort-code' : 'chort');
     const main = await installSkill(skill,join(target,'SKILL.md'));
     if (main.outcome === 'failed') return main;
-    if (code) for (const name of readdirSync(dirname(deps.skillSource)).filter(n => n.endsWith('.md') && n !== 'SKILL.md')) {
+    for (const name of readdirSync(dirname(deps.skillSource)).filter(n => n.endsWith('.md') && n !== 'SKILL.md')) {
       const result = await installSkill(await readFile(join(dirname(deps.skillSource),name)),join(target,name));
       if (result.outcome === 'failed') return result;
     }

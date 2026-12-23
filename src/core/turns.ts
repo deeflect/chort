@@ -3,8 +3,9 @@ import type { Actor, Commit, Doc, Turn } from '../shared/types.ts';
 import { createEvents } from './events.ts';
 
 type Deps = { events: ReturnType<typeof createEvents>; now?: () => number; setTimer?: typeof setTimeout; clearTimer?: typeof clearTimeout; doc?: (file: string) => Doc | undefined };
-type Current = { turn: Turn; key: string; observed: number; lastEnd: number; calls: Set<string>; timer?: ReturnType<typeof setTimeout> };
+type Current = { turn: Turn; past: string[]; key: string; observed: number; lastEnd: number; calls: Set<string>; timer?: ReturnType<typeof setTimeout> };
 type Call = { actor: Actor; file: string; controller: AbortController; entry: Current };
+const STOPPED = 'The user stopped this turn in the editor. Stop and ask what to change.';
 const key = (actor: Actor, file: string, sessionId?: string) => sessionId ? `${file}\0${actor.kind}\0${actor.id}\0${sessionId}` : `${file}\0${actor.kind}\0${actor.id}`;
 
 export function createTurns(deps: Deps) {
@@ -16,10 +17,20 @@ export function createTurns(deps: Deps) {
   const lastCommit = new Map<string, { key: string; seq: number }>();
   const stopped = new Map<string, number>();
   const lastEmitted = new Map<string, string>();
+  // Oldest first, so the first one stays first while others start, call and end.
+  const running = (file: string) => [...current.values()].map(entry => entry.turn).filter(turn => turn.file === file && turn.actor.kind === 'agent' && turn.state === 'running')
+    .sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id)).map(turn => structuredClone(turn));
+  function send(file: string, turn: Turn | null) {
+    const turns = running(file), json = JSON.stringify([turn, turns]);
+    if (lastEmitted.get(file) !== json) { lastEmitted.set(file, json); deps.events.emit('turn', { file, turn: turn ? structuredClone(turn) : null, turns }); }
+  }
   function emit(file: string, entry: Current | null) {
-    const turn = entry?.turn ?? null;
-    const json = JSON.stringify(turn);
-    if (lastEmitted.get(file) !== json) { lastEmitted.set(file, json); deps.events.emit('turn', { file, turn: turn ? structuredClone(turn) : null }); }
+    send(file, entry?.turn ?? null);
+    // For observers that keep only the last turn sent: when this one settles, another agent still at work stays shown.
+    if (entry?.turn.state !== 'running') {
+      const live = [...current.values()].reverse().find(other => other !== entry && other.turn.file === file && other.turn.actor.kind === 'agent' && other.turn.state === 'running');
+      if (live) send(file, live.turn);
+    }
   }
   function idle(entry: Current, by: 'done' | 'stopped') { entry.turn.state = 'idle'; entry.turn.ended = { at: new Date(by === 'done' ? entry.lastEnd : now()).toISOString(), by }; }
   function artboard(file: string, id: string): string | null {
@@ -31,8 +42,9 @@ export function createTurns(deps: Deps) {
   }
   const boardsOf = (file: string, ids: string[]) => [...new Set(ids.map(id => artboard(file, id)).filter((id): id is string => !!id))];
   function newEntry(actor: Actor, file: string, k: string): Current {
+    const prev = current.get(k);
     const entry: Current = {
-      key: k, observed: lastCommit.get(file)?.seq ?? 0, lastEnd: now(), calls: new Set(),
+      key: k, past: prev ? [prev.turn.id, ...prev.past].slice(0, 8) : [], observed: lastCommit.get(file)?.seq ?? 0, lastEnd: now(), calls: new Set(),
       turn: { id: crypto.randomUUID(), file, actor, startedAt: new Date(now()).toISOString(), state: 'running', status: 'drawing', artboards: [], targets: [], touched: Object.create(null) },
     };
     current.set(k, entry);
@@ -44,10 +56,11 @@ export function createTurns(deps: Deps) {
   }
   function begin(input: { actor: Actor; file: string; kind: 'read' | 'write' | 'check'; targets?: string[]; sessionId?: string }) {
     const k = key(input.actor, input.file, input.sessionId);
-    if (input.kind === 'write' && (stopped.get(k) ?? 0) > now()) throw Error('The user stopped this turn in the editor. Stop and ask what to change.');
+    if (input.kind === 'write' && (stopped.get(k) ?? 0) > now()) throw Error(STOPPED);
     let entry = current.get(k);
     if (!entry || split(entry, input.file)) entry = newEntry(input.actor, input.file, k);
-    if (entry.timer) clearTimer(entry.timer);
+    else { current.delete(k); current.set(k, entry); }
+    if (entry.timer) { clearTimer(entry.timer); entry.timer = undefined; }
     const callId = crypto.randomUUID();
     const controller = new AbortController();
     calls.set(callId, { actor: input.actor, file: input.file, controller, entry });
@@ -75,7 +88,7 @@ export function createTurns(deps: Deps) {
     }
     return call.entry.turn.id;
   }
-  function end(actor: Actor, _file: string, callId: string, commit?: Commit) {
+  function end(actor: Actor, _file: string, callId: string, commit?: Commit, options?: { settle?: boolean }) {
     const call = calls.get(callId);
     if (!call) return;
     const file = call.file; // the caller's name goes stale when the file is renamed mid-call (rekey)
@@ -95,14 +108,26 @@ export function createTurns(deps: Deps) {
       entry.observed = seq;
     }
     if (entry.calls.size) { if (actor.kind === 'agent' && current.get(entry.key) === entry) emit(file, entry); return; }
-    entry.turn.targets = []; entry.turn.status = 'waiting'; // between calls: the agent is thinking, or gone
+    entry.turn.targets = [];
+    if (entry.turn.state === 'idle') return;
+    if (options?.settle) {
+      if (entry.timer) { clearTimer(entry.timer); entry.timer = undefined; }
+      idle(entry, 'done');
+      if (actor.kind === 'agent' && current.get(entry.key) === entry) emit(file, entry);
+      return;
+    }
+    entry.turn.status = 'waiting'; // between calls: the agent is thinking, or gone
     entry.timer = setTimer(() => { idle(entry, 'done'); if (actor.kind === 'agent' && current.get(entry.key) === entry) emit(entry.turn.file, entry); }, LIVE_IDLE);
     if (actor.kind === 'agent' && current.get(entry.key) === entry) emit(file, entry);
   }
-  function stop(file: string, actorId: string, sessionId?: string) {
-    const matches = (k: string, f: string, id: string) => f === file && id === actorId && (!sessionId || k.endsWith(`\0${sessionId}`));
+  function stop(file: string, actorId: string, sessionId?: string, turnId?: string) {
+    // The editor names the turn it shows, so Stop reaches that session only, through the session's newer turn if that one was split off.
+    // A turn it cannot place stops nothing: guessing would stop the client's other sessions.
+    const only = turnId && [...current.values(), ...[...calls.values()].map(call => call.entry)].find(entry => (entry.turn.id === turnId || entry.past.includes(turnId)) && entry.turn.actor.id === actorId)?.key;
+    if (turnId && !only) return;
+    const matches = (k: string, f: string, id: string) => f === file && id === actorId && (only ? k === only : !sessionId || k.endsWith(`\0${sessionId}`));
     for (const [callId, call] of calls) if (matches(call.entry.key, call.file, call.actor.id)) {
-      call.controller.abort(new Error('Stopped in editor'));
+      call.controller.abort(new Error(STOPPED));
       call.entry.calls.delete(callId); calls.delete(callId);
     }
     for (const [k, entry] of current) if (matches(k, entry.turn.file, entry.turn.actor.id)) {
@@ -114,10 +139,10 @@ export function createTurns(deps: Deps) {
   }
   function finish(file: string, actorId: string, nodeIds?: string[], sessionId?: string) {
     const finished = nodeIds && new Set(nodeIds.map(id => artboard(file, id)).filter((id): id is string => !!id));
-    for (const entry of current.values()) if (entry.turn.file === file && entry.turn.actor.id === actorId && (!sessionId || entry.key.endsWith(`\0${sessionId}`))) {
+    for (const entry of current.values()) if (entry.turn.file === file && entry.turn.actor.id === actorId && entry.key === key(entry.turn.actor, file, sessionId)) {
       entry.turn.artboards = finished ? entry.turn.artboards.filter(id => !finished.has(id)) : [];
       entry.turn.targets = nodeIds ? entry.turn.targets.filter(id => !nodeIds.includes(id)) : [];
-      if (!entry.turn.artboards.length && entry.turn.state === 'running') idle(entry, 'done');
+      if (!entry.turn.artboards.length && entry.turn.state === 'running') { if (entry.timer) { clearTimer(entry.timer); entry.timer = undefined; } idle(entry, 'done'); }
       emit(file, entry);
     }
   }
@@ -129,5 +154,5 @@ export function createTurns(deps: Deps) {
     const last = lastCommit.get(from); if (last) { lastCommit.delete(from); lastCommit.set(to, { ...last, key: last.key.replace(prefix, nextPrefix) }); }
   }
   function close() { for (const entry of current.values()) if (entry.timer) clearTimer(entry.timer); for (const call of calls.values()) call.controller.abort(); current.clear(); calls.clear(); }
-  return { begin, turnFor, end, stop, finish, rekey, close, get: (file: string) => [...current.values()].filter(x => x.turn.file === file).map(x => structuredClone(x.turn)), forActor: (id: string) => [...current.values()].find(x => x.turn.actor.id === id && x.turn.state === 'running')?.turn ?? null, noteCommit: (file: string, actor: Actor) => lastCommit.set(file, { key: key(actor, file), seq: (lastCommit.get(file)?.seq ?? 0) + 1 }) };
+  return { begin, turnFor, end, stop, finish, rekey, close, running, get: (file: string) => [...current.values()].filter(x => x.turn.file === file).map(x => structuredClone(x.turn)), forActor: (id: string) => { const live = [...current.values()].filter(x => x.turn.actor.id === id && x.turn.state === 'running'); return ([...live].reverse().find(x => x.calls.size > 0) ?? live.at(-1))?.turn ?? null; }, noteCommit: (file: string, actor: Actor) => lastCommit.set(file, { key: key(actor, file), seq: (lastCommit.get(file)?.seq ?? 0) + 1 }) };
 }

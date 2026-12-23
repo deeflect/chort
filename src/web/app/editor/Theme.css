@@ -1,0 +1,30 @@
+.frame-theme { display: flex; flex-direction: column; padding: var(--spacing-3) var(--spacing-4); box-shadow: var(--shadow-divider); }
+.select.theme-select { height: var(--container-control); }
+.theme-select-label, .token-empty, .token-value, .token-attribute, .token-row .icon-slot { color: var(--color-fg-3); }
+.theme-select .select-value { color: var(--color-fg); }
+.theme-search input, .theme-select, .theme-select .select-value, .token-empty, .token-editor, .token-fold, .token-row { font-size: var(--text-meta); }
+.token-fold, .token-row { width: calc(100% + var(--spacing-4)); margin-inline: calc(-1 * var(--spacing-2)); }
+.token-row {
+  display: grid; align-items: center; grid-template-columns: var(--container-icon) minmax(0, 1fr) min(38%, 88px); gap: var(--spacing-2);
+  height: var(--container-row); padding-inline: var(--spacing-2); border-radius: var(--radius-md); text-align: left; color: var(--color-fg);
+}
+.token-row:is(:hover, [aria-expanded="true"]) { background: var(--color-chip); }
+.token-name, .token-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.token-value { text-align: right; }
+.token-row:is([aria-expanded="true"], .is-override) .token-value { color: var(--color-fg); }
+.token-swatch { width: var(--glyph-tool); height: var(--glyph-tool); border-radius: var(--radius-xs); box-shadow: var(--shadow-line-strong); }
+.ins-pop.token-editor { width: min(var(--container-panel), 100vw - var(--spacing-4)); padding: var(--spacing-3) var(--spacing-4); }
+.token-editor form, .token-attribute { display: flex; flex-direction: column; gap: var(--spacing-2); }
+.token-editor form { gap: var(--space-inset); }
+.token-editor .ins-pop-head { margin-right: calc(-1 * var(--spacing-2)); }
+.token-editor .ins-pop-head .ins-title { font-size: var(--text-ui); }
+.token-editor .field:not(:focus-within, :has([aria-invalid="true"])) { box-shadow: none; }
+.token-editor .select.token-unit { flex: none; padding: 0; gap: var(--spacing-1); height: var(--container-small); }
+.token-unit .select-value { font-size: var(--text-meta); }
+.token-actions { display: flex; gap: var(--spacing-2); align-items: center; }
+.token-actions .button { height: var(--container-row); padding-inline: var(--spacing-3); font-size: var(--text-meta); border-radius: var(--radius-md); }
+.token-actions > .icon-button:first-child { margin-left: calc(-1 * var(--spacing-2)); }
+/* The reset takes a column only on a row that has one, so every other value ends flush with the name field. */
+.token-scope { display: grid; grid-template-columns: calc(var(--container-float) + var(--spacing-4)) minmax(0, 1fr); grid-auto-flow: column; gap: var(--spacing-2); align-items: center; }
+.token-scope-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.token-uses { width: auto; margin-inline: calc(-1 * var(--spacing-2)); }

@@ -106,17 +106,20 @@ it('pages through structural edits and theme changes, including same-named layer
     { name: 'setTheme', args: { ids: [nodeId], theme: 'dark' } },
     { name: 'insertNodes', args: { parent: nodeId, nodes: Array.from({ length: 26 }, () => ({ type: 'frame' as const, name: 'Row', styles: [] })) } },
   ] } });
-  const diff = async (offset: number) => (await app.api('code/origin', { file, id, action: 'diff', offset })).body;
-  expect(await diff(0)).toMatchObject({ created: 25, total: 29, nextOffset: 25 });
-  expect(await diff(25)).toMatchObject({ created: 4, total: 29, offset: 25 });
-  expect(await diff(25)).toMatchObject({ created: 0, skipped: 4 });
+  const diff = async (offset: number) => (await app.api('code/origin', { file, id, action: 'diff', offset })).body as { review: string; changes: unknown[] };
+  const first = await diff(0);
+  expect(first).toMatchObject({ total: 29, nextOffset: 25 });
+  expect(first.changes).toHaveLength(25);
+  expect(await diff(25)).toMatchObject({ total: 29, offset: 25, changes: { length: 4 } });
+  const changes = Array.from({ length: 29 }, (_, i) => i);
+  expect((await app.api('code/origin', { file, id, action: 'request', changes, review: first.review })).body).toMatchObject({ created: 29, skipped: 0 });
   const comments = (await app.api('code/comments', { file })).body as { edit: { prop: string; to: string } }[];
   expect(comments.map(c => c.edit)).toContainEqual({ prop: 'theme dark --ink', from: '', to: 'white' });
   expect(comments.map(c => c.edit)).toContainEqual({ prop: 'theme', from: '', to: 'dark' });
   expect(new Set(comments.filter(c => c.edit.prop === 'layer').map(c => c.edit.to)).size).toBe(26);
 }, 30000);
 
-it('turns Canvas tweaks on a promoted board into deduplicated structured Code comments without touching chort.json', async () => {
+it('reviews 26 Canvas changes read-only, requests only picked ones once, and replaces the reference without touching source', async () => {
   const human = { kind: 'human' as const, id: 'local', name: 'You' };
   const canvas = (await app.files.create('Concepts')).file;
   const entry = await app.open.get(canvas);
@@ -126,32 +129,74 @@ it('turns Canvas tweaks on a promoted board into deduplicated structured Code co
   }] } });
   const nodes = Object.values(entry.store.snapshot().nodes);
   const hero = nodes.find(n => n.name === 'Hero')!, title = nodes.find(n => n.name === 'Title')!;
-  const promoted = (await app.api('code/promote', { sourceFile: canvas, nodeIds: [hero.id], name: 'Inbox' })).body as { file: string; items: { id: string }[] };
+  const promoted = (await app.api('code/promote', { sourceFile: canvas, nodeIds: [hero.id], name: 'Inbox' })).body as { file: string; items: { id: string; module: string }[] };
   const boardId = promoted.items[0].id, dir = join(root, promoted.file);
 
+  // 2 tweaks + 24 new layers = 26 changes, two pages.
   await entry.store.commit(human, 'tweak', { name: 'batch', args: { operations: [
     { name: 'setStyles', args: { ids: [hero.id], set: [['background-color', '#000000']] } },
     { name: 'setText', args: { id: title.id, text: 'Ship today' } },
+    { name: 'insertNodes', args: { parent: hero.id, nodes: Array.from({ length: 24 }, () => ({ type: 'frame' as const, name: 'Row', styles: [] })) } },
   ] } });
-  const manifestBefore = await readFile(join(dir, 'chort.json'), 'utf8');
+  const manifestPath = join(dir, 'chort.json');
+  const manifestBefore = await readFile(manifestPath, 'utf8');
+  const module = join(dir, JSON.parse(manifestBefore).boards[0].module);
+  const sourceBefore = await readFile(module, 'utf8');
   const emitComment = vi.fn();
   const deps = { files: app.files, open: app.open, state: app.state, assets: app.assets, template: join(process.cwd(), 'templates/code'), emitComment };
-  const first = await updateOrigin(deps, { file: promoted.file, id: boardId, action: 'diff' });
-  expect(first).toMatchObject({ ok: true, created: 2, skipped: 0, origin: { nodeId: hero.id } });
-  const threads = (await app.api('code/comments', { file: promoted.file })).body as { status: string; edit?: unknown; messages: { text: string }[] }[];
-  expect(threads.filter(t => t.edit).map(t => ({ status: t.status, edit: t.edit }))).toEqual([
+  const review = async (offset = 0) => await updateOrigin(deps, { file: promoted.file, id: boardId, action: 'diff', offset });
+  const threads = async () => (await app.api('code/comments', { file: promoted.file })).body as { id: string; status: string; edit?: unknown; messages: { text: string }[] }[];
+
+  const page1 = await review(0), page2 = await review(25);
+  expect(page1).toMatchObject({ total: 26, offset: 0, nextOffset: 25, next: expect.stringContaining('--request') });
+  expect(page1.changes!.slice(0, 2)).toEqual([
+    { index: 0, nodeId: title.id, name: 'Title', prop: 'text', from: 'Ship faster', to: 'Ship today', requested: false },
+    { index: 1, nodeId: hero.id, name: 'Hero', prop: 'background-color', from: '#ffffff', to: '#000000', requested: false },
+  ]);
+  expect(page2).toMatchObject({ total: 26, offset: 25, review: page1.review, changes: [{ index: 25 }] });
+  expect(page2.nextOffset).toBeUndefined();
+  expect(await threads()).toEqual([]);
+  expect(emitComment).not.toHaveBeenCalled();
+
+  // The same two, sent concurrently and then again (with a duplicate index), leave exactly two open threads.
+  const request = () => updateOrigin(deps, { file: promoted.file, id: boardId, action: 'request', changes: [1, 0, 1], review: page1.review });
+  const [a, b] = await Promise.all([request(), request()]);
+  expect(a.created! + b.created!).toBe(2);
+  expect(await request()).toMatchObject({ created: 0, skipped: 2 });
+  const open = await threads();
+  expect(open.map(t => ({ status: t.status, edit: t.edit }))).toEqual([
     { status: 'open', edit: { prop: 'text', from: 'Ship faster', to: 'Ship today' } },
     { status: 'open', edit: { prop: 'background-color', from: '#ffffff', to: '#000000' } },
   ]);
-  expect(threads.find(t => t.edit)!.messages[0].text).toBe('Canvas tweak on "Title": text changed from Ship faster to Ship today');
+  expect(open[0].messages[0].text).toBe('Canvas tweak on "Title": text changed from Ship faster to Ship today');
+  expect(emitComment).toHaveBeenCalledTimes(2);
   expect(emitComment).toHaveBeenCalledWith(expect.objectContaining({ file: promoted.file, boardId, source: expect.stringContaining(':1:1'), edit: { prop: 'text', from: 'Ship faster', to: 'Ship today' } }));
+  const { task } = await request();
+  for (const part of [`board "Hero"`, promoted.file, JSON.parse(manifestBefore).boards[0].module, canvas, `rev ${entry.store.rev}`, 'reference stays at rev', open[0].id, open[1].id]) expect(task).toContain(part);
+  expect((await review()).changes!.slice(0, 3).map(c => c.requested)).toEqual([true, true, false]);
 
-  expect(await updateOrigin(deps, { file: promoted.file, id: boardId, action: 'diff' })).toMatchObject({ created: 0, skipped: 2 });
-  expect(await readFile(join(dir, 'chort.json'), 'utf8')).toBe(manifestBefore);
+  // A newer draft revision requires a fresh review even when its visible diff is identical.
+  await entry.store.commit(human, 'edit', { name: 'setText', args: { id: title.id, text: 'New headline' } });
+  await entry.store.commit(human, 'restore', { name: 'setText', args: { id: title.id, text: 'Ship today' } });
+  expect((await review()).review).not.toBe(page1.review);
+  await expect(request()).rejects.toThrow('changed since this review');
 
-  await rm(join(dir, '.chort-port', boardId, 'nodes.jsx'));
-  await expect(updateOrigin(deps, { file: promoted.file, id: boardId, action: 'diff' })).rejects.toThrow('--refresh');
-});
+  // A stale review or an index outside it posts nothing.
+  await entry.store.commit(human, 'late', { name: 'setText', args: { id: title.id, text: 'Ship tomorrow' } });
+  await expect(updateOrigin(deps, { file: promoted.file, id: boardId, action: 'request', changes: [2], review: page1.review })).rejects.toThrow('changed since this review');
+  await expect(updateOrigin(deps, { file: promoted.file, id: boardId, action: 'request', changes: [99], review: (await review()).review })).rejects.toThrow('No change 99');
+  expect(await threads()).toHaveLength(2);
+  expect(await readFile(manifestPath, 'utf8')).toBe(manifestBefore);
+
+  // Replacing the reference moves the baseline only.
+  await updateOrigin(deps, { file: promoted.file, id: boardId, action: 'refresh' });
+  expect(await readFile(module, 'utf8')).toBe(sourceBefore);
+  expect(await review()).toMatchObject({ total: 0, changes: [] });
+  expect(await updateOrigin(deps, { file: promoted.file, id: boardId, action: 'status' })).toMatchObject({ origin: { nodeId: hero.id, rev: entry.store.rev } });
+
+  await rm(join(dir, '.chort-port', JSON.parse(await readFile(manifestPath, 'utf8')).boards[0].origin.portId, 'nodes.jsx'));
+  await expect(review()).rejects.toThrow('--refresh');
+}, 30000);
 
 it('wakes chort wait on Code comments with source/edit, on picks only when asked, and attaches a best-effort screenshot', async () => {
   const events = createEvents();

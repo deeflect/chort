@@ -8,7 +8,7 @@ import { claimsFill, COLOR, readFill, TEXT_GRADIENT, textClipped, textGradient }
 import { claimsCenter, claimsScale, claimsTranslate } from './position.ts';
 import { flexFill } from './size.ts';
 
-export type SectionId = 'page' | 'tokens' | 'agents' | 'header' | 'align' | 'position' | 'layout' | 'flex' | 'text' | 'image' | 'appearance' | 'fill' | 'background' | 'underline' | 'stroke' | 'border' | 'outline' | 'effects' | 'mask' | 'grid' | 'colours' | 'notes' | 'css' | 'export';
+export type SectionId = 'page' | 'tokens' | 'header' | 'align' | 'position' | 'layout' | 'flex' | 'text' | 'image' | 'appearance' | 'fill' | 'background' | 'underline' | 'stroke' | 'border' | 'outline' | 'effects' | 'mask' | 'grid' | 'colours' | 'notes' | 'css' | 'export';
 export type Field = { value: string; mixed: boolean; computed?: string; token?: string; byAgent: boolean };
 export type SetStylesArgs = { ids?: string[]; set?: Style[]; remove?: string[]; off?: DisabledStyle[]; updates?: { id: string; set?: Style[]; remove?: string[]; off?: DisabledStyle[] }[] };
 export type Facts = { boxes?: Record<string, Box | null>; computed?: Record<string, Record<string, string>>; touched?: Record<string, string[] | '*'>; parent?: Node; parentBox?: Box | null; block?: Box };
@@ -134,13 +134,13 @@ export const controls: Control[] = [
 
 // `colours`: the selection paints with at least one colour (palette.ts), so Selection colours shows above CSS.
 export function sections(selection: Node[], facts: Facts = {}, colours = false): SectionId[] {
-  if (!selection.length) return ['page', 'notes', 'tokens', 'agents'];
+  if (!selection.length) return ['page', 'tokens'];
   // CSS shows only while it has a row.
   const css = unclaimed(selection[0], facts.parent ?? null).length ? ['css' as const] : [];
   if (selection.length > 1) return ['header', 'align', 'layout', 'appearance', 'fill', ...(colours ? ['colours' as const] : []), ...css];
   const node = selection[0];
   const artboard = !facts.parent;
-  const result: SectionId[] = ['header'];
+  const result: SectionId[] = ['notes', 'header'];
   if (!artboard && (node.styles.some(([property, value]) => property === 'position' && value === 'absolute'))) result.push('align', 'position');
   result.push('layout');
   // A frame that is not flex shows the dimmed Flex row with a plus.
@@ -158,7 +158,7 @@ export function sections(selection: Node[], facts: Facts = {}, colours = false):
   if (!artboard && ['frame', 'text', 'image', 'video', 'svg'].includes(node.type)) result.push('effects', 'mask');
   if (artboard && node.type === 'frame') result.push('grid');
   if (colours) result.push('colours');
-  result.push('notes', ...css);
+  result.push(...css);
   if (node.type !== 'text') result.push('export');
   return result;
 }
@@ -180,8 +180,8 @@ export function blank(node: Node, id: string): boolean {
     default: return false;
   }
 }
-// Set sections keep their order, empty ones follow as one stack, and the tail (Selection colours, Notes, CSS, Export) stays last.
-export const TAIL = ['colours', 'notes', 'css', 'export'];
+// Set sections keep their order, empty ones follow as one stack, and the tail (Selection colours, CSS, Export) stays last.
+export const TAIL = ['colours', 'css', 'export'];
 export function byState<T extends string>(ids: T[], empty: (id: T) => boolean): T[] {
   const head = ids.filter(id => !TAIL.includes(id));
   return [...head.filter(id => !empty(id)), ...head.filter(empty), ...ids.filter(id => TAIL.includes(id))];

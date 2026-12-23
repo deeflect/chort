@@ -25,30 +25,48 @@ function base(id: string, el: HTMLElement) {
 }
 
 // During an edit every write carries the characters typed so far (a setStyles re-renders the text from the doc), as one undo step.
-function commit(edit: TextEdit, transform: (runs: Run[], el: HTMLElement) => Run[], rest: Args | null): void {
+async function commit(edit: TextEdit, transform: (runs: Run[], el: HTMLElement) => Run[], rest: Args | null, token?: Operation): Promise<boolean> {
   const el = client.mirror.renderer.element(edit.id);
   const ops: Operation[] = [];
+  const before = edit.html;
   if (el) {
     const html = toHtml(transform(readRuns(el).runs, el));
     if (html !== edit.html) { ops.push({ name: 'setText', args: { id: edit.id, text: html } }); edit.html = html; }
   }
   if (rest) ops.push({ name: 'setStyles', args: rest });
-  if (!ops.length) return;
-  void run(ops.length > 1 ? { name: 'batch', args: { operations: ops } } : ops[0]).then(() => requestAnimationFrame(() => { if (getTextEdit()?.id === edit.id) getTextEdit()!.after(); }));
+  if (!ops.length) return false;
+  if (token) ops.unshift(token);
+  const submitted = edit.html;
+  const ok = await run(ops.length > 1 ? { name: 'batch', args: { operations: ops } } : ops[0]);
+  if (!ok && edit.html === submitted) edit.html = before;
+  requestAnimationFrame(() => { if (getTextEdit()?.id === edit.id) getTextEdit()!.after(); });
+  return ok !== null;
+}
+
+export function apply(build: () => SetStylesArgs): void {
+  void applyStyles(build);
+}
+
+// Keep creation and binding in one undo step, including state overrides and rich text selections.
+export function createColourToken(name: string, value: string, build: () => SetStylesArgs): Promise<boolean> {
+  return applyStyles(build, { name: 'setTokens', args: { createOnly: true, set: { [name]: value }, meta: { [name]: { type: 'color' } } } });
 }
 
 // One setStyles per edit. Model builders throw on impossible edits; those are dropped.
 // In range mode the range declarations aimed at the edited node go into its text instead.
 // While a state is edited (States section), writes to its main's layers go into that state.
-export function apply(build: () => SetStylesArgs): void {
+async function applyStyles(build: () => SetStylesArgs, token?: Operation): Promise<boolean> {
   let args: Args;
-  try { args = build(); } catch (failure) { console.warn(failure); return; }
+  try { args = build(); } catch (failure) { console.warn(failure); return false; }
   const state = editingIn(args.updates?.map(update => update.id) ?? args.ids ?? []);
   // A state's delta has no hidden declarations, and the core refuses `off` with `state`.
   if (state) args = { ...args, off: undefined, updates: args.updates?.map(({ off, ...update }) => update), state };
   const edit = getTextEdit();
-  if (!edit) { void run({ name: 'setStyles', args }); return; }
-  if (edit.start === edit.end) { commit(edit, runs => runs, args); return; }
+  if (!edit) {
+    const styles: Operation = { name: 'setStyles', args };
+    return await run(token ? { name: 'batch', args: { operations: [token, styles] } } : styles) !== null;
+  }
+  if (edit.start === edit.end) return commit(edit, runs => runs, args, token);
   const picked: [string, string][] = [];
   const take = (id: string, set: SetStylesArgs['set'] = [], remove: string[] = []) => {
     if (id !== edit.id) return { set, remove };
@@ -64,20 +82,20 @@ export function apply(build: () => SetStylesArgs): void {
     rest = { updates: [...(own.set.length || own.remove.length ? [{ id: edit.id, ...own }] : []), ...others.map(id => ({ id, set: args.set, remove: args.remove }))] };
   }
   const empty = !rest.updates ? false : rest.updates.every(update => !update.set?.length && !update.remove?.length && !update.off);
-  commit(edit, (runs, el) => {
+  return commit(edit, (runs, el) => {
     const { node } = base(edit.id, el);
     // write() removes then sets a property; the last value for each wins.
     const values = new Map(picked);
     for (const [name, value] of values) runs = setRange(runs, edit.start, edit.end, name, value, node(name));
     return runs;
-  }, empty ? null : state ? { ...rest, state } : rest);
+  }, empty ? null : state ? { ...rest, state } : rest, token);
 }
 
 // ⌘B / ⌘I / ⌘U / ⇧⌘X and the Text toggles in range mode.
 export function toggleText(mark: Mark): void {
   const edit = getTextEdit();
   if (!edit || edit.start === edit.end) return;
-  commit(edit, (runs, el) => toggleRange(runs, edit.start, edit.end, mark, base(edit.id, el).marks), null);
+  void commit(edit, (runs, el) => toggleRange(runs, edit.start, edit.end, mark, base(edit.id, el).marks), null);
 }
 
 // An instance override's reset ring takes the agent dot's slot (board 33), so every field that shows the dot shows the ring.

@@ -24,7 +24,7 @@ function draw(): void {
     const seconds = Math.floor((Date.now() - Date.parse(turn.startedAt)) / 1000);
     turnLine.textContent = `${turn.actor.name}: ${turn.status} · ${seconds}s · artboards ${turn.artboards.join(', ') || 'none'} · targets ${turn.targets.join(', ') || 'none'}`;
     stop.hidden = false;
-    stop.onclick = () => client.stop(client.current!, turn.actor.id);
+    stop.onclick = () => client.stop(client.current!, turn.actor.id, turn.id);
   } else { turnLine.textContent = turn ? `${turn.actor.name}: idle` : 'No active turn'; stop.hidden = true; }
 }
 

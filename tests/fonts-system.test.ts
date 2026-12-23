@@ -137,3 +137,35 @@ test('ensure() maps unsupported weights to nearest available and keeps loaded we
     expect(css).not.toContain('font-style:italic');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('rendering waits for an uncached font, retries offline failures, and keeps metadata requests read-only', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'chort-fonts-cold-'));
+  const entry = { id: 'inter', family: 'Inter', weights: [400, 600], styles: ['normal'], defSubset: 'latin' };
+  let online = false;
+  let release!: () => void;
+  const download = new Promise<void>(resolve => { release = resolve; });
+  const request = vi.fn(async (url: string | URL | Request) => {
+    const path = String(url);
+    if (path.endsWith('/v1/fonts')) return Response.json([entry]);
+    if (path.endsWith('/v1/fonts/inter')) return Response.json({ ...entry, variants: {
+      600: { normal: { latin: { url: { woff2: 'https://cdn.jsdelivr.net/fontsource/fonts/inter@latest/latin-600-normal.woff2' } } } },
+    } });
+    if (!online) throw Error('Offline');
+    await download;
+    return new Response(Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 0));
+  });
+  try {
+    const fonts = createFonts({ root, fetch: request as typeof fetch });
+    expect((await fonts.info('Inter')).files).toEqual([]);
+    expect(request).toHaveBeenCalledTimes(2);
+    await expect(fonts.info('Inter', [600])).rejects.toThrow('Offline');
+    online = true;
+    const loading = fonts.info('Inter', [600]);
+    await expect.poll(() => request.mock.calls.length).toBe(4);
+    expect((await fonts.info('Inter')).files).toEqual([]);
+    release();
+    expect((await loading).files[0]?.url).toBe('/fonts/inter-latin-600-normal.woff2');
+    await fonts.info('Inter', [600]);
+    expect(request).toHaveBeenCalledTimes(4);
+  } finally { release(); await rm(root, { recursive: true, force: true }); }
+});

@@ -5,14 +5,14 @@ import { openReport } from '../report/ReportHost.tsx';
 import { Tooltip } from '../Tooltip.tsx';
 
 const CAST: [GlyphState, string][] = [['idle', 'Idle'], ['reading', 'Reading'], ['drawing', 'Drawing'], ['checking', 'Checking'], ['working', 'Working'],
-  ['done', 'Done'], ['waiting', 'Waiting'], ['stopped', 'Stopped'], ['error', 'Error'], ['asleep', 'Asleep']];
+  ['done', 'Done'], ['waiting', 'Thinking'], ['stopped', 'Stopped'], ['error', 'Error'], ['asleep', 'Asleep']];
 
 const External = ({ href, label, value }: { href: string; label: string; value?: string }) =>
   <a className="set-about-row interactive" href={href} {...(href.startsWith('mailto:') ? {} : { target: '_blank', rel: 'noopener' })}>
     <span>{label}</span>
     <span className="set-about-trail">
       {value && <span className="set-about-value">{value}</span>}
-      <span className="set-about-end"><SquareArrowOutUpRight size={16} strokeWidth={1.5} aria-hidden /></span>
+      <span className="set-about-end"><SquareArrowOutUpRight size={14} strokeWidth={1.5} aria-hidden /></span>
     </span>
   </a>;
 
@@ -34,7 +34,7 @@ export function About({ version }: { version?: string }) {
       <External href={CHORT_SESSION_URL} label="Team working sessions" value="hi@deeflect.com" />
       <div className="set-about-row"><span>Licence</span><span className="set-about-value">AGPL-3.0</span></div>
       <button type="button" className="set-about-row interactive" onClick={openReport}>
-        <span>Report a bug</span><span className="set-about-end"><ChevronRight size={16} strokeWidth={1.5} aria-hidden /></span>
+        <span>Report a bug</span><span className="set-about-end"><ChevronRight size={14} strokeWidth={1.5} aria-hidden /></span>
       </button>
     </div>
     <div className="set-about-cast">

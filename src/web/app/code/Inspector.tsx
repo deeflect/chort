@@ -1,19 +1,25 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  ALargeSmall, ArrowDown, ArrowRight, Baseline, Check, ChevronDown, Component, Copy, Droplet,
-  FileCode2, FolderOpen, LayoutGrid, MessageCircle, PanelTop, Scan, SearchCheck, SlidersHorizontal,
+  ALargeSmall, ArrowDown, ArrowRight, ArrowUpRight, Baseline, Check, ChevronDown, Copy, Droplet,
+  FileCode2, FolderOpen, LayoutGrid, MessageCircle, Scan, SearchCheck, SlidersHorizontal,
   SquareRoundCorner, SquareSquare, Type, UnfoldHorizontal, X,
 } from 'lucide-react';
-import type { Board, Thread } from '../../../shared/code.ts';
+import type { Board, CheckRun, SystemUsage, Thread } from '../../../shared/code.ts';
 import { Section } from '../editor/right/styles/Section.tsx';
-import { IconButton, PlainButton, Segmented, SelectTrigger, Tabs, useCopy } from '../ui/controls.tsx';
+import { fileName } from '../TabBar.tsx';
+import { Chip, IconButton, IconTile, Segmented, SelectTrigger, Tabs, useCopy } from '../ui/controls.tsx';
 import { Menu } from '../ui/Menu.tsx';
 import { PANEL_BOUNDS, ResizeHandle, setPanelLayout, usePanelLayout } from '../ui/PanelResize.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
+import { ImpactSections, type ImpactView } from './ImpactPanel.tsx';
 import { CheckTab, CommentsTab } from './InspectorExtras.tsx';
 import { sourceLabel, type Pick } from './model.ts';
+import { CallPropFields } from './PropFields.tsx';
 import { cleanPx, LiteralTextEditor, MotionBar, StyleField, type PlaybackControls } from './StyleFields.tsx';
-import { SystemIdentitySection, SystemOriginCard, type ActiveSystemItem } from './SystemUsagePopover.tsx';
+import { boardCountLabel, SystemIdentitySection, type ActiveSystemItem } from './SystemUsagePopover.tsx';
+import { exampleKey, LayerInspector, layerName, SampleInspector } from './Samples.tsx';
+import type { Example, Mount } from './astro-elements.ts';
+import { CodeTokens } from './CodeTokens.tsx';
 import { ColorRow, shortTokenName } from './TokenField.tsx';
 import type { ProjectState } from './useProject.ts';
 
@@ -22,38 +28,48 @@ export type { ActiveSystemItem } from './SystemUsagePopover.tsx';
 const DISPLAYS = [['block', 'Block'], ['flex', 'Flex'], ['inline-flex', 'Inline flex'], ['grid', 'Grid'], ['inline-block', 'Inline'], ['hidden', 'Hidden']] as const;
 const WEIGHTS: [string, string][] = [['300', 'Light'], ['400', 'Regular'], ['500', 'Medium'], ['600', 'Semibold'], ['700', 'Bold']];
 const SIDES = [['T', 'padding-top'], ['R', 'padding-right'], ['B', 'padding-bottom'], ['L', 'padding-left']] as const;
-const CANVAS_STATES = [
-  { value: 'rest', label: 'Default' }, { value: 'hover', label: 'Hover' },
-  { value: 'focus-visible', label: 'Focus' }, { value: 'active', label: 'Active' }, { value: 'open', label: 'Open' },
-] as const;
-const SYSTEM_STATES = [
-  { value: 'rest', label: 'Default' }, { value: 'hover', label: 'Hover' },
-  { value: 'focus-visible', label: 'Focus' }, { value: 'disabled', label: 'Disabled' },
-] as const;
+const SYSTEM_GRAPH_RULES = new Set(['cross-board-import', 'layer-violation', 'unregistered-repeat', 'unused-system-item', 'orphan-module']);
+export function systemIssueCount(usage?: SystemUsage, report?: ProjectState['report']): number {
+  const coverage = report?.coverage;
+  const repeats = coverage?.unregisteredRepeats ?? usage?.unregisteredRepeats ?? [];
+  const unused = coverage?.unusedItems ?? usage?.unusedItems ?? [];
+  const violations = coverage?.layerViolations ?? usage?.layerViolations ?? [];
+  const orphans = coverage?.orphanModules ?? usage?.orphanModules ?? [];
+  const lint = (report?.lint ?? []).filter(issue => !SYSTEM_GRAPH_RULES.has(issue.rule));
+  return repeats.length + unused.length + violations.length + orphans.length + lint.length;
+}
 
 export type RightProps = {
   state: ProjectState; pick: Pick | null; board?: Board; boards?: Board[]; systemMode?: boolean;
   systemItem?: ActiveSystemItem | null; pickedSystem?: ActiveSystemItem | null;
-  onJumpBoard?: (boardId: string) => void;
+  onJumpBoard?: (boardId: string, run?: CheckRun) => void;
   onOpenSystemItem?: (id: string, kind: 'element' | 'component') => void;
+  impact?: ImpactView;
+  canInspect: boolean; inspectRequest: number; mount?: Mount; example?: Example; options: Example[]; chooseExample: (e: Example) => void;
   forced: string; force: (s: string) => void; comment: () => void;
   locate: (thread: Thread) => void; collapse: () => void; playback: PlaybackControls;
 };
 
 export function RightPanel({
   state, pick, board, boards = [], systemMode, systemItem, pickedSystem,
-  onJumpBoard, onOpenSystemItem, forced, force, locate, collapse, playback,
+  canInspect, inspectRequest, mount, example, options, chooseExample, onJumpBoard, onOpenSystemItem, impact, forced, force, locate, collapse, playback,
 }: RightProps) {
-  const [tab, setTab] = useState<'inspect' | 'comments' | 'check'>('inspect');
+  const { manualEditing } = state;
+  const [selectedTab, setTab] = useState<'inspect' | 'comments' | 'check'>('inspect');
+  useEffect(() => { if (inspectRequest) setTab('inspect'); }, [inspectRequest]);
+  const tab = !canInspect && selectedTab === 'inspect' ? 'comments' : selectedTab;
   const [splitPad, setSplitPad] = useState(false);
   const [radiusMenu, setRadiusMenu] = useState<DOMRect | null>(null);
   const [copied, copy] = useCopy();
+  const starter = systemMode ? systemItem?.item : board;
   const { rightWidth } = usePanelLayout();
   const count = state.threads.filter((t) => t.status === 'open').length;
-  const usage = state.project?.systemUsage;
-  const checkCount = (usage?.unregisteredRepeats.length ?? 0) + (usage?.unusedItems.length ?? 0);
+  const checkCount = state.report ? systemIssueCount(state.project?.systemUsage, state.report) : undefined;
   const elements = state.project?.manifest.system?.elements ?? [];
   const components = state.project?.manifest.system?.components ?? [];
+  const impactSections = impact && (
+    <ImpactSections impact={impact} pick={pick} boards={boards} onJumpBoard={onJumpBoard} canUndo={state.history.length > 0 && !state.editing} undo={() => void state.undo()} />
+  );
 
   const findToken = (prop: string) => (pick ? state.theme.tokens.find((t) => !t.theme && t.name === pick.tokens[prop]) : undefined);
   const setStyle = (prop: string, value: string) => { if (pick) void state.style(pick.source, pick.hash, prop, value); };
@@ -70,84 +86,88 @@ export function RightPanel({
   const easeToken = findToken('transition-timing-function');
   const hasShadow = !!shadowToken || (!!pick?.styles['box-shadow'] && pick.styles['box-shadow'] !== 'none');
   const hasTransition = !!durToken || !!easeToken || (!!pick?.styles['transition-duration'] && pick.styles['transition-duration'] !== '0s') || (!!pick?.styles.transform && pick.styles.transform !== 'none');
-  const states = systemMode ? SYSTEM_STATES : CANVAS_STATES;
-  const sourceTitle = pick ? sourceLabel(pick.source).split('.')[0] : '';
+  const hasText = !!pick && (['Text', 'Heading'].includes(layerName(pick)) || !!pick.content?.value.trim() || !!example?.label);
+  // What an edit here reaches, said beside the name before anything is changed.
+  const shared = systemMode ? systemItem : pickedSystem;
+  const reach = shared?.usage?.usedBy.length ?? impact?.scope?.boards.length ?? 0;
+  const reachLabel = reach > 1 ? `Shared across ${reach} boards` : shared ? `Used on ${boardCountLabel(reach)}` : '';
+  const scope = reachLabel && (pickedSystem && !systemMode && onOpenSystemItem ? (
+    <Chip className="code-scope" title="Open in System" trailing={<ArrowUpRight size={12} strokeWidth={1.5} aria-hidden />}
+      onClick={() => onOpenSystemItem(pickedSystem.item.id, pickedSystem.kind)}>{reachLabel}</Chip>
+  ) : <p className="code-impact-note">{reachLabel}</p>);
+  const source = example?.source ?? pick?.source;
+  const details = source && <>
+    <section className="code-id-head">
+      <Chip className="code-id-src" title={`Copy ${source}`} onClick={() => copy(source)}
+        trailing={copied ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}>{sourceLabel(source)}</Chip>
+      {systemMode && systemItem && <SystemIdentitySection systemItem={{...systemItem, item:{...systemItem.item, source:source.split(':')[0]}}} boards={boards} elements={elements} components={components} onJumpBoard={onJumpBoard} onOpenSystemItem={onOpenSystemItem} />}
+    </section>
+    {pick?.source === source && impactSections}
+    <Section title="Motion">
+      <MotionBar playback={playback} />
+      {pick && hasTransition && (
+        <div className="ins-grid">
+          <div className="field field-row ins-field code-meta-field" title={durToken?.name ?? 'Duration'}>
+            <span className="code-meta-val">{durToken ? shortTokenName(durToken.name) : pick.styles['transition-duration'] || '0s'}</span>
+          </div>
+          <div className="field field-row ins-field code-meta-field" title={easeToken?.name ?? pick.styles['transition-timing-function']}>
+            <span className="code-meta-val">{easeToken ? shortTokenName(easeToken.name) : pick.styles['transition-timing-function'] || 'ease'}</span>
+          </div>
+        </div>
+      )}
+    </Section>
+  </>;
 
   return (
-    <aside className="code-right" style={{ width: rightWidth }} aria-label="Inspector">
+    <aside className="code-right" style={{ width: rightWidth }} aria-label={canInspect ? 'Inspector' : 'Comments and checks'}>
       <header className="code-switch">
         <Tabs
           fill
-          label="Inspector panels"
+          label={canInspect ? 'Inspector panels' : 'Review panels'}
           value={tab}
           onChange={setTab}
           options={[
-            { value: 'inspect', label: 'Inspect', icon: Scan },
+            ...(canInspect ? [{ value: 'inspect' as const, label: 'Inspect', icon: Scan }] : []),
             { value: 'comments', label: 'Comments', icon: MessageCircle, count },
             { value: 'check', label: 'Check', icon: SearchCheck, count: checkCount },
           ]}
         />
-        <IconButton className="code-narrow-close" icon={X} label="Close inspector" onClick={collapse} />
+        <IconButton className="code-narrow-close" icon={X} label={canInspect ? 'Close inspector' : 'Close comments and checks'} onClick={collapse} />
       </header>
       <div className="code-scroll" key={tab === 'inspect' && pick ? [pick.boardId, pick.source, pick.instanceHint, pick.hash].join(':') : tab}>
+        {((tab === 'inspect' && !pick && !example) || (!manualEditing && tab === 'comments')) && starter?.origin?.seeded && state.project && (
+          <Section title="Starter code">
+            <div className="code-meta"><FileCode2 size={14} /><span>{starter.name} · rev {starter.origin.rev}</span></div>
+          </Section>
+        )}
         {tab === 'inspect' && (
           <>
-            {systemMode && systemItem && (
-              <SystemIdentitySection
-                systemItem={systemItem}
-                boards={boards}
-                elements={elements}
-                components={components}
-                onJumpBoard={onJumpBoard}
-                onOpenSystemItem={onOpenSystemItem}
-              />
+            {example ? (
+              <SampleInspector key={exampleKey(example)} example={example} forced={forced} force={force} options={options} choose={chooseExample} scope={scope}>
+                {details}
+              </SampleInspector>
+            ) : pick ? (
+              <LayerInspector pick={pick} mount={mount} forced={forced} force={force} scope={scope}>{details}</LayerInspector>
+            ) : systemMode && systemItem && (
+              <SystemIdentitySection systemItem={systemItem} boards={boards} elements={elements} components={components} onJumpBoard={onJumpBoard} onOpenSystemItem={onOpenSystemItem} />
             )}
-            {pick ? (
-              <>
-                <section className="code-id-head">
-                  {(!systemMode || !systemItem) && (
-                    <>
-                      <div className="code-id-title">
-                        {pickedSystem?.kind === 'component'
-                          ? <PanelTop size={14} strokeWidth={1.5} className="ins-icon" aria-hidden />
-                          : <Component size={14} strokeWidth={1.5} className="ins-icon" aria-hidden />}
-                        <h2>{pickedSystem?.item.name ?? sourceTitle}</h2>
-                      </div>
-                      <PlainButton className="code-id-src mono interactive" title={pick.source} onClick={() => copy(pick.source)}>
-                        <span>{sourceLabel(pick.source)}</span>
-                        {copied ? <Check size={12} /> : <Copy size={12} />}
-                      </PlainButton>
-                    </>
-                  )}
-                  {!systemMode && pickedSystem && (
-                    <SystemOriginCard pickedSystem={pickedSystem} onOpenSystemItem={onOpenSystemItem} />
-                  )}
-                  <div className="code-state-strip" role="group" aria-label="Element state">
-                    {states.map((s) => (
-                      <PlainButton
-                        key={s.value}
-                        className={`code-state-btn interactive${s.value === forced ? ' is-active' : ''}`}
-                        aria-pressed={s.value === forced}
-                        onClick={() => force(s.value)}
-                      >
-                        {s.label}
-                      </PlainButton>
-                    ))}
-                  </div>
-                </section>
-
+            {!example && !pick && manualEditing && <CodeTokens state={state} />}
+            {manualEditing && pick?.source.includes('.astro:') && <p className="code-muted">Astro layers are read-only here. Leave a comment or edit the source.</p>}
+            {manualEditing && pick && !pick.source.includes('.astro:') && <>
             {(pick.editable || pick.content?.expression) && (
               <Section title="Text">
                 {pick.editable && pick.hash ? (
                   <LiteralTextEditor key={pick.source + '#' + pick.instanceHint + '#' + pick.hash} pick={pick} state={state} />
                 ) : (
                   <div className="field field-row ins-field is-wide code-expr-row" title={pick.content?.expression ?? ''}>
-                    <span className="code-expr-tag mono">{pick.content?.expression}</span>
+                    <span className="code-expr-tag code-sample">{pick.content?.expression}</span>
                     <span className="code-expr-val">{pick.content?.value}</span>
                   </div>
                 )}
               </Section>
             )}
+
+            <CallPropFields pick={pick} state={state} />
 
             <Section title="Layout">
               <div className="ins-grid">
@@ -182,14 +202,12 @@ export function RightPanel({
                   onCommit={(v) => setStyle('padding', v)}
                   trailing={
                     <Tooltip label={splitPad ? 'All sides' : 'Individual sides'}>
-                      <PlainButton
-                        className={`ins-split interactive${splitPad ? ' is-pressed' : ''}`}
-                        aria-label="Toggle padding sides"
-                        aria-pressed={splitPad}
+                      <IconTile
+                        icon={SlidersHorizontal}
+                        label="Toggle padding sides"
+                        pressed={splitPad}
                         onClick={(e) => { e.preventDefault(); e.stopPropagation(); setSplitPad((v) => !v); }}
-                      >
-                        <SlidersHorizontal size={12} strokeWidth={1.5} aria-hidden />
-                      </PlainButton>
+                      />
                     </Tooltip>
                   }
                 />
@@ -213,16 +231,16 @@ export function RightPanel({
                   key={pick.source + 'r' + (radiusToken?.name ?? pick.styles['border-radius'])}
                   label="Radius"
                   lead={SquareRoundCorner}
-                  className={radiusTokens.length ? 'has-chevron' : ''}
+                  className={radiusTokens.length ? 'has-split' : ''}
                   value={radiusToken ? shortTokenName(radiusToken.name) : cleanPx(pick.styles['border-radius'])}
                   unit={radiusToken ? 'raw' : 'px'}
                   disabled={state.editing}
                   onCommit={(v) => setStyle('border-radius', v)}
                   trailing={
                     radiusTokens.length > 0 ? (
-                      <PlainButton
-                        className="ins-chevron-button"
-                        aria-label="Radius tokens"
+                      <IconTile
+                        icon={ChevronDown}
+                        label="Radius tokens"
                         aria-haspopup="menu"
                         aria-expanded={!!radiusMenu}
                         onClick={(e) => {
@@ -231,9 +249,7 @@ export function RightPanel({
                           const box = (e.currentTarget.closest('.ins-field') ?? e.currentTarget).getBoundingClientRect();
                           setRadiusMenu(radiusMenu ? null : box);
                         }}
-                      >
-                        <ChevronDown size={12} strokeWidth={2} className="ins-chevron" aria-hidden />
-                      </PlainButton>
+                      />
                     ) : undefined
                   }
                 />
@@ -254,12 +270,12 @@ export function RightPanel({
               {hasShadow && (
                 <div className="field field-row ins-field is-wide code-meta-field" title={shadowToken?.value ?? pick.styles['box-shadow']}>
                   <span className="code-meta-key">Shadow</span>
-                  <span className="mono code-meta-val">{shadowToken ? shortTokenName(shadowToken.name) : pick.styles['box-shadow']}</span>
+                  <span className="code-meta-val">{shadowToken ? shortTokenName(shadowToken.name) : pick.styles['box-shadow']}</span>
                 </div>
               )}
             </Section>
 
-            <Section title="Type">
+            {hasText && <Section title="Type">
               {fontTokens.length > 0 ? (
                 <SelectTrigger
                   label="Font family"
@@ -281,49 +297,32 @@ export function RightPanel({
               </div>
               <SelectTrigger
                 label="Font weight"
-                lead={<span className="mono ins-letter" aria-hidden>B</span>}
+                lead={<span className="ins-letter" aria-hidden>B</span>}
                 className="ins-field ins-select is-wide"
                 value={WEIGHTS.find(([w]) => w === pick.styles['font-weight'])?.[1] ?? pick.styles['font-weight'] ?? 'Regular'}
                 disabled={state.editing}
                 items={() => WEIGHTS.map(([w, text]) => ({ label: text, checked: pick.styles['font-weight'] === w, onSelect: () => setStyle('font-weight', w) }))}
               />
               <ColorRow label="Text color" prop="color" source={pick.source} hash={pick.hash} computed={pick.styles.color || ''} token={findToken('color')} state={state} />
-            </Section>
+            </Section>}
 
-            <Section title="Motion">
-              <MotionBar playback={playback} />
-              {hasTransition && (
-                <div className="ins-grid">
-                  <div className="field field-row ins-field code-meta-field" title={durToken?.name ?? 'Duration'}>
-                    <span className="mono code-meta-val">{durToken ? shortTokenName(durToken.name) : pick.styles['transition-duration'] || '0s'}</span>
-                  </div>
-                  <div className="field field-row ins-field code-meta-field" title={easeToken?.name ?? pick.styles['transition-timing-function']}>
-                    <span className="mono code-meta-val">{easeToken ? shortTokenName(easeToken.name) : pick.styles['transition-timing-function'] || 'ease'}</span>
-                  </div>
-                </div>
-              )}
-            </Section>
-            </>
-            ) : !systemMode || !systemItem ? (
-              <>
-                <Section title="Project">
-                  <div className="code-meta"><FolderOpen size={14} /><span>{state.project?.file}</span></div>
-                  {board && <div className="code-meta mono"><FileCode2 size={14} /><span>{board.module}</span></div>}
-                </Section>
-                <Section title="Motion"><MotionBar playback={playback} /></Section>
-              </>
-            ) : (
+            </>}
+            {!pick && !example && <>
+              {(!systemMode || !systemItem) && <Section title="Project">
+                <div className="code-meta" title={state.project?.file}><FolderOpen size={14} /><span>{state.project ? fileName(state.project.file) : ''}</span></div>
+                {board && <div className="code-meta" title={board.module}><FileCode2 size={14} /><span>{board.module}</span></div>}
+              </Section>}
               <Section title="Motion"><MotionBar playback={playback} /></Section>
-            )}
+            </>}
           </>
         )}
-        {tab === 'comments' && <CommentsTab state={state} locate={locate} />}
-        {tab === 'check' && <CheckTab state={state} onSelectSystemItem={onOpenSystemItem} />}
+        {tab === 'comments' && <CommentsTab state={state} locate={locate} onJumpBoard={onJumpBoard} />}
+        {tab === 'check' && <CheckTab state={state} onJumpBoard={onJumpBoard} onSelectSystemItem={onOpenSystemItem} />}
       </div>
       <ResizeHandle
         axis="x"
         side="start"
-        label="Resize inspector panel"
+        label={canInspect ? 'Resize inspector panel' : 'Resize comments and checks'}
         value={rightWidth}
         min={PANEL_BOUNDS.right.min}
         max={PANEL_BOUNDS.right.max}

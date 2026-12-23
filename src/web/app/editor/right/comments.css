@@ -1,0 +1,4 @@
+/* The filter is on: a dot on its button's corner. It never takes the click. */
+.comments-search { position: relative; }
+.comments-filter-dot { position: absolute; top: var(--spacing-4); right: var(--spacing-5); pointer-events: none; }
+.comments-none { padding-inline: var(--spacing-4); }

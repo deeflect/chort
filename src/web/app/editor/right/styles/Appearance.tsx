@@ -12,25 +12,20 @@ import { ExtraRow, Num } from './Size.tsx';
 
 const BLENDS = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'];
 
-// The 'appearance' section id: Blending (opacity, blend mode and the section's extras) and Radius.
+// Opacity, blend mode and corner radius (text has none), then the section's extras.
 export function Appearance(ctx: Ctx) {
-  return <>
-    <Blending {...ctx} />
-    {ctx.nodes.every(node => node.type !== 'text') && <Radius {...ctx} />}
-  </>;
-}
-
-function Blending(ctx: Ctx) {
   const blend = field(ctx, 'blend');
-  return <Section title="Blending">
+  const extras = ctx.single ? shownExtras(ctx.single, 'appearance', ctx.facts.parent ?? null) : [];
+  return <Section title="Appearance">
     <div className="ins-grid">
       <Num ctx={ctx} id="opacity" lead={Droplet} property="opacity" label="Opacity" format={css => formatPercent(css === '' ? 1 : Number(css))}
         parse={text => { const alpha = parsePercent(text); return alpha === null ? null : String(alpha); }}
         stepBy={(css, delta) => String(Math.min(100, Math.max(0, Math.round((css === '' ? 1 : Number(css)) * 100) + delta)) / 100)} />
       <Select label="Blend mode" lead={Blend} value={blend.mixed ? 'Mixed' : title(blend.value)} dot={blend.byAgent}
         items={() => BLENDS.map(mode => choice(title(mode), !blend.mixed && blend.value === mode, () => apply(() => write('blend', mode, ctx.nodes, ctx.facts))))} />
-      {ctx.single && shownExtras(ctx.single, 'appearance', ctx.facts.parent ?? null).map(extra => <ExtraRow key={extra.id} ctx={ctx} extra={extra} />)}
     </div>
+    {ctx.nodes.every(node => node.type !== 'text') && <Radius {...ctx} />}
+    {extras.length > 0 && <div className="ins-grid">{extras.map(extra => <ExtraRow key={extra.id} ctx={ctx} extra={extra} />)}</div>}
   </Section>;
 }
 
@@ -43,12 +38,12 @@ function Radius(ctx: Ctx) {
   const px = one.every(value => value === one[0]) && /^(?:\d*\.?\d+px|0)$/.test(one[0]) ? Number.parseFloat(one[0]) : null;
   const preview = livePreview(ctx.ids, ['border-radius']);
   useEffect(() => setLive(null), [px, ctx.ids.join()]);
-  return <Section title="Radius">
+  return <>
     <div className="ins-slider-row">
       <Slider label="Corner radius" value={px ?? 0} min={0} max={100} disabled={px === null} onPreview={n => { preview(n === null ? null : `${n}px`); if (n !== null) setLive(`${n}px`); }}
         onCommit={n => apply(() => writeSides(ctx.nodes, 'radius', [`${n}px`, `${n}px`, `${n}px`, `${n}px`]))} />
       {radius.main}
     </div>
     {radius.fields && <div className="ins-quad">{radius.fields}</div>}
-  </Section>;
+  </>;
 }

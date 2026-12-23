@@ -73,7 +73,7 @@ export const examples: Record<string, Json> = {
 // Examples whose arguments depend on runtime state (random turn ids); the test checks these against their schema only.
 export const schemaOnlyExamples = new Set(['restore_checkpoint', 'compare_url']);
 
-// Keys agents often send instead of ours. A hint only: an aliased key is still rejected, never mapped and run.
+// Keys agents often send instead of ours. These only word the rejection; the few names a call accepts as they are get mapped in the registry's run().
 const aliases: Record<string, string[]> = {
   id: ['nodeId', 'nodeIds', 'targetNodeId', 'commentThreadId', 'resourceId', 'pageId'],
   ids: ['nodeIds', 'resourceIds', 'nodes'],
@@ -160,7 +160,7 @@ function unknownKey(js: Json, path: PropertyKey[], key: string) {
   return `${pathText([...path, key])}: unknown key; not accepted here.`;
 }
 
-export function argumentError(name: string, schema: z.ZodType, error: z.ZodError, input: unknown) {
+export function argumentError(name: string, schema: z.ZodType, error: z.ZodError, input: unknown, example: Json = examples[name] ?? {}) {
   const js = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' }) as Json;
   const valueAt = (path: PropertyKey[]) => path.reduce<any>((value, part) => value?.[part as any], input);
   const problems = error.issues.slice(0, 8).flatMap(issue => {
@@ -177,7 +177,15 @@ export function argumentError(name: string, schema: z.ZodType, error: z.ZodError
   const nested = parents[0]?.length && parents.every(path => shape(path) === shape(parents[0])) ? members(at(js, parents[0]) ?? {}).find(item => item.properties) : undefined;
   const level = nested ?? js, required = new Set<string>(level.required ?? []);
   const keys = Object.entries(level.properties ?? {}).map(([key, value]) => `- ${key}${required.has(key) ? '' : '?'}: ${describe(value as Json)}${(value as Json).default !== undefined ? ` (default ${JSON.stringify((value as Json).default)})` : ''}`);
-  return [`${name} did not run: its arguments do not match.`, ...problems.map(line => `- ${line}`), ...(omitted ? [`- ${omitted} more issues omitted (${omitted + problems.length} total).`] : []), `Accepted keys${nested ? ` in ${pathText(parents[0])}` : ''} (? marks optional):`, ...keys, `Example: ${name} ${JSON.stringify(examples[name] ?? {})}`].join('\n');
+  return [`${name} did not run: its arguments do not match.`, ...problems.map(line => `- ${line}`), ...(omitted ? [`- ${omitted} more issues omitted (${omitted + problems.length} total).`] : []), `Accepted keys${nested ? ` in ${pathText(parents[0])}` : ''} (? marks optional):`, ...keys, `Example: ${name} ${JSON.stringify(example)}`].join('\n');
+}
+
+// A Zod error's own message is a JSON dump of every union branch; name each path and problem on one line instead.
+export function errorText(error: unknown): string {
+  const issues = error && typeof error === 'object' && 'issues' in error && Array.isArray(error.issues) ? error.issues as { path?: PropertyKey[]; message?: string }[] : [];
+  return issues.length
+    ? 'Invalid request: ' + issues.map(issue => `${issue.path?.length ? issue.path.join('.') + ': ' : ''}${issue.message ?? 'Invalid value'}`).join('; ')
+    : (error as Error).message;
 }
 
 // Largest count n such that render(n) fits the read budget; at least 1 when there is anything, so a continuation always moves forward.

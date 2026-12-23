@@ -1,5 +1,5 @@
-// Real chort 0.1.22 facts for the landing. The demo screens (Kestrel, Relay, the release list) are fictional products.
-export const release = { version: '0.1.22' };
+// Real chort facts for the landing. The demo screens (Kestrel, Relay, the release list) are fictional products.
+export const release = { version: '0.2.0', coreTools: 44 };
 
 export const agents = [
   { id: 'claude-code', name: 'Claude Code' },
@@ -12,7 +12,7 @@ export const agents = [
 
 export const proof = [
   { value: '$0', label: 'AGPL-3.0, open source' },
-  { value: '~6k', label: 'Tokens for the 41 tools in the core profile' },
+  { value: '~6k', label: 'Tokens for the 44 tools in the core profile' },
   { value: '75,953', label: 'Real agent tool calls analyzed' },
 ] as const;
 

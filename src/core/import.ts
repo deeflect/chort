@@ -5,6 +5,7 @@ import { MEDIA_ASSET_PATH } from '../shared/config.ts';
 import { ingestStyleUrls, type createAssets } from './assets.ts';
 import type { createFiles } from './workspace/files.ts';
 import type { createOpenDocuments } from './workspace/open.ts';
+import type { BoardSnapshot } from './worker/snapshot.ts';
 import type { createWorkerManager } from './worker/bridge.ts';
 import { cloneTree } from './doc/components.ts';
 import { foreignId } from './doc/ops.ts';
@@ -83,8 +84,8 @@ export function createImporter(deps: { files: ReturnType<typeof createFiles>; op
   return {
     html,
     // A live page as one artboard's nodes (left and top are the caller's: it places the artboard).
-    async snapshot(file: string, url: string, width: number, parent: string) {
-      const shot = await deps.workers.snapshot(url, width);
+    async snapshot(file: string, url: string, width: number, parent: string, board?: BoardSnapshot) {
+      const shot = board ? await deps.workers.snapshot(url, width, board) : await deps.workers.snapshot(url, width);
       const result = await html(file, shot.html, parent, localOrigin(new URL(url)));
       return { nodes: result.nodes, warnings: [...shot.warnings, ...result.warnings] };
     },

@@ -6,10 +6,65 @@ export const TAILWIND_TOKEN_NAMESPACE: Record<string, string> = {
   fontWeight: 'font-weight', letterSpacing: 'tracking', lineHeight: 'leading', opacity: 'opacity', radius: 'radius', shadow: 'shadow', spacing: 'spacing',
 };
 
+const REDUNDANT_PREFIXES: Record<string, string[]> = {
+  spacing: ['space-'],
+  fontWeight: ['weight-'],
+  fontSize: ['font-size-'],
+  lineHeight: ['line-height-'],
+  letterSpacing: ['letter-spacing-'],
+};
+
+const TAILWIND_DEFAULT_SCALE: Record<string, RegExp> = {
+  spacing: /^(?:\d+(?:\.\d+)?|px)$/,
+  fontSize: /^(?:xs|sm|base|lg|xl|[2-9]xl)$/,
+  lineHeight: /^(?:none|tight|snug|normal|relaxed|loose)$/,
+  letterSpacing: /^(?:tighter|tight|normal|wide|wider|widest)$/,
+  fontWeight: /^(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/,
+};
+
+export const isTextSubToken = (name: string): boolean =>
+  name.startsWith('--text-') && /--(?:line-height|letter-spacing|font-weight)$/.test(name);
+
 export const tailwindTokenName = (name: string, type?: string) => {
   const prefix = type ? TAILWIND_TOKEN_NAMESPACE[type] : undefined;
-  return prefix && !name.startsWith(`--${prefix}-`) ? `--${prefix}-${name.slice(2)}` : name;
+  if (!prefix || isTextSubToken(name) || name.startsWith(`--${prefix}-`)) return name;
+  let body = name.slice(2);
+  for (const alt of REDUNDANT_PREFIXES[type!] ?? []) {
+    if (body.startsWith(alt) && body.length > alt.length) {
+      const stripped = body.slice(alt.length);
+      if (!TAILWIND_DEFAULT_SCALE[type!]?.test(stripped)) body = stripped;
+      break;
+    }
+  }
+  return `--${prefix}-${body}`;
 };
+
+export function tailwindTokenMap(
+  names: string[],
+  tokenMeta: Record<string, { type?: string }>,
+): Map<string, string> {
+  const taken = new Set(names);
+  for (const name of names) {
+    const type = tokenMeta[name]?.type;
+    const prefix = type ? TAILWIND_TOKEN_NAMESPACE[type] : undefined;
+    if (!prefix || name.startsWith(`--${prefix}-`)) continue;
+    const unstripped = `--${prefix}-${name.slice(2)}`;
+    if (tailwindTokenName(name, type) === unstripped) taken.add(unstripped);
+  }
+  const map = new Map<string, string>();
+  for (const name of names) {
+    const type = tokenMeta[name]?.type;
+    const prefix = type ? TAILWIND_TOKEN_NAMESPACE[type] : undefined;
+    const candidate = tailwindTokenName(name, type);
+    const unstripped = prefix ? `--${prefix}-${name.slice(2)}` : name;
+    const target = prefix && candidate !== name && candidate !== unstripped && taken.has(candidate)
+      ? unstripped
+      : candidate;
+    taken.add(target);
+    map.set(name, target);
+  }
+  return map;
+}
 
 // Standard shadcn/ui semantic variable names (unprefixed in :root, mapped to --color-* in @theme inline).
 export const SHADCN_COLOR_NAMES = new Set([
@@ -36,7 +91,7 @@ export const isShadcnRadiusToken = (name: string): boolean => name === '--radius
 
 export function tokenGroup(name: string): string {
   if (name.startsWith('--color-') || isShadcnColorToken(name)) return 'Colors';
-  if (name.startsWith('--font-')) return 'Fonts';
+  if (name.startsWith('--font-') || name.startsWith('--text-') || name.startsWith('--leading-') || name.startsWith('--line-height-') || name.startsWith('--tracking-') || name.startsWith('--letter-spacing-')) return 'Fonts';
   if (name.startsWith('--spacing-') || name.startsWith('--space-')) return 'Spacing';
   if (name.startsWith('--radius-') || isShadcnRadiusToken(name)) return 'Radius';
   return 'Other';
@@ -96,7 +151,7 @@ export function formatTailwindTokensCss(
   allEntries: [string, string][] = entries,
   themes?: Record<string, Record<string, string>>,
 ): { css: string; map: Map<string, string> } {
-  const map = new Map(allEntries.map(([name]) => [name, tailwindTokenName(name, tokenMeta[name]?.type)]));
+  const map = tailwindTokenMap(allEntries.map(([name]) => name), tokenMeta);
   const rewrite = (value: string) => value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, map.get(token) ?? token));
   const lines: string[] = [];
   for (const [name, value] of entries) {
@@ -109,15 +164,36 @@ export function formatTailwindTokensCss(
   return { css: blocks.join('\n\n'), map };
 }
 
-function classifyShadcnToken(name: string, metaType?: string): string | undefined {
+const COLOR_TOKEN_VALUE = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(|transparent$|currentcolor$)/i;
+
+function resolveTokenAlias(name: string, lookup: Map<string, string>): string {
+  const seen = new Set<string>();
+  let current = name;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const value = lookup.get(current)?.trim() ?? '';
+    const ref = /^var\(\s*(--[a-zA-Z0-9_-]+)\s*\)$/.exec(value);
+    if (!ref || !lookup.has(ref[1])) return value;
+    current = ref[1];
+  }
+  return '';
+}
+
+function classifyShadcnToken(name: string, metaType?: string, value?: string, lookup?: Map<string, string>): string | undefined {
   if (metaType) return metaType;
   if (name.startsWith('--color-') || isShadcnColorToken(name)) return 'color';
   if (name.startsWith('--radius-') || isShadcnRadiusToken(name)) return 'radius';
   if (name.startsWith('--shadow-')) return 'shadow';
   if (name.startsWith('--spacing-') || name.startsWith('--space-')) return 'spacing';
-  if (name.startsWith('--font-weight-')) return 'fontWeight';
+  if (name.startsWith('--font-weight-') || name.startsWith('--weight-') || name.endsWith('--font-weight')) return 'fontWeight';
+  if (name.endsWith('--line-height')) return 'lineHeight';
+  if (name.endsWith('--letter-spacing')) return 'letterSpacing';
   if (name.startsWith('--font-size-')) return 'fontSize';
   if (name.startsWith('--font-')) return 'fontFamily';
+  if (name.startsWith('--text-')) {
+    const resolved = lookup ? resolveTokenAlias(name, lookup) : (value?.trim() ?? '');
+    return resolved && COLOR_TOKEN_VALUE.test(resolved) ? 'color' : 'fontSize';
+  }
   if (name.startsWith('--leading-') || name.startsWith('--line-height-')) return 'lineHeight';
   if (name.startsWith('--tracking-') || name.startsWith('--letter-spacing-')) return 'letterSpacing';
   if (name.startsWith('--opacity-')) return 'opacity';
@@ -146,21 +222,33 @@ export function formatShadcnTokensCss(
 
   const map = new Map<string, string>();
   const takenRoot = new Set<string>();
+  const takenTheme = new Set<string>(all.keys());
+  for (const [name, value] of allEntries) {
+    const type = classifyShadcnToken(name, tokenMeta[name]?.type, value, all);
+    const prefix = type ? TAILWIND_TOKEN_NAMESPACE[type] : undefined;
+    if (!prefix || type === 'color' || type === 'fontSize' || isTextSubToken(name) || name === '--radius' || name.startsWith(`--${prefix}-`)) continue;
+    const unstripped = `--${prefix}-${name.slice(2)}`;
+    if (tailwindTokenName(name, type) === unstripped) takenTheme.add(unstripped);
+  }
   for (const [name, value] of allEntries) {
     if (isRedundantColorAlias(name, value)) {
       map.set(name, `--${name.slice(8)}`);
       continue;
     }
-    const type = classifyShadcnToken(name, tokenMeta[name]?.type);
+    const type = classifyShadcnToken(name, tokenMeta[name]?.type, value, all);
     if (type === 'color') {
       const bare = name.startsWith('--color-') ? `--${name.slice(8)}` : name;
       const rootName = bare !== name && !all.has(bare) && !takenRoot.has(bare) ? bare : name;
       takenRoot.add(rootName);
       map.set(name, rootName);
-    } else if (type === 'fontSize' || type === undefined || name === '--radius') {
+    } else if (type === 'fontSize' || isTextSubToken(name) || type === undefined || name === '--radius') {
       map.set(name, name);
-    } else if (type === 'shadow') {
-      map.set(name, tailwindTokenName(name, 'shadow'));
+    } else if (type in TAILWIND_TOKEN_NAMESPACE) {
+      const candidate = tailwindTokenName(name, type);
+      const unstripped = `--${TAILWIND_TOKEN_NAMESPACE[type]}-${name.slice(2)}`;
+      const target = candidate !== name && candidate !== unstripped && takenTheme.has(candidate) ? unstripped : candidate;
+      takenTheme.add(target);
+      map.set(name, target);
     } else {
       map.set(name, tailwindTokenName(name, type));
     }
@@ -175,7 +263,7 @@ export function formatShadcnTokensCss(
 
   for (const [name, value] of entries) {
     if (isRedundantColorAlias(name, value)) continue;
-    const type = classifyShadcnToken(name, tokenMeta[name]?.type);
+    const type = classifyShadcnToken(name, tokenMeta[name]?.type, value, all);
     const val = rewrite(value);
     if (type === 'color') {
       const rootName = map.get(name) ?? name;
@@ -194,7 +282,7 @@ export function formatShadcnTokensCss(
     } else if (type === 'shadow') {
       const target = map.get(name) ?? name;
       if (!isSelfAlias(target, val)) themeStaticLines.push(`  ${target}: ${val};`);
-    } else if (type === 'fontSize') {
+    } else if (type === 'fontSize' || isTextSubToken(name)) {
       fontSizeLines.push(`  ${name}: ${val};`);
     } else if (type && type in TAILWIND_TOKEN_NAMESPACE) {
       const target = map.get(name) ?? name;

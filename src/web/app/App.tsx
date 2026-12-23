@@ -6,6 +6,7 @@ import { Home } from './home/Home.tsx';
 import { closeTab, getUi, useUi } from './store.ts';
 import { TabBar } from './TabBar.tsx';
 import { ErrorNotice } from './ui/ErrorNotice.tsx';
+import { Glyph } from './ui/glyph/Glyph.tsx';
 import { ReportHost } from './ui/report/ReportHost.tsx';
 import { SettingsHost } from './ui/Settings.tsx';
 
@@ -43,11 +44,12 @@ export function App() {
   }, []);
   return <div className={DESKTOP ? 'app is-desktop' : 'app'}>
     {!(active && !isCodePath(active) && bare) && <TabBar />}
-    {active ? <Suspense fallback={null}>{isCodePath(active) ? <CodeEditor key={active} file={active} /> : <Editor file={active} />}</Suspense> : <Home searchRequest={searchRequest} onSearchFocused={searchFocused} />}
+    {active ? <Suspense fallback={<div className="empty-state"><Glyph state="idle" size={64} /></div>}>{isCodePath(active) ? <CodeEditor key={active} file={active} /> : <Editor file={active} />}</Suspense> : <Home searchRequest={searchRequest} onSearchFocused={searchFocused} />}
     {window.chortDesktop && <DesktopMenus search={search} />}
     {!onboarded && <Suspense fallback={null}><Onboarding /></Suspense>}
     <SettingsHost />
     <ReportHost />
-    {!active && <ErrorNotice />}
+    {/* The canvas shows its own above the dock. */}
+    {(!active || isCodePath(active)) && <ErrorNotice />}
   </div>;
 }

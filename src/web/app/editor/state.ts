@@ -14,9 +14,11 @@
 // - <Overlay> portals its children into the canvas's screen-space overlay layer (above artboards,
 //   below the dock), for panels or tools that need to draw on the canvas (comments, later slices).
 // - The renderer container `canvas` (store.ts) carries the camera transform; hosts of other pages are hidden.
-// - Comments: per-view `thread` (selected thread id) and `draft` (node + offset of an unposted pin).
+// - Comments: per-view `thread` (selected thread id) and `drafts` (node + offset of an unposted pin, one per page).
 //   selectThread selects the node and pans it into view; openThread (a pin click) only sets `thread`;
 //   the set thread shows in the Comments tab and as a popover at its pin. startComment opens the draft composer.
+//   Both belong to a page: setPage drops a thread from another page, and each page keeps its own draft (with its unsent text and images).
+//   `replies` keeps each thread's unsent reply (text and images) by thread id, so the drawer, pin popover and page switches never drop it.
 // - tab is the right panel tab, shared by all files; showTab also bumps tabSeq so the shell opens the panel.
 import { useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -24,18 +26,21 @@ import { authoredPx, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, type LayoutRec
 import type { Operation } from '../../../shared/ops.ts';
 import { firstPage } from '../../../shared/pages.ts';
 import { mainAt, statesOf } from '../../../shared/states.ts';
-import type { Doc, Notice, Style } from '../../../shared/types.ts';
+import type { Attachment, CommentRegion, Doc, Notice, Style } from '../../../shared/types.ts';
 import { client, dots, getUi, useClient, useUi } from '../store.ts';
 import { easeCamera, getCamera, setCamera, setPageResolver, syncCamera } from './camera.ts';
 import { messageFor, type Message } from './components.ts';
 import { setFillTokens } from '../../inspect/fill.ts';
+import { durationMs } from '../ui/motion.ts';
 import { clearDots } from './live.ts';
-import { childrenOf, DEFAULT_PREFS, pageOfNode, panIntoView, readPrefs, touchedWithin, type Prefs } from './logic.ts';
+import { liveTurns } from '../logic.ts';
+import { childrenOf, DEFAULT_PREFS, openCount, pageOfNode, panIntoView, readPrefs, touchedWithin, type Prefs } from './logic.ts';
 
 export type Tool = 'select' | 'hand' | 'frame' | 'rect' | 'pen' | 'text' | 'comment';
-export type Tab = 'styles' | 'comments' | 'notes' | 'history';
-type Draft = { nodeId: string; offset: { x: number; y: number } };
-type View = { page: string | null; selection: string[]; removing: Set<string>; tool: Tool; thread: string | null; draft: Draft | null };
+export type Tab = 'styles' | 'comments' | 'history';
+export type Draft = { nodeId: string; offset: { x: number; y: number }; region?: CommentRegion; sizing?: boolean; text?: string; files?: Attachment[]; seq?: number };
+type View = { page: string | null; selection: string[]; removing: Set<string>; tool: Tool; reviewTool: 'select' | 'hand' | 'comment'; thread: string | null; drafts: Record<string, Draft>; replies: Record<string, Reply> };
+export type Reply = { text: string; files: Attachment[] };
 
 const views = new Map<string, View>();
 let error = '';
@@ -51,7 +56,7 @@ client.socket.onMessage(reply => { const file = active(); if (reply.type === 're
 
 function view(file: string): View {
   let state = views.get(file);
-  if (!state) views.set(file, state = { page: null, selection: [], removing: new Set(), tool: 'select', thread: null, draft: null });
+  if (!state) views.set(file, state = { page: null, selection: [], removing: new Set(), tool: 'select', reviewTool: 'select', thread: null, drafts: {}, replies: {} });
   return state;
 }
 const active = () => getUi().active;
@@ -66,19 +71,19 @@ export function pageOf(file: string): string | null {
 setPageResolver(pageOf);
 
 export function useEditor() {
-  useClient();
-  useUi();
+  const { manualEditing } = useUi();
   useSyncExternalStore(subscribe, () => version);
   const file = active()!;
+  useClient(file ?? undefined);
   const state = client.documents.get(file);
   const doc = state?.doc ?? null;
-  const own = view(file);
+  const own = view(file), page = pageOf(file);
   setFillTokens(doc?.tokens ?? {});
   return {
-    file, doc, page: pageOf(file),
+    file, doc, page, manualEditing, tool: manualEditing ? own.tool : own.reviewTool,
     selection: doc ? own.selection.filter(id => doc.nodes[id]) : [],
-    thread: own.thread && doc?.comments[own.thread] ? own.thread : null, draft: own.draft && (doc?.nodes[own.draft.nodeId] || doc?.pages[own.draft.nodeId]) ? own.draft : null, tab, tabSeq,
-    textEdit, editing: editing?.file === file ? { main: editing.main, state: editing.state } : null, tool: own.tool, turn: state?.turn?.actor.kind === 'agent' ? state.turn : null, /* the person's edits are turns too; live state shows agents only */ error,
+    thread: own.thread && doc?.comments[own.thread] ? own.thread : null, draft: page && own.drafts[page] && doc && pageOfNode(doc, own.drafts[page].nodeId) === page ? own.drafts[page] : null, tab, tabSeq,
+    textEdit, editing: editing?.file === file ? { main: editing.main, state: editing.state } : null, turn: state?.turn?.actor.kind === 'agent' ? state.turn : null, /* the person's edits are turns too; live state shows agents only */ turns: liveTurns(state?.turn, state?.turns), error,
   };
 }
 
@@ -96,29 +101,30 @@ export function select(ids: string[]): void {
   emit();
 }
 
-export function setTool(tool: Tool): void { const file = active(); if (file) { view(file).tool = tool; emit(); } }
+export function setTool(tool: Tool): void {
+  const { active: file, manualEditing } = getUi();
+  if (!file) return;
+  const own = view(file);
+  if (manualEditing) own.tool = tool;
+  else if (tool === 'select' || tool === 'hand' || tool === 'comment') own.reviewTool = tool;
+  else return;
+  emit();
+}
 export function setPage(page: string): void {
   const file = active();
+  const doc = file && client.documents.get(file)?.doc;
   if (!file) return;
-  view(file).page = page;
-  view(file).selection = [];
+  const own = view(file);
+  own.page = page;
+  own.selection = [];
+  if (own.thread && (!doc || pageOfNode(doc, doc.comments[own.thread]?.nodeId ?? '') !== page)) own.thread = null;
   editing = null;
-  preview = null;
   syncEditing();
   syncCamera();
   client.socket.focus(file, page);
   client.socket.select(file, []);
   emit();
 }
-
-// Interactive preview mode: disables edit interception on one artboard and optionally overrides its displayed width.
-export type Preview = { boardId: string; width: number | null };
-let preview: Preview | null = null;
-export const getPreview = () => preview;
-export const usePreview = () => useSyncExternalStore(subscribe, () => preview, () => preview);
-export function startPreview(boardId: string): void { preview = { boardId, width: null }; emit(); }
-export function setPreviewWidth(width: number | null): void { if (!preview || preview.width === width) return; preview = { ...preview, width }; emit(); }
-export function stopPreview(): void { if (!preview) return; preview = null; emit(); }
 
 export function showTab(next: Tab): void { tab = next; tabSeq++; emit(); }
 // Hide UI (⌘\): the panels and the tab bar go, canvas and toolbars stay. Session only, all files.
@@ -131,6 +137,11 @@ const PREFS = 'chort.view';
 let prefs: Prefs = (() => { try { return readPrefs(JSON.parse(localStorage.getItem(PREFS) ?? localStorage.getItem('aiui.view') ?? 'null')); } catch { return DEFAULT_PREFS; } })();
 export const getPrefs = () => prefs;
 export const usePrefs = () => useSyncExternalStore(subscribe, getPrefs);
+// Open threads for the comment badges, in the Comments filter's page scope; `scope` labels a count that spans every page.
+export function useOpenCount(): { count: number; scope: string } {
+  const { doc, page } = useEditor(), all = usePrefs().threads.scope === 'all';
+  return { count: openCount(doc, all ? undefined : page), scope: all ? ' on all pages' : '' };
+}
 // The canvas background (dots, grid, none) is an attribute on the dots layer itself, never on an ancestor of the boards.
 dots.dataset.background = prefs.background;
 export function setPrefs(next: Partial<Prefs>): void {
@@ -200,11 +211,35 @@ let textStyle: Style[] | null = null;
 export const rememberText = (styles: Style[]) => { textStyle = styles; };
 export const lastTextStyle = () => textStyle;
 
-export function startComment(nodeId: string, offset = { x: 0, y: 0 }): void {
-  const file = active();
-  if (file) { view(file).draft = { nodeId, offset }; emit(); }
+export function startComment(nodeId: string, offset = { x: 0, y: 0 }, region?: CommentRegion, sizing = false): Draft | undefined {
+  const file = active(), doc = file && client.documents.get(file)?.doc, page = doc && pageOfNode(doc, nodeId);
+  if (!file || !page) return undefined;
+  const drafts = view(file).drafts, moved = drafts[page]; // a draft moved on its page keeps its unsent text and images
+  const next: Draft = { nodeId, offset, region, sizing, text: moved?.text, files: moved?.files, seq: moved?.seq };
+  drafts[page] = next;
+  emit();
+  return next;
 }
-export function endComment(): void { const file = active(); if (file) { view(file).draft = null; emit(); } }
+// Ends the given draft (wherever it is, so a late post or close never ends another page's), or the current page's.
+export function endComment(only?: Draft): void {
+  const file = active(), page = file && pageOf(file);
+  for (const [at, own] of views) for (const [where, draft] of Object.entries(own.drafts)) {
+    if (only ? draft === only : at === file && where === page) { delete own.drafts[where]; emit(); }
+  }
+}
+// The composer's unsent text and images, kept with its draft so they survive a page switch (no re-render).
+export function keepDraft(draft: Draft, text: string, files: Attachment[]): void { draft.text = text; draft.files = files; }
+const replyListeners = new Set<() => void>();
+const subscribeReplies = (listener: () => void) => { replyListeners.add(listener); return () => replyListeners.delete(listener); };
+export const useReply = (file: string, id?: string) => useSyncExternalStore(subscribeReplies, () => id ? replyOf(file,id) : undefined);
+export const replyOf = (file: string, thread: string): Reply | undefined => view(file).replies[thread];
+export function keepReply(file: string, thread: string, text: string, files: Attachment[]): void {
+  const replies = view(file).replies;
+  if (text || files.length) replies[thread] = { text, files }; else delete replies[thread];
+  replyListeners.forEach(listener => listener());
+}
+// An area draft: its pin sits at the area's top-right corner.
+export const startArea = (nodeId: string, region: CommentRegion, sizing = false) => startComment(nodeId, { x: region.x + region.width, y: region.y }, region, sizing);
 
 // Open a thread from its pin on the canvas (or close it with null): no pan, no tab switch, the layer selection stays.
 export function openThread(id: string | null): void { const file = active(); if (file) { view(file).thread = id; emit(); } }
@@ -225,15 +260,28 @@ export function selectThread(id: string | null): void {
   reveal(nodeId, doc.comments[id!].offset);
 }
 
-// Jump to a node (or board): switches page if needed, selects it, and smoothly pans it into view.
-export function jumpToNode(id: string): void {
+// The live pill's jump while an agent runs: frames the board it works on and selects nothing, so the canvas goes on following it (shouldFollow).
+export function followAgent(id: string): void {
+  const file = active();
+  const doc = file ? client.documents.get(file)?.doc : undefined;
+  if (!file || !doc?.nodes[id]) return;
+  const page = pageOfNode(doc, id);
+  while (doc.nodes[doc.nodes[id].parent]) id = doc.nodes[id].parent;
+  const fit = () => { window.dispatchEvent(new CustomEvent('chort:fit-page', { detail: [id] })); };
+  if (!page || page === pageOf(file)) return fit();
+  setPage(page);
+  requestAnimationFrame(() => requestAnimationFrame(fit)); // once the page's boards are laid out
+}
+
+// Jump to a node (or board): switches page if needed, selects it unless told not to, and smoothly pans it into view.
+export function jumpToNode(id: string, pick = true): void {
   const file = active();
   const doc = file && client.documents.get(file)?.doc;
   if (!file || !doc || !doc.nodes[id]) return;
   const page = pageOfNode(doc, id);
   const switched = !!page && page !== pageOf(file);
   if (switched) setPage(page);
-  select([id]);
+  if (pick) select([id]);
   if (switched) requestAnimationFrame(() => reveal(id, undefined, true));
   else reveal(id, undefined, true);
 }
@@ -257,10 +305,8 @@ export function reveal(nodeId: string, point?: { x: number; y: number }, smooth 
     }
     const next = panIntoView(camera, target, box);
     if (next === camera) return;
-    if (smooth) {
-      const ms = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--duration-slow'));
-      easeCamera(next, Number.isFinite(ms) ? ms : 220);
-    } else setCamera(next);
+    if (smooth) easeCamera(next, durationMs('--duration-slow'));
+    else setCamera(next);
   });
 }
 
@@ -284,6 +330,11 @@ export function fail(message: string): void { error = message; emit(); }
 
 // The message pill for the person's own op that detached instances or dropped changes; it stays until closed, replaced, or the person's next operation or undo.
 let message: (Message & { file: string }) | null = null;
+export function importWarnings(file: string, warnings: string[]) {
+  if (!warnings.length || active() !== file) return;
+  message = { text: warnings.join(' · '), file, ids: [] };
+  emit();
+}
 export async function run(operation: Operation): Promise<string[] | null> {
   const file = active();
   if (!file) return null;
@@ -321,6 +372,17 @@ export async function removeLayers(ids: string[]): Promise<void> {
 
 export const useMessage = () => { useSyncExternalStore(subscribe, () => version); return message && message.file === active() ? message : null; };
 export function closeMessage(): void { message = null; emit(); }
+// A pill with Undo for the person's own quick action (resolving a comment).
+export function notify(text: string): void { const file = active(); if (file) { message = { text, file, ids: [] }; emit(); } }
+
+// A pill that says something and leaves by itself: a copy, a blocked key.
+export function flash(text: string): void {
+  const file = active();
+  if (!file) return;
+  const shown = message = { text, file, ids: [], undo: false };
+  emit();
+  setTimeout(() => { if (message === shown) closeMessage(); }, 4000);
+}
 
 export function nodeRect(id: string): DOMRect | null {
   return client.mirror.renderer.element(id)?.getBoundingClientRect() ?? null;

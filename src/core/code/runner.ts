@@ -1,15 +1,19 @@
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { realpath } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import type { Plugin, ViteDevServer } from 'vite';
 import type { Plugin as CssPlugin } from 'postcss';
+import { matchesAlias, readAliases } from './graph.ts';
 import { boardBridge } from './bridge.ts';
+import { createAstroPreview } from './astro-preview.ts';
+import { createAstroProject } from './astro-project.ts';
 import { attributeSource, tokenFile } from './source.ts';
 import { identity, localFile, readManifest } from './manifest.ts';
 
-export type ApprovedBundle = { dir: string; stamp: string };
+// astro: true runs page frontmatter in the static preview. 'project' also runs the project's Astro config and integrations.
+export type ApprovedBundle = { dir: string; stamp: string; astro?: boolean | 'project' };
 export type RunnerOptions = { root: string; rootStamp: string; toolRoot: string; toolStamp: string; bundles: Record<string, ApprovedBundle>; parents: string[] };
 async function run(options: RunnerOptions) {
   const { root, toolRoot, parents } = options;
@@ -25,15 +29,14 @@ async function run(options: RunnerOptions) {
   };
   const vite: typeof import('vite') = await projectImport('vite',toolRoot);
   const clientDir = await realpath(join(dirname(createRequire(join(toolRoot,'package.json')).resolve('vite/package.json')),'dist/client'));
+  if (!clientDir.startsWith(toolRoot + sep)) throw Error('Install vite inside the trusted project');
   const approved = (p: string) => p === root || p.startsWith(root + sep) || p.startsWith(clientDir + sep);
   if (!vite.version.startsWith('8.')) throw Error('Code Canvas requires Vite 8 in the trusted project');
   const entries = new Map<string,string>();
+  const seenModules = new Set<string>();
+  let hasTailwind = false;
+  let astro: ReturnType<typeof createAstroPreview> | undefined;
   const bundles = new Map(Object.entries(options.bundles));
-  process.on('message', (m: { bundles?: Record<string, ApprovedBundle> }) => {
-    if (m.bundles) for (const [key, bundle] of Object.entries(m.bundles)) {
-      bundles.set(key,bundle); process.send?.({ registered: key });
-    }
-  });
   const forceStates: CssPlugin = { postcssPlugin: 'chort-preview-states', OnceExit(sheet) {
     sheet.walkRules(rule => {
       if (rule.selector.includes('data-chort-state') || rule.selector.includes('data-chort-mode') || !/:(?:hover|active|focus-visible|disabled)\b/.test(rule.selector)) return;
@@ -67,12 +70,13 @@ async function run(options: RunnerOptions) {
       }
     }
   };
+  const { aliases } = await readAliases(root);
   const preview: Plugin = {
     name: 'chort-preview', enforce: 'pre', apply: 'serve',
     async transform(code, id) {
       const file = id.split('?')[0];
       if (!file.startsWith(root + sep) || !/\.[jt]sx$/.test(file) || file.includes('/node_modules/')) return;
-      return attributeSource(relative(root, await localFile(root, relative(root, file))), code);
+      return attributeSource(relative(root, await localFile(root, relative(root, file))), code, spec => aliases.some(a => a.prefix && matchesAlias(spec, a)));
     },
     load: checkModule,
     configureServer(server) {
@@ -109,6 +113,17 @@ async function run(options: RunnerOptions) {
           const mount = url.searchParams.get('mountId') ?? crypto.randomUUID();
           if (!/^[\w-]{1,100}$/.test(mount)) throw Error('Invalid mount');
           res.setHeader('Cache-Control', 'no-store');
+          if (target.module.endsWith('.astro')) {
+            if (!bundle.astro) throw Error('Astro page execution was not approved');
+            if (bundle.astro === 'project') throw Error('This project previews through its own Astro server');
+            if (req.method !== 'GET' || url.pathname !== '/__board/' + target.id || target.export !== 'default') throw Error('Expected a static Astro board');
+            astro ??= createAstroPreview({ root, vite, projectImport, verifyRoot, forceStates });
+            res.setHeader('Content-Security-Policy', "frame-ancestors "+parents.join(' '));
+            const html = await astro.render(target.module, parent, mount, revision);
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.end(html);
+            return;
+          }
           if (match[1] === 'board' || match[1] === 'element' || match[1] === 'component') {
             const params = new URLSearchParams({ bundle: key!, parent, mountId: mount });
             const mountPath = isElement ? '/__element-mount/' : isComponent ? '/__component-mount/' : '/__mount/';
@@ -117,9 +132,11 @@ async function run(options: RunnerOptions) {
               : isComponent || isElement
                 ? '<style>html,body{margin:0;min-height:100%;width:100%;background:var(--color-background,var(--background,var(--color-paper,transparent)));color:var(--color-foreground,var(--foreground,inherit))}#root{min-height:100%;width:100%;box-sizing:border-box}</style>'
                 : '';
-            const html = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="icon" href="data:,">' + stageCss + '</head><body><div id="root"></div><script type="module" src="' + mountPath + target.id + '.js?' + params.toString().replaceAll('&','&amp;') + '"></script></body></html>';
+            const html = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="icon" href="data:,">' + stageCss + '</head><body><div id="root"></div></body></html>';
+            // Vite tries to warm module scripts from disk. The mount endpoint exists only in middleware.
+            const script = '<script type="module" src="' + mountPath + target.id + '.js?' + params.toString().replaceAll('&','&amp;') + '"></script>';
             res.setHeader('Content-Security-Policy', "frame-ancestors "+parents.join(' '));
-            res.setHeader('Content-Type','text/html'); res.end(await server.transformIndexHtml(url.pathname, html));
+            res.setHeader('Content-Type','text/html'); res.end((await server.transformIndexHtml(url.pathname, html)).replace('</body>', () => script + '</body>'));
           } else {
             // Bare imports go through Vite in a virtual module, never through the editor.
             res.setHeader('Content-Type','text/javascript');
@@ -141,8 +158,10 @@ async function run(options: RunnerOptions) {
               entries.set(entry, nextCode);
               const existing = server.moduleGraph?.getModuleById?.('\0' + entry);
               if (existing) server.moduleGraph.invalidateModule(existing);
+              // Tailwind scans modules for utility classes; only invalidate once per unseen module when Tailwind is active.
+              if (hasTailwind && !seenModules.has(target.module)) invalidateCss(server, false);
             }
-            invalidateCss(server, false);
+            seenModules.add(target.module);
             res.end('('+boardBridge.toString()+')('+spec(parent)+','+spec(mount)+');\nimport('+spec('/@id/'+entry)+');');
           }
         } catch (error) { res.statusCode = 400; res.end((error as Error).message); }
@@ -157,26 +176,56 @@ async function run(options: RunnerOptions) {
   const logError = logger.error;
   logger.error = (message, opts) => { report(message.slice(0,4000)); logError(message,opts); };
   const plugins: Plugin[] = [preview, mount];
-  try { require.resolve('@tailwindcss/vite'); plugins.push((await projectImport('@tailwindcss/vite')).default()); }
+  const reactDeps = await realpath(join(root, 'node_modules/react/package.json'))
+    .then(() => ['react','react/jsx-runtime','react-dom','react-dom/client'], () => []);
+  try { require.resolve('@tailwindcss/vite'); plugins.push((await projectImport('@tailwindcss/vite')).default()); hasTailwind = true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') throw error; }
-  const server: ViteDevServer = await vite.createServer({ root, configFile: false, envFile: false, appType: 'custom', customLogger: logger,
+  if (!hasTailwind) {
+    const css = await tokenFile(root);
+    if (css) hasTailwind = /@import\s+['"]tailwindcss['"]|@tailwind\b/.test(await readFile(css.path, 'utf8').catch(() => ''));
+  }
+  // Own cache: the project's dev server keeps node_modules/.vite, and two servers sharing it serve each other stale dependencies.
+  const server: ViteDevServer = await vite.createServer({ root, configFile: false, envFile: false, appType: 'custom', customLogger: logger, cacheDir: 'node_modules/.vite-chort',
     plugins,
     publicDir: 'public', css: { postcss: { plugins: [forceStates] } },
-    resolve: { tsconfigPaths: true, dedupe: ['react','react-dom'] }, optimizeDeps: { rolldownOptions: { plugins: [{ name: 'chort-approved-deps', load: checkModule }] }, include: ['react','react/jsx-runtime','react-dom','react-dom/client'] },
+    resolve: { tsconfigPaths: true, dedupe: ['react','react-dom'] }, optimizeDeps: { rolldownOptions: { plugins: [{ name: 'chort-approved-deps', load: checkModule }] }, include: reactDeps },
     server: { host: '127.0.0.1', port: 0, cors: false, open: false, fs: { strict: true, allow: [root,clientDir] }, hmr: { overlay: false } },
   });
   let revision = 0;
   server.watcher.on('all', (event, path) => {
-    if (['add','change','unlink'].includes(event) && /\.(?:css|[cm]?[jt]sx?|html|svg|json)$/.test(path) &&
+    if (['add','change','unlink'].includes(event) && /\.(?:css|[cm]?[jt]sx?|html|svg|json|astro)$/.test(path) &&
         !relative(root,path).split(sep).some(part => part.startsWith('.') || ['node_modules','dist','build','coverage'].includes(part))) {
-      if (/\.(?:[cm]?[jt]sx?|html|svg)$/.test(path)) invalidateCss(server, true);
-      process.send?.({ revision:++revision });
+      if (hasTailwind && /\.(?:[cm]?[jt]sx?|html|svg)$/.test(path)) invalidateCss(server, true);
+      if (astro) {
+        void astro.clear().catch(error => report(String(error)));
+        server.ws.send({ type: 'custom', event: 'chort:astro-reload' });
+      }
+      process.send?.({ revision:++revision, path: relative(root,path).split(sep).join('/') });
     }
   });
-  server.ws.on('chort:mounted', () => report(null));
+  server.ws.on('chort:mounted', (data: { revision?: number } | undefined, client) => {
+    report(null);
+    // A static Astro page subscribes after it renders, so it misses reloads sent in between.
+    if (typeof data?.revision === 'number' && data.revision !== revision) client.send('chort:astro-reload');
+  });
   await server.listen();
+  const project = createAstroProject({ root, parents, bundles, verifyRoot, checkModule, forceStates,
+    alias: spec => aliases.some(a => a.prefix && matchesAlias(spec, a)),
+    onOrigin: projectOrigin => process.send?.({ projectOrigin }) });
+  // The project server starts only for a bundle that holds the project grant, and before that bundle is acknowledged.
+  const register = async (entries: Record<string, ApprovedBundle>) => {
+    for (const [key, bundle] of Object.entries(entries)) bundles.set(key, bundle);
+    if ([...bundles.values()].some(bundle => bundle.astro === 'project')) await project.start();
+    else await project.stop();
+  };
+  await register(options.bundles);
+  process.on('message', (m: { bundles?: Record<string, ApprovedBundle> }) => {
+    if (m.bundles) void register(m.bundles).then(
+      () => { for (const key of Object.keys(m.bundles!)) process.send?.({ registered: key }); },
+      error => { for (const key of Object.keys(m.bundles!)) process.send?.({ registered: key, refused: String(error) }); });
+  });
   process.send?.({ origin: 'http://127.0.0.1:' + (server.httpServer!.address() as AddressInfo).port });
-  const stop = async () => { await server.close(); process.exit(); };
+  const stop = async () => { await project.stop().catch(() => {}); await astro?.clear(); await server.close(); process.exit(); };
   process.on('disconnect', stop); process.on('SIGTERM', stop);
 }
 

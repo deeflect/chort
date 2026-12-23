@@ -1,30 +1,35 @@
-import { Component, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
+import { memo, useCallback, useRef, type ReactNode } from 'react';
+import { ArrowUpRight, Component, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
 import type { Board, CodeMethods, SystemElement } from '../../../shared/code.ts';
-import { IconButton, PlainButton } from '../ui/controls.tsx';
+import { Chip, IconButton, Segmented, Skeleton } from '../ui/controls.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
+import { useFrameSlot } from './frameQueue.ts';
 import { OriginPill } from './OriginPill.tsx';
 import { UsageBadge } from './SystemUsagePopover.tsx';
 import type { ProjectState } from './useProject.ts';
 
 type Mount = CodeMethods['code/start']['result']['boards'][number];
-const STATES = [
+export const STATES: { value: string; label: string }[] = [
   { value: 'rest', label: 'Default' },
   { value: 'hover', label: 'Hover' },
   { value: 'focus-visible', label: 'Focus' },
   { value: 'disabled', label: 'Disabled' },
-] as const;
+];
 
-export function SystemElementCard({
+export const SystemElementCard = memo(function SystemElementCard({
   file,
   state,
   element,
   mount,
   boards,
   usedBy,
+  sharedSource,
+  contentHeight = 0,
   selected,
   solo,
   running,
-  interact,
+  starting = false,
+  ready = false,
   activeState,
   onSelect,
   onJumpBoard,
@@ -32,6 +37,7 @@ export function SystemElementCard({
   onToggleSolo,
   register,
   send,
+  mark,
 }: {
   file: string;
   state: ProjectState;
@@ -39,49 +45,55 @@ export function SystemElementCard({
   mount?: Mount;
   boards: Board[];
   usedBy: string[];
+  sharedSource?: boolean;
+  contentHeight?: number;
   selected: boolean;
   solo: boolean;
   running: boolean;
-  interact: boolean;
+  starting?: boolean;
+  ready?: boolean;
   activeState: string;
-  onSelect: () => void;
+  onSelect: (id: string) => void;
   onJumpBoard: (boardId: string) => void;
-  onCardState: (state: string) => void;
-  onToggleSolo: () => void;
+  onCardState: (id: string, state: string) => void;
+  onToggleSolo: (id: string) => void;
   register: (id: string, mountId: string, el: HTMLIFrameElement | null) => void;
   send: (id: string, type: string, detail?: object) => void;
+  mark?: ReactNode; // an agent's outline
 }) {
-  const stageHeight = solo ? Math.max(360, element.height ?? 360) : (element.height ?? 192);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const shouldMount = useFrameSlot(stageRef, !!mount, ready);
+  const mountId = mount?.mountId ?? '';
+  const iframeRef = useCallback(
+    (node: HTMLIFrameElement | null) => {
+      if (mountId) register(element.id, mountId, node);
+    },
+    [register, element.id, mountId],
+  );
+  const preview = element.module.endsWith('.astro') && boards.find(b => b.id === usedBy[0]);
+  // The declared height is a floor: a narrow card wraps its element, so the stage grows to what the frame reports.
+  const stageHeight = solo ? Math.max(360, element.height ?? 360) : Math.max(element.height ?? 192, Math.min(1200, contentHeight));
+  const loading = !!mount || running || starting;
   return (
     <article
       id={`sys-el-${element.id}`}
       className={`code-element-card${selected ? ' is-selected' : ''}`}
-      onPointerDown={onSelect}
+      onPointerDown={() => onSelect(element.id)}
     >
       <header className="code-element-head">
         <div className="code-element-title">
-          <Component size={13} strokeWidth={1.5} className="ins-icon" aria-hidden />
+          <Component size={14} strokeWidth={1.5} className="ins-icon" aria-hidden />
           <span>{element.name}</span>
-          {element.origin && <OriginPill file={file} item={element} kind="element" state={state} />}
-          <UsageBadge usedBy={usedBy} boards={boards} onJumpBoard={onJumpBoard} />
+          {element.origin && <OriginPill file={file} item={element} state={state} />}
+          {!sharedSource && (!preview || usedBy.length > 1) && <UsageBadge usedBy={usedBy} boards={boards} onJumpBoard={onJumpBoard} />}
         </div>
-        <div className="code-element-controls">
-          <div className="code-state-strip" role="group" aria-label={`${element.name} state`}>
-            {STATES.map((s) => (
-              <PlainButton
-                key={s.value}
-                className={`code-state-btn interactive${activeState === s.value ? ' is-active' : ''}`}
-                aria-pressed={activeState === s.value}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelect();
-                  onCardState(s.value);
-                }}
-              >
-                {s.label}
-              </PlainButton>
-            ))}
-          </div>
+        {preview ? <Chip title={preview.name} trailing={<ArrowUpRight size={12} strokeWidth={1.5} aria-hidden />} onClick={() => onJumpBoard(preview.id)}>
+          {preview.group || preview.name}
+        </Chip> : <div className="code-element-controls">
+          <Segmented size="small" label={`${element.name} state`} value={activeState} options={STATES} onChange={(next) => {
+            onSelect(element.id);
+            onCardState(element.id, next);
+          }} />
           <Tooltip label="Replay">
             <IconButton
               icon={RotateCcw}
@@ -89,7 +101,7 @@ export function SystemElementCard({
               label={`Replay ${element.name}`}
               onClick={(e) => {
                 e.stopPropagation();
-                onSelect();
+                onSelect(element.id);
                 send(element.id, 'replay');
               }}
             />
@@ -101,22 +113,32 @@ export function SystemElementCard({
               label={solo ? `Exit solo ${element.name}` : `Solo ${element.name}`}
               onClick={(e) => {
                 e.stopPropagation();
-                onSelect();
-                onToggleSolo();
+                onSelect(element.id);
+                onToggleSolo(element.id);
               }}
             />
           </Tooltip>
-        </div>
+        </div>}
       </header>
-      <div className={`code-element-stage${interact ? ' is-interactive' : ''}`} style={{ minHeight: stageHeight }}>
+      <div ref={stageRef} className="code-element-stage" style={{ minHeight: stageHeight }}>
+        {!ready && loading && <Skeleton fill />}
         {mount ? (
-          <iframe ref={(node) => register(element.id, mount.mountId, node)} title={`${element.name} preview`} src={mount.frame} />
-        ) : (
+          shouldMount && (
+            <iframe
+              key={mount.mountId}
+              className={ready ? 'skeleton-frame is-ready' : 'skeleton-frame'}
+              ref={iframeRef}
+              title={`${element.name} preview`}
+              src={mount.frame}
+            />
+          )
+        ) : !loading ? (
           <div className="code-frozen">
-            <span>{running ? 'Loading…' : 'Start preview to inspect'}</span>
+            <span>Start preview to inspect</span>
           </div>
-        )}
+        ) : null}
       </div>
+      {mark}
     </article>
   );
-}
+});

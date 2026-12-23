@@ -8,8 +8,9 @@ import { promisify } from 'node:util';
 import { identity } from './manifest.ts';
 import type { ApprovedBundle } from './runner.ts';
 import { digest } from './source.ts';
+import type { Status } from '../../shared/code.ts';
 
-type Session = { revision?:number; child?: ChildProcess; ready: Promise<string>; origin?: string; error: string | null; rootStamp: string; depsStamp?: string; toolRoot?: string; bundles: Map<string,ApprovedBundle> };
+type Session = { revision?:number; changes?: Status['changes']; child?: ChildProcess; ready: Promise<string>; origin?: string; projectOrigin?: string | null; error: string | null; rootStamp: string; depsStamp?: string; toolRoot?: string; bundles: Map<string,ApprovedBundle> };
 async function readDepsStamp(dir: string) {
   const parts = await Promise.all(['package.json', 'package-lock.json', 'node_modules/.package-lock.json'].map(async rel => {
     const s = await stat(join(dir, rel)).catch(() => null);
@@ -66,16 +67,20 @@ export function createRuntimes(parents: string[]) {
     session.depsStamp = await readDepsStamp(toolRoot);
     const child = fork(fileURLToPath(new URL(runner,import.meta.url)), [], {
       cwd: root, execArgv: runner.endsWith('.ts') ? ['--experimental-strip-types'] : [],
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore','ignore','pipe','ipc'],
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ASTRO_TELEMETRY_DISABLED: '1', ASTRO_DISABLE_UPDATE_CHECK: 'true' }, stdio: ['ignore','ignore','pipe','ipc'],
     });
     session.child = child;
     let stderr = '';
     child.stderr?.on('data', b => { stderr = (stderr + b).slice(-2000); });
     return await new Promise<string>((resolve,reject) => {
       const timer = setTimeout(() => { child.kill(); reject(Error('Preview startup timed out')); },30000);
-      child.on('message', (m: { revision?:number; origin?: string; error?: string | null; failed?: string }) => {
+      child.on('message', (m: { revision?:number; path?:string; origin?: string; projectOrigin?: string | null; error?: string | null; failed?: string }) => {
+        if ('projectOrigin' in m) session.projectOrigin = m.projectOrigin && /^http:\/\/127\.0\.0\.1:\d+$/.test(m.projectOrigin) ? m.projectOrigin : null;
         if (m.origin && /^http:\/\/127\.0\.0\.1:\d+$/.test(m.origin)) { clearTimeout(timer); session.origin = m.origin; resolve(m.origin); }
-        if (m.revision !== undefined) session.revision = m.revision;
+        if (m.revision !== undefined) {
+          session.revision = m.revision;
+          if (m.path) session.changes = [...session.changes ?? [], { revision: m.revision, path: m.path }].slice(-20);
+        }
         if ('error' in m) session.error = m.error ?? null;
         if (m.failed) { clearTimeout(timer); reject(Error(m.failed)); }
       });
@@ -99,8 +104,8 @@ export function createRuntimes(parents: string[]) {
     if (sessions.get(root) === s) sessions.delete(root);
   }
   return {
-    async start(root: string, dir: string, rootStamp: string, stamp: string) {
-      const bundle = key(dir);
+    async start(root: string, dir: string, rootStamp: string, stamp: string, astro: ApprovedBundle['astro'] = false) {
+      const bundle = key(dir), approved = { dir, stamp, ...(astro && { astro }) };
       let s = sessions.get(root);
       if (s) {
         const prev = s;
@@ -111,35 +116,37 @@ export function createRuntimes(parents: string[]) {
         }
       }
       if (!s) {
-        s = { ready: Promise.resolve(''), error: null, rootStamp, bundles: new Map([[bundle,{dir,stamp}]]) };
+        s = { ready: Promise.resolve(''), error: null, rootStamp, bundles: new Map([[bundle,approved]]) };
         sessions.set(root,s);
         s.ready = launch(root,s,dir,stamp);
       }
       try {
         const origin = await s.ready;
-        if (s.bundles.get(bundle)?.stamp !== stamp) {
+        if (s.bundles.get(bundle)?.stamp !== stamp || (s.bundles.get(bundle)?.astro ?? false) !== astro) {
           const child = s.child!;
           await new Promise<void>((resolve,reject) => {
             const finish = (error?: Error) => {
               clearTimeout(timer); child.off('message',ack); child.off('exit',exit);
               if (error) reject(error); else resolve();
             };
-            const ack = (m: { registered?: string }) => { if (m.registered === bundle) finish(); };
+            const ack = (m: { registered?: string; refused?: string }) => { if (m.registered === bundle) finish(m.refused ? Error(m.refused) : undefined); };
             const exit = () => finish(Error('Preview process exited'));
-            const timer = setTimeout(() => finish(Error('Preview registration timed out')),5000);
+            const timer = setTimeout(() => finish(Error('Preview registration timed out')),30000);
             child.on('message',ack); child.once('exit',exit);
-            child.send({ bundles: { [bundle]: {dir,stamp} } },error => { if (error) finish(error); });
+            child.send({ bundles: { [bundle]: approved } },error => { if (error) finish(error); });
           });
-          s.bundles.set(bundle,{dir,stamp});
+          s.bundles.set(bundle,approved);
         }
-        return { origin, bundle };
+        if (astro !== 'project') return { origin, bundle };
+        if (!s.projectOrigin) throw Error('The Astro project server is not running');
+        return { origin: s.projectOrigin, bundle };
       } catch (e) { await stop(root); throw e; }
     },
-    status(root: string) {
-      const s = sessions.get(root);
-      return { revision:s?.revision ?? 0, running: !!s?.origin, origin: s?.origin ?? null, error: s?.error ?? null };
+    status(root: string, project = false): Status {
+      const s = sessions.get(root), origin = (project ? s?.origin && s.projectOrigin : s?.origin) || null;
+      return { revision:s?.revision ?? 0, changes: s?.changes ?? [], running: !!origin, origin, error: s?.error ?? null };
     },
-    origins: () => [...sessions.values()].flatMap(s => s.origin ? [s.origin] : []),
+    origins: () => [...sessions.values()].flatMap(s => s.origin ? [s.origin, ...(s.projectOrigin ? [s.projectOrigin] : [])] : []),
     async forget(dir: string) { for (const [root,s] of sessions) if ([...s.bundles.values()].some(b => b.dir === dir)) await stop(root); },
     stop, close: () => Promise.all([...sessions.keys()].map(stop)),
   };

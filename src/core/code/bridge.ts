@@ -137,11 +137,63 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     const { x,y,width,height } = node.getBoundingClientRect();
     return { x,y,width,height };
   };
+  // React keeps the fiber on the node and, in development, the component that authored it. The preview transform
+  // tags each project component call, so that owner's props name the call site this element was rendered from.
+  const ownerOf = (node: Element) => {
+    const key = Object.keys(node).find(k => k.startsWith('__reactFiber$'));
+    const owner = key ? (node as unknown as Record<string, { _debugOwner?: { alternate?: unknown; memoizedProps?: Record<string, unknown> } }>)[key]?._debugOwner : undefined;
+    const mark = owner?.memoizedProps?.['data-chort-call'];
+    return owner && typeof mark === 'string' ? { owner, mark } : null;
+  };
+  const callOf = (node: Element, source: string) => {
+    const own = ownerOf(node), parts = own && /^(.+)#([a-f0-9]{64})$/.exec(own.mark);
+    if (!own || !parts) return undefined;
+    // Count live component instances sharing the call. A fiber and its alternate are one instance.
+    const owners = new Set<unknown>();
+    for (const peer of instances(source)) {
+      const other = ownerOf(peer);
+      if (other?.mark === own.mark && !owners.has(other.owner.alternate)) owners.add(other.owner);
+    }
+    return { source: parts[1], hash: parts[2], count: owners.size };
+  };
+  const styleRules = () => {
+    const rules: CSSStyleRule[] = [];
+    const collect = (list: CSSRuleList) => {
+      for (const rule of list) {
+        if (rule instanceof CSSStyleRule) rules.push(rule);
+        if (rule instanceof CSSGroupingRule && (!(rule instanceof CSSMediaRule) || matchMedia(rule.conditionText).matches)) collect(rule.cssRules);
+      }
+    };
+    for (const sheet of document.styleSheets) {
+      try { collect(sheet.cssRules); } catch { /* Cross-origin styles remain readable as computed values. */ }
+    }
+    return rules;
+  };
+  const matchingStates = (node: Element, selectors: string[]) => {
+    const states = new Set<string>();
+    for (const selector of selectors) {
+      for (const [,state] of selector.matchAll(/\[data-chort-state=["']?(hover|focus-visible|active|disabled)\b/g)) {
+        if (states.has(state)) continue;
+        // Test only the chosen state, even when several states share a rule.
+        try {
+          const match = selector.replace(/\[data-chort-state=["']?([\w-]+)["']?\]/g,
+            (_, key) => key === state ? ':scope' : ':not(*)');
+          if (node.matches(match)) states.add(state);
+        } catch { /* browser-specific selector */ }
+      }
+    }
+    if (!node.matches('button,input,select,textarea,summary,a[href],[tabindex],[contenteditable="true"]')) states.delete('focus-visible');
+    return states;
+  };
+  let cropped: Element | undefined;
+  let observer: MutationObserver | undefined;
   const inspect = (node: Element, full = true) => {
     const source = sourceOf(node), style = getComputedStyle(node);
     const styles: Record<string,string> = {}, tokens: Record<string,string> = {};
+    const tag = node.localName.slice(0,60);
+    const layer = { tag, width: innerWidth, height: innerHeight, states: [] as string[] };
     if (full) {
-      const props = ['display','flex-direction','width','height','padding','padding-top','padding-right','padding-bottom','padding-left','gap','background-color','border-radius','box-shadow','opacity','font-family','font-size','line-height','color','transform','transition-duration','transition-timing-function'];
+      const props = ['outline-color','outline-width','outline-style','display','flex-direction','width','height','padding','padding-top','padding-right','padding-bottom','padding-left','gap','background-color','border-radius','box-shadow','opacity','font-family','font-size','line-height','color','transform','transition-duration','transition-timing-function'];
       for (const prop of props) styles[prop] = style.getPropertyValue(prop);
       styles['font-weight'] = style.fontWeight;
       for (let ancestor: Element | null = node; ancestor; ancestor = ancestor.parentElement) {
@@ -149,18 +201,12 @@ export function boardBridge(parentOrigin: string, mountId: string) {
         if (bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') { styles.surface = bg; break; }
       }
       // Check authored bindings in the cascade, including inherited typography. A literal of the same colour stays read-only.
-      const rules: CSSStyleRule[] = [];
-      const collect = (list: CSSRuleList) => {
-        for (const rule of list) {
-          if (rule instanceof CSSStyleRule) rules.push(rule);
-          if (rule instanceof CSSGroupingRule && (!(rule instanceof CSSMediaRule) || matchMedia(rule.conditionText).matches)) collect(rule.cssRules);
-        }
-      };
-      for (const sheet of document.styleSheets) {
-        try { collect(sheet.cssRules); } catch { /* Cross-origin styles remain readable as computed values. */ }
-      }
+      const rules = styleRules();
+      const selectors = rules.map(rule => rule.selectorText).filter(s => s.includes('data-chort-state'));
+      layer.states = [...matchingStates(node, selectors)];
       const inherited = new Set(['color','font-family','font-size','line-height']);
-      const shorthand: Record<string,string> = { 'background-color':'background','transition-duration':'transition','transition-timing-function':'transition','font-size':'font','font-family':'font','line-height':'font' };
+      if (observer?.takeRecords().length) schedule(); // the page's own changes; the probe's are dropped below, or each inspect would ask for the next
+      const shorthand: Record<string,string> = { 'outline-color':'outline','background-color':'background','transition-duration':'transition','transition-timing-function':'transition','font-size':'font','font-family':'font','line-height':'font' };
       for (let owner: Element | null = node; owner; owner = owner.parentElement) {
         if (!(owner instanceof HTMLElement || owner instanceof SVGElement)) continue;
         const candidates = rules.filter(rule => {
@@ -171,7 +217,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
           if (tokens[prop] || (owner !== node && !inherited.has(prop))) continue;
           for (const decl of candidates) {
             const value = decl.getPropertyValue(prop) || (shorthand[prop] && decl.getPropertyValue(shorthand[prop]));
-            const token = value && /^var\(\s*(--[\w-]+)\s*[,)]/.exec(value)?.[1];
+            const token = prop === 'outline-color' ? (decl.getPropertyValue('outline-color') || decl.getPropertyValue('outline')).match(/var\(\s*(--[\w-]+)/)?.[1] : value && /^var\(\s*(--[\w-]+)\s*[,)]/.exec(value)?.[1];
             if (!token) continue;
             const prev = owner.style.getPropertyValue(token), priority = owner.style.getPropertyPriority(token);
             const witness = prop.includes('color') ? 'rgb(1 2 3)' : prop === 'font-family' ? 'monospace' : prop.includes('duration') ? '1.337s' : '137px';
@@ -182,28 +228,92 @@ export function boardBridge(parentOrigin: string, mountId: string) {
           }
         }
       }
+      observer?.takeRecords();
     }
     const child = node.childNodes.length === 1 && node.firstChild?.nodeType === Node.TEXT_NODE ? node.firstChild : null;
     const rawText = child ? (child.textContent ?? '').slice(0,16000) : '';
     const literalHash = full ? node.getAttribute('data-chort-literal') : null;
     const content = full && child ? {value:rawText,expression:node.getAttribute('data-chort-expression')} : undefined;
     const editable = full ? !!literalHash && !!child && rawText.length <= 16000 : undefined;
-    return { source, content, ...(full ? { editable, hash: literalHash ?? node.getAttribute('data-chort-hash') ?? undefined } : {}), instanceHint: Array.prototype.indexOf.call(instances(source),node), rect: box(node), styles, tokens };
+    let rect = box(node);
+    if (cropped === node && rawText.trim()) {
+      // A grid cell may be much wider than its label. Centre the visible text in the preview.
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const ink = range.getBoundingClientRect();
+      if (ink.width && ink.height) rect = { x:ink.x-1, y:ink.y-1, width:ink.width+2, height:ink.height+2 };
+    }
+    return { source, content, layer, ...(full ? { editable, hash: literalHash ?? node.getAttribute('data-chort-hash') ?? undefined, call: callOf(node, source) } : {}), instanceHint: Array.prototype.indexOf.call(instances(source),node), rect, styles, tokens };
   };
+  // Comment framing: a press that travels dragMin frame pixels frames an area instead of picking one element.
+  let press: { x: number; y: number } | null = null, framing = false, swallowClick = false, dragMin = 6;
+  const span = (x1: number, y1: number, x2: number, y2: number) => {
+    const left = Math.max(0, Math.min(x1, x2)), top = Math.max(0, Math.min(y1, y2));
+    return { x: left, y: top, width: Math.min(innerWidth, Math.max(x1, x2)) - left, height: Math.min(innerHeight, Math.max(y1, y2)) - top };
+  };
+  // Anchors to the smallest tagged element holding the whole frame, so the area follows that element; inside names the outermost covered sources.
+  const frameArea = (r: { x: number; y: number; width: number; height: number }) => {
+    let anchor: Element | null = null, best = Infinity;
+    const all = document.querySelectorAll('[data-chort-src]'), inside: Element[] = [];
+    for (const node of all) {
+      const b = node.getBoundingClientRect(), size = b.width * b.height;
+      if (b.left <= r.x + 0.5 && b.top <= r.y + 0.5 && b.right >= r.x + r.width - 0.5 && b.bottom >= r.y + r.height - 0.5 && size <= best) { best = size; anchor = node; }
+    }
+    for (const node of all) {
+      const b = node.getBoundingClientRect();
+      if (inside.length < 12 && node !== anchor && b.width * b.height > 0 && b.left >= r.x - 0.5 && b.top >= r.y - 0.5 && b.right <= r.x + r.width + 0.5 && b.bottom <= r.y + r.height + 0.5 &&
+        !inside.some(el => el.contains(node))) inside.push(node);
+    }
+    if (!anchor || r.width < 1 || r.height < 1) return send('area', { phase: 'cancel' });
+    const detail = inspect(anchor), a = detail.rect;
+    send('area', { phase: 'end', ...detail, offset: { x: r.x + r.width - a.x, y: r.y - a.y }, area: {
+      x: r.x - a.x, y: r.y - a.y, width: r.width, height: r.height, page: { x: r.x + scrollX, y: r.y + scrollY },
+      inside: inside.map(el => ({ source: sourceOf(el), instanceHint: Array.prototype.indexOf.call(instances(sourceOf(el)), el) })),
+    } });
+  };
+  const endFrame = (x: number, y: number) => {
+    if (press && framing) { frameArea(span(press.x, press.y, x, y)); swallowClick = true; }
+    press = null; framing = false;
+  };
+  addEventListener('pointercancel', () => {
+    if (framing) send('area', { phase: 'cancel' });
+    press = null; framing = false;
+  }, true);
   let anchors: {source:string;instanceHint:number}[] = [];
-  const positions = () => send('positions', { nodes: anchors.flatMap(a => {
-    const node = instances(a.source)[a.instanceHint];
-    return node ? [{ ...a, rect: box(node) }] : [];
-  }) });
+  let lastPositions = '', lastInspect = '';
+  const positions = () => {
+    const nodes = anchors.flatMap(a => {
+      const node = instances(a.source)[a.instanceHint];
+      return node ? [{ ...a, rect: box(node) }] : [];
+    });
+    const key = JSON.stringify(nodes);
+    if (key !== lastPositions) { lastPositions = key; send('positions', { nodes }); }
+  };
+  const report = (node: Element, always = true) => {
+    const detail = inspect(node), key = JSON.stringify(detail);
+    if (always || key !== lastInspect) { lastInspect = key; send('inspect', detail); }
+  };
   let selectionAnchor: { source:string; instanceHint:number } | null = null;
   let lastOutline = '', lastMetrics = '';
+  let stage = { frame: 0, height: 0, follows: false };
   const reportMetrics = () => {
     const doc = document.documentElement, root = document.getElementById('root');
     const contentHeight = Math.max(document.body?.scrollHeight ?? 0, root ? Math.ceil(root.scrollHeight) : 0);
-    const scrollHeight = doc.scrollHeight > window.innerHeight ? doc.scrollHeight : (contentHeight || doc.scrollHeight);
+    // An element stands centred in a full-height stage: its own box plus the stage padding is what its card has to fit.
+    const first = location.pathname.startsWith('/__element/') ? root?.firstElementChild : null;
+    let own = 0;
+    if (first) {
+      const height = root!.lastElementChild!.getBoundingClientRect().bottom - first.getBoundingClientRect().top;
+      // An h-screen element grows by exactly what the frame grew: adding the padding again would never end.
+      const moved = innerHeight - stage.frame, grew = height - stage.height;
+      const follows = !stage.frame ? false : moved ? Math.abs(grew - moved) <= 1 : stage.follows && Math.abs(grew) <= 1;
+      stage = { frame: innerHeight, height, follows };
+      own = follows ? innerHeight : Math.ceil(height + 2 * parseFloat(getComputedStyle(root!).paddingTop));
+    }
+    const scrollHeight = own || (doc.scrollHeight > window.innerHeight ? doc.scrollHeight : (contentHeight || doc.scrollHeight));
     const scrollWidth = Math.max(doc.scrollWidth, document.body?.scrollWidth ?? 0, root ? Math.ceil(root.scrollWidth) : 0);
-    const key = scrollWidth + 'x' + scrollHeight;
-    if (key !== lastMetrics) { lastMetrics = key; send('metrics', { scrollWidth, scrollHeight }); }
+    const key = scrollWidth + 'x' + scrollHeight + '@' + innerHeight;
+    if (key !== lastMetrics) { lastMetrics = key; send('metrics', { scrollWidth, scrollHeight, frame: innerHeight }); }
   };
   const hasScrollable = (start: Element | null) => {
     const root = document.scrollingElement || document.documentElement;
@@ -218,7 +328,44 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     }
     return false;
   };
+  const controls = 'button, [role="button"], [role="switch"], a[href], input, textarea, summary';
+  const pickTarget = (el: Element) => {
+    const leaf = el.closest('[data-chort-src]');
+    if (cursor === 'crosshair') return leaf;
+    const control = el.closest(controls) ?? el.closest('label')?.control;
+    return control?.hasAttribute('data-chort-src') ? control : leaf;
+  };
+  const sampleOf = (node: Element, selectors: string[]) => {
+    const source = sourceOf(node);
+    const sharedRoot = /^src\/components\/chort\/[\w-]+\.astro:/.test(source) &&
+      !sourceOf(node.parentElement?.closest('[data-chort-src]') ?? document.documentElement)?.startsWith(source.split(':')[0]+':');
+    const badge = '.badge, .status, [data-badge], [role="status"]';
+    const field = node.matches('input:not([type=hidden],[type=checkbox],[type=radio]),textarea');
+    const composite = sharedRoot && !node.matches(badge) &&
+      (node.querySelector(badge) || node.children.length > 3 || !node.matches(controls));
+    const kind = composite ? 'component' : field ? 'field' : node.matches(badge) ? 'badge'
+      : node.matches('summary') ? 'disclosure' : node.matches('a[href]') ? 'link'
+      : node.matches('button,[role="button"],[role="switch"]') ? 'button' : null;
+    if (!kind || !node.getClientRects().length) return;
+    const style = getComputedStyle(node);
+    const text = (node.textContent || '').trim().replace(/\s+/g,' ');
+    const label = (node.getAttribute('aria-label') || node.getAttribute('placeholder') || text).slice(0,120);
+    if (kind === 'badge' && (!label || !node.getBoundingClientRect().width)) return;
+    const variant = kind === 'component' ? node.querySelector(badge)?.textContent?.trim()
+      : kind === 'badge' ? label : node.getAttribute('data-variant') ||
+        (!text && node.querySelector('svg,img') ? 'Icon' : parseFloat(style.borderTopWidth) > 0 ? 'Outline' :
+          style.backgroundColor !== 'rgba(0, 0, 0, 0)' ? 'Primary' : 'Plain');
+    const states = matchingStates(node, selectors);
+    if (kind === 'disclosure') states.add('open');
+    return {kind, label, variant:(variant || '').slice(0,80), states:[...states]};
+  };
+  // The bridge is ready before the page has rendered: a state sent by then has nothing to land on, so it waits for the first render.
+  let held: object | null = null;
+  const unrendered = () => document.getElementById('root')?.childElementCount === 0;
   const outline = () => {
+    since = 0;
+    if (held && !unrendered()) { const data = held; held = null; dispatchEvent(new MessageEvent('message', { data, source: parent, origin: parentOrigin })); }
+    const selectors = styleRules().map(r => r.selectorText).filter(s => s.includes('data-chort-state'));
     const nodes = [], counts = new Map<string, number>(), depths = new WeakMap<Element,number>();
     for (const node of document.querySelectorAll('[data-chort-src]')) {
       if (nodes.length >= 400) break;
@@ -227,20 +374,21 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       const depth = ancestor ? Math.min(40,(depths.get(ancestor) ?? 0)+1) : 0;
       const instanceHint = counts.get(source) ?? 0;
       const label = (node.getAttribute('aria-label') || node.firstChild?.nodeType === Node.TEXT_NODE && node.firstChild.textContent?.trim() || tag).slice(0,80);
-      nodes.push({ source, tag, label, depth, instanceHint });
+      nodes.push({ source, tag, label, depth, instanceHint, sample: sampleOf(node, selectors) });
       counts.set(source,instanceHint+1); depths.set(node,depth);
     }
     const key = JSON.stringify(nodes);
     if (key !== lastOutline) { lastOutline = key; send('outline',{nodes}); }
     if (selectionAnchor) {
       selected = instances(selectionAnchor.source)[selectionAnchor.instanceHint] ?? null;
-      if (selected) send('inspect',inspect(selected)); else { selectionAnchor = null; send('deselect'); }
+      if (selected) report(selected,false); else { selectionAnchor = null; send('deselect'); }
     }
     positions();
     reportMetrics();
   };
-  let timer = 0;
-  const schedule = () => { clearTimeout(timer); timer = window.setTimeout(outline,80); };
+  let timer = 0, since = 0;
+  // Waits for 80 quiet ms, but no longer than 400 on a page that never goes quiet.
+  const schedule = () => { since ||= rawNow(); clearTimeout(timer); timer = window.setTimeout(outline,Math.max(0,Math.min(80,since+400-rawNow()))); };
   if (embedded) {
     window.open = () => null;
     const linkOf = (e: Event) => {
@@ -279,7 +427,8 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       const method = (e as SubmitEvent).submitter?.getAttribute('formmethod') ?? (e.target as HTMLFormElement | null)?.getAttribute?.('method');
       if (!design && !e.defaultPrevented && method?.toLowerCase() !== 'dialog') e.preventDefault();
     });
-    new MutationObserver(schedule).observe(document.body,{ childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['data-chort-src','data-chort-hash','data-chort-literal','aria-label','class','style','open'] });
+    observer = new MutationObserver(schedule);
+    observer.observe(document.body,{ childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['data-chort-src','data-chort-hash','data-chort-literal','aria-label','class','style','open'] });
     new MutationObserver(schedule).observe(document.head,{subtree:true,childList:true,characterData:true});
     new ResizeObserver(schedule).observe(document.body);
     addEventListener('scroll',schedule,true);
@@ -306,7 +455,10 @@ export function boardBridge(parentOrigin: string, mountId: string) {
   addEventListener('pointermove', event => {
     if (!design) return;
     event.stopImmediatePropagation();
-    const next = event.target instanceof Element ? event.target.closest('[data-chort-src]') : null;
+    if (press && !(event.buttons & 1)) endFrame(event.clientX, event.clientY);
+    if (press && !framing && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= dragMin) framing = true;
+    if (framing && press) { send('area', { phase: 'move', rect: span(press.x, press.y, event.clientX, event.clientY) }); return; }
+    const next = event.target instanceof Element ? pickTarget(event.target) : null;
     if (next === target) return;
     target = next;
     if (target) send('hover', inspect(target,false)); else send('leave');
@@ -324,6 +476,16 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       if (!design || stepping) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      if (event === 'pointerdown' && e instanceof PointerEvent) {
+        press = cursor === 'crosshair' && e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
+        framing = swallowClick = false;
+      }
+      if (event === 'pointerup' && e instanceof PointerEvent) endFrame(e.clientX, e.clientY);
+      if (event === 'click' && swallowClick) { swallowClick = false; return; }
+      if (event === 'keydown' && e instanceof KeyboardEvent && e.key === 'Escape' && framing) {
+        press = null; framing = false; swallowClick = true;
+        send('area', { phase: 'cancel' });
+      }
       if (event === 'keydown' && e instanceof KeyboardEvent && !e.repeat) {
         const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
         if (['v','h','c','i','r','p','z','0','Escape'].includes(k)) {
@@ -332,7 +494,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
         return;
       }
       if ((event === 'click' || event === 'dblclick') && e.target instanceof Element) {
-        target = e.target.closest('[data-chort-src]') ?? (cursor === 'crosshair' ? document.querySelector('[data-chort-src]') : null);
+        target = (event === 'dblclick' ? e.target.closest('[data-chort-src]') : pickTarget(e.target)) ?? (cursor === 'crosshair' ? document.querySelector('[data-chort-src]') : null);
         selected = target;
         if (!target) return;
         const detail = inspect(target);
@@ -367,18 +529,78 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     if (!embedded || event.source !== parent || event.origin !== parentOrigin) return;
     const m = event.data;
     if (!m || typeof m !== 'object' || m.mountId !== mountId) return;
+    if ((m.type === 'state' || m.type === 'steps') && unrendered()) { held = m; return; }
+    if (m.type === 'specimen' && typeof m.source === 'string' && Number.isSafeInteger(m.instanceHint)) {
+      let done = false;
+      const finish = (target: Element | undefined) => {
+        if (done) return;
+        done = true;
+        if (target) {
+          selected = target;
+          if (m.crop) {
+            // Preserve the board's media queries and ancestor styles for ordinary layers.
+            cropped = target;
+            target.setAttribute('data-chort-specimen', '');
+            target.scrollIntoView({block:'center', inline:'center', behavior:'instant'});
+            send('specimen-ready');
+            report(target);
+            return;
+          }
+          const wrapper = target.matches('input,textarea') ? target.closest('label')
+            : target.matches('summary') ? target.closest('details') : null;
+          (wrapper ?? target).setAttribute('data-chort-specimen', '');
+        }
+        const style = document.createElement('style');
+        style.textContent =
+          'html,body{overflow:hidden!important}body{margin:0!important;box-sizing:border-box!important;padding:8px!important;min-height:100vh!important;display:grid!important;grid-template-columns:minmax(0,1fr)!important;place-items:safe center!important}' +
+          'body *:has([data-chort-specimen]){display:contents!important}' +
+          'body *:not([data-chort-specimen],[data-chort-specimen] *,:has([data-chort-specimen])){display:none!important}' +
+          '[data-chort-specimen]{max-width:100%!important;min-width:0!important;margin:0!important}' +
+          'label[data-chort-specimen]{width:100%!important;display:flex!important;gap:8px!important;padding-inline:8px!important}' +
+          'label[data-chort-specimen] input{position:static!important;opacity:1!important;min-width:0!important}' +
+          'body:not(:has([data-chort-specimen]))::after{content:"No rendered instance";font:13px system-ui}';
+        document.head.append(style);
+        send('specimen-ready');
+        if (target) report(target);
+      };
+      const show = async () => {
+        const find = () => instances(m.source)[m.instanceHint];
+        // Wait for any held board setup (e.g. lazy React screens) before deciding an instance is missing.
+        if (pending.size) await host.__chortReady?.();
+        const first = find();
+        if (first) return finish(first);
+        const stopAt = rawNow() + 4000;
+        const waitMutation = () => new Promise<void>(resolve => {
+          const check = () => { if (done || find() || pending.size || rawNow() >= stopAt) { mo.disconnect(); clearTimeout(t); resolve(); } };
+          const mo = new MutationObserver(check);
+          mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-chort-src', 'data-chort-ready'] });
+          const t = setTimeout(check, Math.max(0, stopAt - rawNow()));
+          check();
+        });
+        while (!done && !find() && rawNow() < stopAt) {
+          if (pending.size) { await host.__chortReady?.(); if (find()) break; }
+          if (!document.getElementById('root') && document.documentElement.dataset.chortReady === 'true' && !pending.size) break;
+          await waitMutation();
+        }
+        finish(find());
+      };
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { void show(); }, {once:true});
+      else void show();
+    }
     if (m.type === 'mode' && ['design','interact'].includes(m.mode)) {
       setMode(m.mode === 'design');
       wheelPolicy = m.wheel === 'forward' ? 'forward' : 'auto';
       cursor = m.cursor === 'crosshair' ? 'crosshair' : 'default';
       document.documentElement.dataset.chortCursor = cursor;
+      if (Number.isFinite(m.drag) && m.drag > 0) dragMin = Math.min(200, m.drag);
       target = null;
     }
+    if (m.type === 'area' && m.rect && ['x','y','width','height'].every(k => Number.isFinite(m.rect[k]))) frameArea(span(m.rect.x, m.rect.y, m.rect.x + m.rect.width, m.rect.y + m.rect.height));
     if (m.type === 'select' && typeof m.source === 'string') {
       selected = instances(m.source)[m.instanceHint] ?? null;
       if (selected) { selectionAnchor = {source:m.source,instanceHint:m.instanceHint}; selected.scrollIntoView({block:'nearest',inline:'nearest'}); send('selection',inspect(selected)); }
     }
-    if (m.type === 'anchors' && Array.isArray(m.nodes)) { anchors = m.nodes; positions(); }
+    if (m.type === 'anchors' && Array.isArray(m.nodes)) { anchors = m.nodes; lastPositions = ''; positions(); }
     if (m.type === 'replay') {
       const prevRm = effectiveReducedMotion();
       playing = true;
@@ -415,7 +637,8 @@ export function boardBridge(parentOrigin: string, mountId: string) {
         ? [...scopeRoot.querySelectorAll('button, a[href], input, select, textarea, [role="button"], [role="switch"], [role="tab"]')]
         : ((selected?.isConnected ? selected : target) ? [(selected?.isConnected ? selected : target)!] : []);
       if (m.state !== 'rest') {
-        for (const el of targets) {
+        for (const candidate of targets) {
+          const el = m.state === 'open' && candidate.matches('summary') ? candidate.closest('details') ?? candidate : candidate;
           const hadOpen = el.hasAttribute('open'), hadDisabled = el.hasAttribute('disabled');
           el.setAttribute('data-chort-state', m.state);
           if (m.state === 'open' && !hadOpen) el.setAttribute('open','');
@@ -424,7 +647,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
         }
       }
       const primary = selected?.isConnected ? selected : targets[0];
-      if (primary) rawRaf(()=>{ if (primary.isConnected) send('inspect',inspect(primary)); });
+      if (primary) rawRaf(()=>{ if (primary.isConnected) report(primary); });
     }
     if (m.type === 'steps' && Array.isArray(m.steps)) {
       const run = ++stepRun;

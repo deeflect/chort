@@ -54,7 +54,7 @@ export function createOpenDocuments(deps: Deps) {
     }, UNLOAD_IDLE));
   }
   async function load(file: string) {
-    if (isCodePath(file)) throw Error('This is a Code Mode (.chort-code) project; use `chort code ...` CLI, MCP `?profile=code`, or `code/open` instead of Classic canvas tools');
+    if (isCodePath(file)) throw Error('This is a Code (.chort-code) project; use `code_project` with action "boards" and this fileId, `chort code ...` CLI, or MCP `?profile=code` instead of Draft tools');
     await deps.files.info(file);
     let store: ReturnType<typeof createStore>;
     let currentFile = file;
@@ -169,7 +169,7 @@ export function createOpenDocuments(deps: Deps) {
         await entry.disk.retryInExclusive();
         if (ready.get(file) !== entry) return; // dropped by onMissing
         if (saveErrors.has(file)) throw Error(`Unresolved save/watch error for ${file}: ${saveErrors.get(file)!.message}`);
-        await entry.close(); loaded.delete(file); ready.delete(file); watchers.delete(file); activity.delete(file); saved(file);
+        await entry.close(); loaded.delete(file); ready.delete(file); activity.delete(file); saved(file); // watchers stay: a tab can start watching while this waits, and each one releases its own
       } catch (error) { entry.store.unseal(); throw error; }
     }
   }

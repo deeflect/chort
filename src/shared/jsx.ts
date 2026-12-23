@@ -1,7 +1,7 @@
 import type { Doc, Node } from './types.ts';
 import { serializeShader, shaderFallback } from './shader.ts';
 import { isBoundary, mainOf, shownState, stateStyles } from './states.ts';
-import { TAILWIND_TOKEN_NAMESPACE, isSelfAlias, tailwindTokenName, themeDeclarations } from './tokens.ts';
+import { TAILWIND_TOKEN_NAMESPACE, isSelfAlias, tailwindTokenMap, tailwindTokenName, themeDeclarations } from './tokens.ts';
 export { TAILWIND_TOKEN_NAMESPACE, tailwindTokenName };
 
 const unsafeTags = new Set(['script', 'iframe', 'object', 'embed', 'style', 'link', 'meta', 'base']);
@@ -22,14 +22,14 @@ function stateDeclaration(property: string, value: string): boolean {
   return !open.length;
 }
 const STATE_ORDER = ['hover', 'focus', 'pressed', 'disabled'];
-const stateRank = (name: string) => { const at = STATE_ORDER.indexOf(name); return at < 0 ? STATE_ORDER.length : at; };
+export const stateRank = (name: string) => { const at = STATE_ORDER.indexOf(name); return at < 0 ? STATE_ORDER.length : at; };
 const commentText = (text: string) => text.replace(/\*\//g, '* /').replace(/\s+/g, ' ');
 // State selectors: [Tailwind variant on the root, the same as a group variant, CSS on the root]; any other name is custom (data-state).
 const VARIANTS: Record<string, [string[], string[], string[]]> = {
   hover: [['hover'], ['group-hover'], [':hover']], pressed: [['active'], ['group-active'], [':active']], focus: [['focus-visible'], ['group-focus-visible'], [':focus-visible']],
   disabled: [['disabled', 'aria-disabled'], ['group-disabled', 'group-aria-disabled'], [':disabled', '[aria-disabled="true"]']],
 };
-const variants = (name: string) => Object.hasOwn(VARIANTS, name) ? VARIANTS[name] : [[`data-[state=${name}]`], [`group-data-[state=${name}]`], [`[data-state="${name}"]`]];
+export const variants = (name: string) => Object.hasOwn(VARIANTS, name) ? VARIANTS[name] : [[`data-[state=${name}]`], [`group-data-[state=${name}]`], [`[data-state="${name}"]`]];
 const styleName = (name: string) => name.startsWith('--') || !/^[-a-zA-Z0-9]+$/.test(name) ? name : name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
 function style(node: Node, tokens: [string, string][] = [], reset = false, includePositioning = true, format: 'inline-styles' | 'tailwind' = 'inline-styles', extra: string[] = []) {
   const values = new Map<string, { value: string; important: boolean }>();
@@ -94,7 +94,7 @@ function style(node: Node, tokens: [string, string][] = [], reset = false, inclu
 }
 
 // `includeTokens: false` leaves the doc tokens off the root (a handoff ships them in tokens.css); `sizes` receives each rendered node's JSX length; `place` may swap children for placeholder strings; `offset` renders the node's children from that index as a fragment.
-export type JsxOptions = { includeNodeIds?: boolean; includeTokens?: boolean; includeRootPositioning?: boolean; resetStyles?: boolean; format?: 'inline-styles' | 'tailwind'; tokenMap?: Map<string, string>; pretty?: boolean; offset?: number; sizes?: Map<string, number>; place?: (parent: Node, children: Node[], from: number) => (Node | string)[] };
+export type JsxOptions = { styleClass?: (node: Node, scope?: string, picked?: string) => string; includeNodeIds?: boolean; includeTokens?: boolean; includeRootPositioning?: boolean; resetStyles?: boolean; format?: 'inline-styles' | 'tailwind'; tokenMap?: Map<string, string>; pretty?: boolean; offset?: number; sizes?: Map<string, number>; place?: (parent: Node, children: Node[], from: number) => (Node | string)[] };
 const GENERIC_LAYER_NAME = /^(?:Frame|Text|Image|Video|SVG|Div|Container|Group|Layer)$/i;
 export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { text?: string; svg?: string }>, options: JsxOptions = {}): string {
   const node = doc.nodes[nodeId];
@@ -109,7 +109,7 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
   const write = (item: Node, isRoot = false, depth = 0): string => { const out = render(item, isRoot, depth); options.sizes?.set(item.id, out.length); return out; };
   // Component states: a main or instance root inside the exported tree scopes its nodes' state deltas (a nested one keeps its own scope).
   const tailwind = options.format === 'tailwind';
-  const tokenMap = options.tokenMap ?? (tailwind ? new Map(Object.keys(doc.tokens).map(name => [name, tailwindTokenName(name, doc.tokenMeta[name]?.type)])) : undefined);
+  const tokenMap = options.tokenMap ?? (tailwind ? tailwindTokenMap(Object.keys(doc.tokens), doc.tokenMeta) : undefined);
   const rewriteTokens = (value: string) => tokenMap ? value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, tokenMap.get(token) ?? token)) : value;
   const up = (item: Node) => { for (let at: Node | undefined = item; at; at = at.id === nodeId ? undefined : doc.nodes[at.parent]) if (isBoundary(doc.nodes, at)) return at.id; };
   const rules = new Map<string, string[]>(); // scope root -> its state classes were used (tailwind) or its CSS rules (inline styles)
@@ -138,7 +138,7 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
     const children = kids(item);
     const tag = item.type === 'svg' ? 'div' : safeTag(item.tag, item.type === 'image' ? 'img' : item.type === 'video' ? 'video' : 'div');
     const scope = up(item), picked = shownState(doc.nodes, item.id); // the canvas pick, also from a boundary above the exported node
-    const own = scope ? states(item, scope, picked) : { classes: [], data: false };
+    const own = scope && !options.styleClass ? states(item, scope, picked) : { classes: [], data: false };
     // A property a state rule sets drops a base !important: on the canvas the state replaces the base pair, and an inline !important would beat the rule.
     const ruled = new Set(scope ? Object.values(item.states ?? {}).flatMap(pairs => pairs.map(([property]) => property)) : []);
     const base = { ...item, styles: stateStyles(item.styles, item.states, picked).map(([property, value]) => [property, rewriteTokens(ruled.has(property) ? value.replace(/\s*!important\s*$/i, '') : value)] as [string, string]) };
@@ -154,7 +154,9 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
           .map(([name, value]): [string, string] => [tokenMap?.get(name) ?? name, rewriteTokens(value)])
           .filter(([mapped, value]) => !isSelfAlias(mapped, value))
       : [];
-    const attrs = `${options.includeNodeIds === false ? '' : ` id={${JSON.stringify(item.id)}}`}${shaded !== base ? ` data-shader='${serializeShader(item.shader!)}'` : ''}${data}${style(shaded, rootTokens, Boolean(options.resetStyles) && (item.type === 'frame' || item.type === 'text'), !isRoot || options.includeRootPositioning !== false, options.format, [...group && tailwind ? [`group/c${item.id}`] : [], ...own.classes])}`;
+    const styling = options.styleClass ? ` className="${options.styleClass(shaded, scope, picked)}"` :
+      style(shaded, rootTokens, Boolean(options.resetStyles) && (item.type === 'frame' || item.type === 'text'), !isRoot || options.includeRootPositioning !== false, options.format, [...group && tailwind ? [`group/c${item.id}`] : [], ...own.classes]);
+    const attrs = `${options.includeNodeIds === false ? '' : ` id={${JSON.stringify(item.id)}}`}${shaded !== base ? ` data-shader='${serializeShader(item.shader!)}'` : ''}${data}${styling}`;
     const pad = pretty ? '  '.repeat(depth) : '';
     let label = '';
     if (pretty && !isRoot) {

@@ -1,0 +1,4 @@
+/* Popover surface (Popover.tsx) and its head. */
+.ins-pop { position: fixed; z-index: var(--z-popover); display: flex; flex-direction: column; width: calc(var(--container-panel) - 2 * var(--spacing-4)); gap: var(--spacing-2); padding: var(--spacing-3);
+  max-height: calc(100dvh - 2 * var(--spacing-2)); overflow-y: auto; /* 8 from each window edge, as float.ts places it */ border-radius: var(--radius-lg); background: var(--color-raised); box-shadow: var(--shadow-panel); color: var(--color-fg); }
+.ins-pop-head { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-row); margin: calc(-1 * var(--spacing-1)) calc(-1 * var(--spacing-1)) 0 0; }

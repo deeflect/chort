@@ -1,0 +1,6 @@
+/* Empty state (Paper B5–B7): faded glyph, title over a line, optional chip action. */
+.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--spacing-5); flex: 1; text-align: center; }
+.empty-state .glyph { color: var(--color-fg); opacity: 0.4; } /* off-scale: Paper's 40% glyph */
+.empty-state-title { margin: 0; font-size: var(--text-title); line-height: var(--leading-ui); font-weight: var(--font-weight-medium); color: var(--color-fg); }
+.empty-state-line { margin: 0; color: var(--color-fg-2); }
+.empty-state .button-chip svg { width: var(--container-icon); height: var(--container-icon); } /* Paper: 16px icons on the empty-state actions */

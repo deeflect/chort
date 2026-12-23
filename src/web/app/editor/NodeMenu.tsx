@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, BringToFront, Brush, ChevronsDownUp, ClipboardList, ClipboardPaste, ClipboardPlus, Code, Code2, Columns2, Copy, CopyPlus, CornerDownRight, CornerLeftUp, Eye, EyeOff, Frame, Group, Image, Layers, Lock, LockOpen, PaintBucket, Pencil, SendToBack, Spline, SquareSplitHorizontal, Trash2, Ungroup, type LucideIcon } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, BringToFront, ChevronsDownUp, ClipboardPaste, ClipboardPlus, Code, Columns2, Copy, CopyPlus, Download, CornerDownRight, CornerLeftUp, Eye, EyeOff, Frame, Group, Image, Layers, Lock, LockOpen, Pencil, SendToBack, Spline, SquareSplitHorizontal, Trash2, Ungroup, type LucideIcon } from 'lucide-react';
 import type { NewNode, Operation } from '../../../shared/ops.ts';
 import { FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard, type LayoutRect } from '../../../shared/layout.ts';
 import type { Doc, Node, Style } from '../../../shared/types.ts';
@@ -9,11 +9,12 @@ import { editablePath } from '../../inspect/pathedit.ts';
 import { client } from '../store.ts';
 import { Menu, type MenuItem } from '../ui/Menu.tsx';
 import { componentItems } from './Components.tsx';
+import { handoffMenu, handoffReach, implementedLayer } from './handoff.ts';
 import { icon } from './Layers.tsx';
 import { childrenOf, copyableStyles, createdRoots, pageItems, groupPlan, isHidden, isLocked, pasteStylesUpdate, pasteTarget, replaceOps, roundPlacement, styleObject, ungroupPlan, zOrder, type ZOrder } from './logic.ts';
 import { apply } from './right/styles/context.ts';
 import { FLEX } from './right/styles/Layout.tsx';
-import { boardRects, removeLayers, reveal, run, select } from './state.ts';
+import { boardRects, flash, removeLayers, reveal, run, select } from './state.ts';
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 export const mod = MAC ? '⌘' : 'Ctrl ';
@@ -23,9 +24,9 @@ const layerChildren = (doc: Doc, id: string) =>
 // Cmd+C / Cmd+V: copied node ids per file; paste duplicates them (same file only). Each copy also keeps a snapshot
 // of the subtrees, so a paste after Cmd+X (sources removed) inserts them back into their old parents.
 const clipboard = new Map<string, { ids: string[]; trees: { parent: string; node: NewNode }[] }>();
-// The node model minus what insertNodes does not take over the wire (identity, lock, note, exports). A copied main pastes as its instance (its states stay on the main); other links are kept.
+// The node model minus what insertNodes does not take over the wire (identity, lock, note, exports, property name). A copied main pastes as its instance (its states stay on the main); other links are kept.
 const tree = (doc: Doc, id: string, ofMain = false): NewNode => {
-  const { id: _id, parent: _parent, order: _order, locked: _locked, note: _note, exports: _exports, component, source, over, states, ...fields } = doc.nodes[id];
+  const { id: _id, parent: _parent, order: _order, locked: _locked, note: _note, exports: _exports, propertyName: _propertyName, component, source, over, states, ...fields } = doc.nodes[id];
   const main = ofMain || !!component;
   return { ...fields, ...(main ? { source: id } : { source, over, states }), children: childrenOf(doc, id).map(child => tree(doc, child.id, main)) };
 };
@@ -57,7 +58,9 @@ export function duplicate(ids: string[]) {
     if (hasBoard && roots[0]) reveal(roots[0]);
   });
 }
-export const copyAsJsx = (id: string, format?: 'tailwind') => { const doc = current(); if (doc) void copyJsx(doc, id, format).catch(failure => console.warn(failure)); };
+// A copy to the system clipboard shows nothing by itself, so it says how it went.
+const say = (work: Promise<unknown>) => void work.then(() => flash('Copied'), failure => { console.warn(failure); flash(`Couldn’t copy. ${failure instanceof Error ? failure.message : String(failure)}`); });
+export const copyAsJsx = (id: string, format?: 'tailwind') => { const doc = current(); if (doc) say(copyJsx(doc, id, format)); };
 export const copy = (ids: string[]) => { const doc = current(); if (client.current && doc && ids.length) clipboard.set(client.current, { ids, trees: ids.flatMap(id => doc.nodes[id] ? [{ parent: doc.nodes[id].parent, node: tree(doc, id) }] : []) }); };
 export const cut = (ids: string[]) => { copy(ids); if (ids.length) void removeLayers(ids); };
 const copied = () => (clipboard.get(client.current ?? '')?.ids ?? []).filter(id => current()?.nodes[id]);
@@ -93,9 +96,9 @@ export function copyAsPng(id: string) {
   const file = client.current;
   if (!file) return;
   const png = api('export', { file, nodeId: id, format: 'png', scale: 1 }).then(bytes => new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' }));
-  void navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).catch(failure => console.warn(failure));
+  say(navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]));
 }
-export const copyAsStyle = (id: string) => { const node = current()?.nodes[id]; if (node) void navigator.clipboard.writeText(styleObject(node.styles)).catch(failure => console.warn(failure)); };
+export const copyAsStyle = (id: string) => { const node = current()?.nodes[id]; if (node) say(navigator.clipboard.writeText(styleObject(node.styles))); };
 
 // Copy / paste styles (⌥⌘C / ⌥⌘V): one in-memory set of the node's styles without placement and size.
 let copiedStyles: Style[] | null = null;
@@ -205,8 +208,21 @@ function archiveItems(doc: Doc | undefined, ids: string[]): MenuItem[] {
   return [{ label: 'Restore to', icon: ArchiveRestore, submenu: normal.map(page => ({ label: page.name, onSelect: move(page.id) })) }, 'separator'];
 }
 
+// Only what applies here: disabled rows go, then submenus left empty and the separators left doubled or at an end.
+export function applicable(items: MenuItem[]): MenuItem[] {
+  const kept: MenuItem[] = [];
+  for (const item of items) {
+    if (item === 'separator') { if (kept.length && kept.at(-1) !== 'separator') kept.push(item); continue; }
+    if ('content' in item || !item.submenu && !item.disabled) kept.push(item);
+    else if (!item.disabled) { const submenu = applicable(item.submenu!); if (submenu.length) kept.push({ ...item, submenu }); }
+  }
+  if (kept.at(-1) === 'separator') kept.pop();
+  return kept;
+}
+
 // Context menu for canvas right-click (kind 'canvas', with the layers under the cursor) and layer rows.
-export function NodeMenu({ anchor, ids, onClose, kind = 'layer', stack = [] }: { anchor: DOMRect; ids: string[]; onClose: () => void; kind?: 'canvas' | 'layer'; stack?: string[] }) {
+// onExport: Review, where nothing is edited; the menu is only what takes a layer out (copy as, export, code).
+export function NodeMenu({ anchor, ids, onClose, kind = 'layer', stack = [], onExport }: { anchor: DOMRect; ids: string[]; onClose: () => void; kind?: 'canvas' | 'layer'; stack?: string[]; onExport?: () => void }) {
   const single = ids.length === 1;
   const doc = current();
   const hidden = !!doc && ids.every(id => doc.nodes[id] && isHidden(doc.nodes[id]));
@@ -222,50 +238,60 @@ export function NodeMenu({ anchor, ids, onClose, kind = 'layer', stack = [] }: {
   const hide: MenuItem = { label: hidden ? 'Show' : 'Hide', icon: hidden ? Eye : EyeOff, keycap: `⇧${mod}H`, onSelect: () => toggleHidden(ids) };
   const lock: MenuItem = { label: locked ? 'Unlock' : 'Lock', icon: locked ? LockOpen : Lock, keycap: `⇧${mod}L`, onSelect: () => toggleLocked(ids) };
   const del: MenuItem = { label: 'Delete', icon: Trash2, keycap: '⌫', onSelect: () => void removeLayers(ids) };
-  const sendToCode: MenuItem = {
-    label: 'Send to Code…',
-    icon: Code2,
-    disabled: !ids.length,
-    onSelect: () => window.dispatchEvent(new CustomEvent('chort:send-to-code', { detail: ids })),
-  };
-  if (kind === 'layer') return <Menu anchor={anchor} label="Layer" className="menu-wide" onClose={onClose} items={[
+  // A layer inside an implemented board opens that board's implementation.
+  const implemented = doc ? [...new Set(ids.flatMap(id => implementedLayer(client.files, client.current ?? '', doc, id) ?? []))] : [];
+  const sendToCode = handoffMenu(intent => window.dispatchEvent(new CustomEvent('chort:send-to-code', { detail: { ids: intent === 'open' && implemented.length ? implemented : ids, intent } })),
+    !ids.length, handoffReach(client.files, client.current ?? '', implemented));
+  const copyAs: MenuItem = { label: 'Copy as', icon: Code, disabled: !single, submenu: [
+    { label: 'JSX', keycap: `⇧${mod}C`, onSelect: () => copyAsJsx(ids[0]) },
+    { label: 'Tailwind', keycap: '⌥T', onSelect: () => copyAsJsx(ids[0], 'tailwind') },
+    { label: 'React style', keycap: '⌥R', onSelect: () => copyAsStyle(ids[0]) },
+    'separator',
+    { label: 'PNG', onSelect: () => copyAsPng(ids[0]) },
+  ] };
+  if (onExport) return <Menu anchor={anchor} label="Layer" onClose={onClose} items={[
+    copyAs,
+    { label: 'Export', icon: Download, keycap: `⇧${mod}E`, disabled: !single, onSelect: onExport },
+    'separator',
+    sendToCode,
+  ]} />;
+  const z = (label: string, Icon: LucideIcon, keycap: string, to: ZOrder): MenuItem => ({ label, icon: Icon, keycap, disabled: !canArrange(doc, ids, to), onSelect: () => arrange(ids, to) });
+  const free = ids.filter(id => doc && !isLocked(doc, id));
+  const items: MenuItem[] = kind === 'layer' ? [
     rename, duplicateItem, 'separator', copyItem, pasteItem, 'separator', groupItem, ungroupItem, 'separator', ...componentItems(doc, ids), sendToCode, hide, lock,
     { label: 'Collapse all', icon: ChevronsDownUp, keycap: '⌥L', onSelect: () => window.dispatchEvent(new Event('chort:collapse-layers')) },
     'separator', ...archiveItems(doc, ids), del,
-  ]} />;
-  const z = (label: string, Icon: LucideIcon, keycap: string, to: ZOrder): MenuItem => ({ label, icon: Icon, keycap, disabled: !canArrange(doc, ids, to), onSelect: () => arrange(ids, to) });
-  return <Menu anchor={anchor} label="Layer" className="menu-wide" onClose={onClose} items={[
-    { label: 'Select layer', icon: Layers, disabled: !doc || !stack.length, submenu: doc ? stack.map(id => ({ label: doc.nodes[id].name, icon: icon(doc, doc.nodes[id]), checked: ids.includes(id), onSelect: () => select([id]) })) : [] },
-    { label: 'Select parent', icon: CornerLeftUp, keycap: 'Esc', disabled: !doc || !parents(doc, ids).length, onSelect: () => selectParent(ids) },
-    { label: 'Select children', icon: CornerDownRight, keycap: '⏎', disabled: !doc || !children(doc, ids).length, onSelect: () => selectChildren(ids) },
-    'separator',
-    copyItem,
-    { label: 'Copy as', icon: Code, disabled: !single, submenu: [
-      { label: 'JSX', keycap: `⇧${mod}C`, onSelect: () => copyAsJsx(ids[0]) },
-      { label: 'Tailwind', keycap: '⌥T', onSelect: () => copyAsJsx(ids[0], 'tailwind') },
-      { label: 'React style', keycap: '⌥R', onSelect: () => copyAsStyle(ids[0]) },
+  ] : [
+    { label: 'Select', icon: Layers, submenu: [
+      { label: 'Parent', icon: CornerLeftUp, keycap: 'Esc', disabled: !doc || !parents(doc, ids).length, onSelect: () => selectParent(ids) },
+      { label: 'Children', icon: CornerDownRight, keycap: '⏎', disabled: !doc || !children(doc, ids).length, onSelect: () => selectChildren(ids) },
       'separator',
-      { label: 'PNG', onSelect: () => copyAsPng(ids[0]) },
+      ...(doc ? stack.map(id => ({ label: doc.nodes[id].name, icon: icon(doc, doc.nodes[id]), checked: ids.includes(id), onSelect: () => select([id]) })) : []),
     ] },
     'separator',
+    copyItem,
+    { ...copyAs, submenu: [...copyAs.submenu!, 'separator', { label: 'Styles', keycap: `⌥${mod}C`, disabled: !free.length, onSelect: () => copyStyles(ids[0]) }] },
     pasteItem,
-    { label: 'Paste on top', icon: ClipboardPlus, keycap: `⇧${mod}V`, disabled: !pasteable, onSelect: () => pasteOnTop(ids) },
-    { label: 'Paste to replace', icon: ClipboardList, keycap: `⇧${mod}R`, disabled: !pasteable, onSelect: () => pasteReplace(ids.filter(id => doc && !isLocked(doc, id))) },
+    { label: 'Paste special', icon: ClipboardPlus, submenu: [
+      { label: 'On top', keycap: `⇧${mod}V`, disabled: !pasteable, onSelect: () => pasteOnTop(ids) },
+      { label: 'To replace', keycap: `⇧${mod}R`, disabled: !pasteable || !free.length, onSelect: () => pasteReplace(free) },
+      { label: 'Styles', keycap: `⌥${mod}V`, disabled: !copiedStyles || !free.length, onSelect: () => pasteStyles(free) },
+    ] },
     duplicateItem,
-    'separator',
-    { label: 'Copy styles', icon: Brush, keycap: `⌥${mod}C`, disabled: !single || !!doc && isLocked(doc, ids[0]), onSelect: () => copyStyles(ids[0]) },
-    { label: 'Paste styles', icon: PaintBucket, keycap: `⌥${mod}V`, disabled: !copiedStyles, onSelect: () => pasteStyles(ids.filter(id => doc && !isLocked(doc, id))) },
     'separator',
     rename,
     { label: 'Edit points', icon: Spline, keycap: '⏎', disabled: !single || !doc || !doc.nodes[ids[0]]?.svg || isLocked(doc, ids[0]) || !editablePath(doc.nodes[ids[0]].svg!),
       onSelect: () => window.dispatchEvent(new CustomEvent('chort:edit-points', { detail: ids[0] })) },
-    { label: 'Frame selection', icon: Frame, keycap: '⇧F', disabled: !canFrame(doc, ids), onSelect: () => frameSelection(ids) },
-    { label: 'Wrap in flex', icon: Columns2, keycap: '⇧A', disabled: !canGroup(doc, ids), onSelect: () => group(ids, true) },
-    { label: 'Remove flex', icon: SquareSplitHorizontal, keycap: '⌥⇧A', disabled: !flexIds(doc, ids).length, onSelect: () => removeFlex(ids) },
-    groupItem, ungroupItem,
-    'separator',
-    z('Bring to front', BringToFront, ']', 'front'), z('Send to back', SendToBack, '[', 'back'),
-    z('Move forward', ArrowUp, `${mod}]`, 'forward'), z('Move backward', ArrowDown, `${mod}[`, 'backward'),
+    { label: 'Arrange', icon: BringToFront, submenu: [
+      z('Bring to front', BringToFront, ']', 'front'), z('Move forward', ArrowUp, `${mod}]`, 'forward'),
+      z('Move backward', ArrowDown, `${mod}[`, 'backward'), z('Send to back', SendToBack, '[', 'back'),
+    ] },
+    { label: 'Group and wrap', icon: Group, submenu: [
+      groupItem, ungroupItem,
+      { label: 'Frame selection', icon: Frame, keycap: '⇧F', disabled: !canFrame(doc, ids), onSelect: () => frameSelection(ids) },
+      { label: 'Wrap in flex', icon: Columns2, keycap: '⇧A', disabled: !canGroup(doc, ids), onSelect: () => group(ids, true) },
+      { label: 'Remove flex', icon: SquareSplitHorizontal, keycap: '⌥⇧A', disabled: !flexIds(doc, ids).length, onSelect: () => removeFlex(ids) },
+    ] },
     'separator',
     ...componentItems(doc, ids),
     hide, lock,
@@ -276,5 +302,6 @@ export function NodeMenu({ anchor, ids, onClose, kind = 'layer', stack = [] }: {
     'separator',
     ...archiveItems(doc, ids),
     del,
-  ]} />;
+  ];
+  return <Menu anchor={anchor} label="Layer" className="menu-wide" onClose={onClose} items={applicable(items)} />;
 }

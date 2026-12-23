@@ -4,7 +4,7 @@ const separator = { type: 'separator' };
 // physical key, so Shift+1 (or ⇧R in text) reaches Chromium even on non-US keyboards.
 const fileItems = [
   ['newFile', 'New File', 'CmdOrCtrl+N'],
-  ['openFile', 'Open…', 'CmdOrCtrl+O'],
+  ['openFile', 'Find File…', 'CmdOrCtrl+O'],
   ['workspace', 'Show Workspace'],
   ['closeTab', 'Close Tab', 'CmdOrCtrl+W', 'KeyW'],
   ['importUrl', 'Import from URL…'],
@@ -73,11 +73,35 @@ export function rendererOwnsShortcut(input, mac = process.platform === 'darwin',
   return rendererShortcuts.has(key);
 }
 
+const BOARD_FRAME = /^http:\/\/127\.0\.0\.1:\d+\/__(?:board|element|component)\/[\w-]+(?:\?.*)?$/;
+
+function isLoopbackHttp(target) {
+  try {
+    const parsed = new URL(target);
+    return parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' && /^\d+$/.test(parsed.port) && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+export function isCodeFrame(target) {
+  try { return new URL(target).pathname === '/code-frame'; } catch { return false; }
+}
+
 export function allowExternalOpen(target, referrerUrl, isAppPage, mainUrl = '') {
   if (isAppPage(target)) return false;
-  if (referrerUrl) return isAppPage(referrerUrl) && !referrerUrl.includes('/code-frame');
+  if (referrerUrl) return isAppPage(referrerUrl) && !isCodeFrame(referrerUrl);
   // Local file:// desktop pages (e.g. crash screen) send no referrer and host no untrusted code iframes.
   return !!mainUrl && mainUrl.startsWith('file:') && isAppPage(mainUrl);
+}
+
+export function allowFrameNavigate(target, { isWrapper = false, parentUrl = '', inCodeFrame = false }, isAppPage) {
+  const isBoard = inCodeFrame || (isAppPage(parentUrl) && isCodeFrame(parentUrl));
+  if (!isWrapper && !isBoard) return true;
+  if (target === 'about:blank') return true;
+  if (isWrapper) return isAppPage(target) || (isLoopbackHttp(target) && BOARD_FRAME.test(target));
+  // Code boards and nested iframes inside /code-frame follow Astro project routes and HMR reloads on their loopback server, never the app origin or external hosts.
+  return isLoopbackHttp(target) && !isAppPage(target);
 }
 
 // Only bounded display data crosses IPC. Recent IDs are echoed to the renderer, never opened as disk paths.

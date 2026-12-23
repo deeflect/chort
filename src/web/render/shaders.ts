@@ -98,7 +98,30 @@ const KINDS: Record<Shader['kind'], string> = {
 
 const VERTEX = 'attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }';
 
-type Entry = { el: HTMLElement; canvas: HTMLCanvasElement; shader: Shader; observer: ResizeObserver; phase: number };
+type Entry = {
+  el: HTMLElement;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D | null;
+  shader: Shader;
+  colors: Float32Array;
+  opaque: boolean;
+  width: number;
+  height: number;
+  observer: ResizeObserver;
+  phase: number;
+};
+
+function packColors(colors: string[], out: Float32Array): boolean {
+  out.fill(0);
+  let opaque = true;
+  for (let i = 0; i < colors.length; i++) {
+    const [r, g, b, a] = hexToLinear(colors[i]);
+    const at = i * 4;
+    out[at] = r * a; out[at + 1] = g * a; out[at + 2] = b * a; out[at + 3] = a;
+    if (a < 1) opaque = false;
+  }
+  return opaque;
+}
 
 // One WebGL context per Renderer draws every shader node; each node blits into its own 2D canvas.
 export class ShaderPainter {
@@ -109,14 +132,18 @@ export class ShaderPainter {
   private failed = false; // no usable context at all
   private broken = new Set<Shader['kind']>(); // kinds whose program failed; they fall back alone
   private programs = new Map<Shader['kind'], { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null> }>();
+  private activeProgram: WebGLProgram | null = null;
+  private maxRenderbuffer = 8192;
   private frozen: number | null = null;
   private ratio: number | null = null;
+  private zoom = 1;
+  private paused = false;
   private frame = 0;
   private last = 0;
   private listening = false;
   private visible = () => { if (!document.hidden) this.loop(); };
-  private onContextLost = (event: Event) => { event.preventDefault(); this.gl = null; this.failed = true; this.programs.clear(); this.drawAll(); };
-  private onContextRestored = () => { this.failed = false; this.gl = null; this.programs.clear(); this.broken.clear(); this.drawAll(); this.loop(); };
+  private onContextLost = (event: Event) => { event.preventDefault(); this.gl = null; this.activeProgram = null; this.failed = true; this.programs.clear(); this.drawAll(); };
+  private onContextRestored = () => { this.failed = false; this.gl = null; this.activeProgram = null; this.programs.clear(); this.broken.clear(); this.drawAll(); this.loop(); };
   private offscreen = new Set<Element>();
   private viewport = new IntersectionObserver(records => {
     for (const record of records) if (record.isIntersecting) this.offscreen.delete(record.target); else this.offscreen.add(record.target);
@@ -143,18 +170,31 @@ export class ShaderPainter {
       const canvas = document.createElement('canvas');
       canvas.setAttribute('aria-hidden', 'true');
       canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;z-index:-1;border-radius:inherit;pointer-events:none;display:block';
-      const observer = new ResizeObserver(() => this.draw(id));
+      const colors = new Float32Array(16);
+      const shader = clampShader(value);
+      const observer = new ResizeObserver(() => {
+        const current = this.entries.get(id);
+        if (!current) return;
+        current.width = el.clientWidth;
+        current.height = el.clientHeight;
+        this.draw(id);
+      });
       observer.observe(el);
       this.viewport.observe(el);
-      entry = { el, canvas, shader: clampShader(value), observer, phase: 0 };
+      entry = { el, canvas, ctx: canvas.getContext('2d'), shader, colors, opaque: true, width: 0, height: 0, observer, phase: 0 };
       this.entries.set(id, entry);
     }
     entry.shader = clampShader(value);
+    entry.opaque = packColors(entry.shader.colors, entry.colors);
     // Renderer-internal: a stacking context so z-index:-1 stays above the frame's own background, and a containing block for inset:0.
     el.style.isolation = 'isolate';
     if (!el.style.position || el.style.position === 'static') el.style.position = 'relative';
     if (el.firstChild !== entry.canvas) el.prepend(entry.canvas);
-    if (el.isConnected) this.draw(id);
+    if (el.isConnected) {
+      entry.width = el.clientWidth;
+      entry.height = el.clientHeight;
+      this.draw(id);
+    }
     this.loop();
   }
 
@@ -188,6 +228,7 @@ export class ShaderPainter {
       this.contextCanvas = null;
     }
     this.gl = null;
+    this.activeProgram = null;
     this.programs.clear();
   }
 
@@ -197,21 +238,46 @@ export class ShaderPainter {
     this.loop();
   }
 
+  // Editor camera hint: pauses animation ticks while panning/zooming and adapts backing resolution to zoom on settle.
+  setCamera(zoom: number, moving: boolean): void {
+    if (!this.editor) return;
+    if (Number.isFinite(zoom) && zoom > 0) this.zoom = zoom;
+    const wasPaused = this.paused;
+    this.paused = moving;
+    if (moving) {
+      if (this.frame) { cancelAnimationFrame(this.frame); this.frame = 0; }
+      return;
+    }
+    const dpr = this.effectiveRatio();
+    for (const [id, entry] of this.entries) {
+      if (this.offscreen.has(entry.el) || !entry.width || !entry.height) continue;
+      const [w, h] = backingSize(entry.width, entry.height, dpr, 1024);
+      if (entry.canvas.width !== w || entry.canvas.height !== h) this.draw(id);
+    }
+    if (wasPaused) this.loop();
+  }
+
   // Synchronous redraw of every node (exports); `ratio` overrides devicePixelRatio for the backing size.
   // Returns the kinds drawn as the gradient fallback among shaders that paint into `within` (inside it or behind it).
   drawAll(ratio?: number, within?: Element): Shader['kind'][] {
     if (ratio !== undefined) this.ratio = Number.isFinite(ratio) && ratio > 0 ? Math.min(ratio, 8) : null;
     const fallback = new Set<Shader['kind']>();
-    for (const [id, entry] of this.entries) if (this.draw(id) && within && (within.contains(entry.el) || entry.el.contains(within))) fallback.add(entry.shader.kind);
+    for (const [id, entry] of this.entries) if (this.draw(id, true) && within && (within.contains(entry.el) || entry.el.contains(within))) fallback.add(entry.shader.kind);
     return [...fallback];
   }
 
+  private effectiveRatio(): number {
+    if (this.ratio !== null) return this.ratio;
+    const dpr = window.devicePixelRatio ?? 1;
+    return this.editor ? Math.min(dpr, Math.max(0.25, dpr * this.zoom)) : dpr;
+  }
+
   private loop(): void {
-    if (!this.editor || this.frame || this.failed || this.frozen !== null || document.hidden || ![...this.entries.values()].some(entry => this.animates(entry))) return;
+    if (!this.editor || this.frame || this.failed || this.paused || this.frozen !== null || document.hidden || ![...this.entries.values()].some(entry => this.animates(entry))) return;
     this.last = performance.now();
     const tick = (now: number) => {
       this.frame = 0;
-      if (!this.editor || this.failed || this.frozen !== null || document.hidden) return;
+      if (!this.editor || this.failed || this.paused || this.frozen !== null || document.hidden) return;
       const dt = Math.min(0.1, (now - this.last) / 1000);
       this.last = now;
       let moving = false;
@@ -225,28 +291,39 @@ export class ShaderPainter {
   private animates(entry: Entry): boolean { return entry.shader.speed > 0 && !this.broken.has(entry.shader.kind) && !this.offscreen.has(entry.el); }
 
   // True when it drew the gradient fallback.
-  private draw(id: string): boolean {
+  private draw(id: string, measure = false): boolean {
     const entry = this.entries.get(id);
     if (!entry) return false;
     const { el, canvas, shader } = entry;
-    const width = el.clientWidth, height = el.clientHeight;
+    if (measure || !entry.width || !entry.height) {
+      entry.width = el.clientWidth;
+      entry.height = el.clientHeight;
+    }
+    const width = entry.width, height = entry.height;
     if (!width || !height) return false;
     const gl = this.context();
     // The canvas CSS stretches the clamped backing store over the node, so a capped capture still covers it.
-    const [w, h] = backingSize(width, height, this.ratio ?? window.devicePixelRatio ?? 1, this.editor ? 1024 : Math.min(8192, gl?.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 8192));
+    const [w, h] = backingSize(width, height, this.effectiveRatio(), this.editor ? 1024 : this.maxRenderbuffer);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-    const ctx = canvas.getContext('2d');
+    const ctx = entry.ctx ?? (entry.ctx = canvas.getContext('2d'));
     if (!ctx) return false;
     const time = this.frozen !== null ? this.frozen * shader.speed : this.editor ? entry.phase : 0;
-    if (!gl || !this.render(gl, shader, w, h, time)) { this.fallback(ctx, shader, w, h); return true; }
-    ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(gl.canvas as HTMLCanvasElement, 0, gl.drawingBufferHeight - h, w, h, 0, 0, w, h);
+    if (!gl || !this.render(gl, entry, w, h, time)) { this.fallback(ctx, shader, w, h); return true; }
+    if (entry.opaque) {
+      ctx.globalCompositeOperation = 'copy';
+      ctx.drawImage(gl.canvas as HTMLCanvasElement, 0, gl.drawingBufferHeight - h, w, h, 0, 0, w, h);
+    } else {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(gl.canvas as HTMLCanvasElement, 0, gl.drawingBufferHeight - h, w, h, 0, 0, w, h);
+    }
     return false;
   }
 
   private fallback(ctx: CanvasRenderingContext2D, shader: Shader, w: number, h: number): void {
     const gradient = ctx.createLinearGradient(0, 0, w, h);
     shader.colors.forEach((color, i) => gradient.addColorStop(i / (shader.colors.length - 1), color));
+    ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, w, h);
@@ -267,6 +344,10 @@ export class ShaderPainter {
       const buffer = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      this.maxRenderbuffer = Math.min(8192, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 8192);
+      this.activeProgram = null;
       this.gl = gl;
     } catch { this.failed = true; }
     return this.gl;
@@ -294,20 +375,20 @@ export class ShaderPainter {
     return entry;
   }
 
-  private render(gl: WebGLRenderingContext, shader: Shader, w: number, h: number, time: number): boolean {
+  private render(gl: WebGLRenderingContext, entry: Entry, w: number, h: number, time: number): boolean {
     if (gl.isContextLost()) return false;
+    const { shader } = entry;
     const program = this.program(gl, shader.kind);
     if (!program) return false;
     const canvas = gl.canvas as HTMLCanvasElement;
     // Grow-only so many sizes share one backing store; each draw uses the bottom-left w×h.
     if (canvas.width < w || canvas.height < h) { canvas.width = Math.max(canvas.width, w); canvas.height = Math.max(canvas.height, h); }
     gl.viewport(0, 0, w, h);
-    gl.useProgram(program.program);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    const colors = new Float32Array(16);
-    shader.colors.forEach((hex, i) => { const [r, g, b, a] = hexToLinear(hex); colors.set([r * a, g * a, b * a, a], i * 4); });
-    gl.uniform4fv(program.uniforms.u_colors, colors);
+    if (this.activeProgram !== program.program) {
+      gl.useProgram(program.program);
+      this.activeProgram = program.program;
+    }
+    gl.uniform4fv(program.uniforms.u_colors, entry.colors);
     gl.uniform1i(program.uniforms.u_count, shader.colors.length);
     gl.uniform1f(program.uniforms.u_time, time);
     gl.uniform2f(program.uniforms.u_resolution, w, h);

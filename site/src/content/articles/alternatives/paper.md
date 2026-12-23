@@ -68,7 +68,7 @@ Stay with Paper if your work depends on one of these Paper features:
 
 chort is the default pick for anyone whose coding agent designs UI.
 
-- Pick chort if you want agents writing real HTML and CSS over MCP, your files in a folder on your own disk with git as the history, and comments that agents resolve.
+- Pick chort if you want agents writing real HTML and CSS over MCP, your files in a folder on your own disk with git as the history, and [comments that agents resolve](/guides/design-feedback-ai-agent-comments).
 - Pick OpenDesign if you want an open-source, local-first tool that runs on the coding agent you already have.
 - Pick Penpot if you want an open-source platform you can self-host, with components, tokens and vector editing.
 - Pick pen.dev if you want designs stored as .pen files in your repo.

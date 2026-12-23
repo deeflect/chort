@@ -192,6 +192,12 @@ describe('browser worker', () => {
     expect(result.nodes.map(node => [node.type, node.name])).toEqual([['frame', 'Frame'], ['text', expect.any(String)]]);
   });
 
+  it('allows multiple roots when replacing the children of a frame', async () => {
+    const result = await page.evaluate(() => window.chortWorker.normalize('<p>First</p><p>Second</p>', {parent:'frame',mode:'replace'}));
+    expect(result.nodes).toHaveLength(2);
+    expect(result.warnings).toEqual([]);
+  });
+
   it('names layers from layer-name, falling back to data-name', async () => {
     const result = await page.evaluate(() => window.chortWorker.normalize('<div data-name="Hero"><div style="width:4px"></div></div><div layer-name="Footer" data-name="Ignored"><div style="width:4px"></div></div><svg data-name="Logo" viewBox="0 0 1 1"></svg>', { parent: 'p', mode: 'insert-children' }));
     expect(result.nodes.map(node => node.name)).toEqual(['Hero', 'Footer', 'Logo']);
@@ -350,6 +356,17 @@ describe('browser worker', () => {
       return window.chortWorker.check('a', { t: ['.SF NS'] }).issues.some(issue => issue.rule === 'missing-font');
     }));
     expect(results).toEqual([false, false, false, true]);
+  });
+
+  it('marks an empty platform font list as unverified instead of an empty fallback', async () => {
+    const issues = await page.evaluate(() => {
+      window.chortWorker.mount({ schema: 2, nextId: 3, pages: { p: { id: 'p', name: 'P', order: 'a', background: '#fff' } }, dividers: {}, tokenMeta: {}, tokens: {}, comments: {}, nodes: {
+        a: { id: 'a', type: 'frame', name: 'A', parent: 'p', order: 'a', styles: [['width', '200px'], ['height', '60px']] },
+        t: { id: 't', type: 'text', name: 'T', parent: 'a', order: 'a', styles: [['font-family', 'Inter'], ['font-size', '16px'], ['color', '#000']], text: '<span>Label</span>' },
+      } } as any);
+      return window.chortWorker.check('a', { t: [] }).issues.filter(issue => issue.rule === 'missing-font');
+    });
+    expect(issues).toEqual([{ rule: 'missing-font', nodeId: 't', message: 'Inter is unverified: the browser reported no rendered font for this text', status: 'unchecked' }]);
   });
 
   it('skips hidden layers and the right edge of left-aligned text', async () => {

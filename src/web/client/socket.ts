@@ -50,6 +50,7 @@ export class ClientSocket {
 
   onMessage(callback: (message: ServerMessage) => void): () => void { this.callbacks.add(callback); return () => this.callbacks.delete(callback); }
   onStatus(callback: (connected: boolean, error?: string) => void): () => void { this.statusCallbacks.add(callback); return () => this.statusCallbacks.delete(callback); }
+  watching(file: string): boolean { return this.watched.has(file); }
   watch(file: string): void { this.watched.add(file); this.send({ type: 'watch', file }); }
   unwatch(file: string): void { this.watched.delete(file); this.send({ type: 'unwatch', file }); }
   focus(file: string | null, page: string | null = null): void { this.focusFile = file; this.focusPage = page; this.send({ type: 'focus', file, page }); }
@@ -58,7 +59,7 @@ export class ClientSocket {
   redo(file: string): void { this.send({ type: 'redo', file }); }
   undoTurn(file: string): void { this.send({ type: 'undoTurn', file }); }
   restore(file: string, turnId: string): void { this.send({ type: 'restore', file, turnId }); }
-  stop(file: string, actorId: string): void { this.send({ type: 'stop', file, actorId }); }
+  stop(file: string, actorId: string, turnId?: string): void { this.send({ type: 'stop', file, actorId, ...(turnId ? { turnId } : {}) }); }
   retrySave(file: string): void { this.send({ type: 'retrySave', file }); }
 
   op(file: string, operation: Operation, onNotices?: (notices: Notice[]) => void): Promise<string[]> {

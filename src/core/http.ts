@@ -9,6 +9,7 @@ import { appRoot } from './root.ts';
 import { MAX_MESSAGE_BYTES } from '../shared/config.ts';
 import { assetLimit, isSupportedMediaMime } from './assets.ts';
 import { MCP_PATHS } from './agents.ts';
+import { errorText } from './tools/contract.ts';
 
 type Api = (method: string, args: unknown, signal?: AbortSignal) => Promise<{ body: unknown; mime?: string }>;
 type Bytes = { bytes: Uint8Array; mime: string };
@@ -116,6 +117,16 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
           const chunks: Buffer[] = []; let size = 0;
           for await (const chunk of req) { size += chunk.length; if (size > MAX_MESSAGE_BYTES) throw Error('Request too large'); chunks.push(chunk); }
           const args = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          // Running a project's config, Astro preview, or setup-open is granted from the app's own page only, never by a local tool or agent.
+          if (req.headers.origin === undefined && (
+            method === 'code/setup-open' ||
+            (method === 'code/trust' && (args?.project === true || args?.astro === true)) ||
+            (method === 'code/project-mode' && args?.project === true)
+          )) {
+            res.writeHead(403, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Grant project execution in the Chort window' }));
+            return;
+          }
           const ac = new AbortController();
           const onClose = () => { if (!res.writableEnded) ac.abort(Error('Client disconnected')); };
           res.on('close', onClose);
@@ -128,14 +139,8 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
           } finally { res.off('close', onClose); }
         } catch (error) {
           if (!res.writableEnded) {
-            const issues = error && typeof error === 'object' && 'issues' in error && Array.isArray((error as { issues: unknown }).issues)
-              ? (error as { issues: { path?: unknown[]; message?: string }[] }).issues
-              : null;
-            const message = issues?.length
-              ? 'Invalid request: ' + issues.map(i => `${i.path?.length ? i.path.join('.') + ': ' : ''}${i.message ?? 'Invalid value'}`).join('; ')
-              : (error as Error).message;
             res.writeHead(400, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ error: message }));
+            res.end(JSON.stringify({ error: errorText(error) }));
           }
         }
       })();

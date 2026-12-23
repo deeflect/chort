@@ -29,7 +29,7 @@ export function Footer({ home = false }: { home?: boolean }) {
     <div className="footer-row" data-land="footer">
       <div className="footer-who">
         {home ? <div className="footer-brand">{brand}</div> : <a className="footer-brand" href="/">{brand}</a>}
-        <span className="footer-by">Made by <a className="footer-dee" href={links.author} target="_blank" rel="noreferrer">Dee<ArrowUpRight size={12} strokeWidth={1.5} aria-hidden /></a></span>
+        <span className="footer-by">Made by <a className="footer-dee" href={links.author} target="_blank" rel="author noopener">Dee Kargaev<ArrowUpRight size={12} strokeWidth={1.5} aria-hidden /></a> · open to contracts</span>
       </div>
       <nav className="footer-nav" aria-label="Footer">
         <a className="footer-link" href={links.repo} target="_blank" rel="noreferrer"><GitHubMark size={14} />GitHub</a>

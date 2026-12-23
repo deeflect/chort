@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Pause, Play, RotateCcw, type LucideIcon } from 'lucide-react';
-import { Button, Checkbox, Field, Segmented, TextArea } from '../ui/controls.tsx';
+import type { LucideIcon } from 'lucide-react';
+import { Checkbox, Field, TextArea } from '../ui/controls.tsx';
 import type { Pick } from './model.ts';
 import type { ProjectState } from './useProject.ts';
 
@@ -97,7 +97,7 @@ export function StyleField({
   const leadNode = lead ? (
     <span className="ins-lead" onPointerDown={scrub}>
       {typeof lead === 'string' ? (
-        <span className="mono ins-letter" aria-hidden>
+        <span className="ins-letter" aria-hidden>
           {lead}
         </span>
       ) : (
@@ -115,7 +115,7 @@ export function StyleField({
       placeholder={placeholder}
       lead={leadNode}
       trailing={trailing}
-      className={`field-row ins-field mono ${className}`}
+      className={`field-row ins-field ${className}`}
       value={draft ?? shown}
       disabled={disabled}
       onFocus={(e) => {
@@ -183,44 +183,9 @@ export function LiteralTextEditor({ pick, state }: { pick: Pick; state: ProjectS
   );
 }
 
-export type PlaybackControls = {
-  live: boolean;
-  canReplay: boolean;
-  paused: boolean;
-  speed: number;
-  reducedMotion: boolean;
-  onReplay: () => void;
-  onPause: () => void;
-  onSpeed: (next: number) => void;
-  onReducedMotion: (next: boolean) => void;
-};
+export type PlaybackControls = { live: boolean; reducedMotion: boolean; onReducedMotion: (next: boolean) => void };
 
+// Replay, pause and speed live in the canvas playback bar, shown while Play is on.
 export function MotionBar({ playback }: { playback: PlaybackControls }) {
-  return (
-    <div className="ins-stack">
-      <div className="ins-grid">
-        <Button className="code-motion-btn" icon={RotateCcw} disabled={!playback.canReplay} onClick={playback.onReplay}>
-          Replay
-        </Button>
-        <Button className="code-motion-btn" icon={playback.paused ? Play : Pause} disabled={!playback.live} onClick={playback.onPause}>
-          {playback.paused ? 'Resume' : 'Pause'}
-        </Button>
-      </div>
-      <Segmented
-        row
-        fill
-        label="Playback speed"
-        className="code-speed-row"
-        value={String(playback.speed)}
-        onChange={(v) => playback.onSpeed(Number(v))}
-        options={[
-          { value: '1', label: '1×' },
-          { value: '0.5', label: '0.5×' },
-          { value: '0.25', label: '0.25×' },
-          { value: '0.1', label: '0.1×' },
-        ]}
-      />
-      <Checkbox label="Reduced motion" checked={playback.reducedMotion} disabled={!playback.live} onChange={playback.onReducedMotion} />
-    </div>
-  );
+  return <Checkbox label="Reduced motion" checked={playback.reducedMotion} disabled={!playback.live} onChange={playback.onReducedMotion} />;
 }

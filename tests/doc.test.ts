@@ -53,6 +53,25 @@ describe('document core', () => {
     validate(store.snapshot());
   });
 
+  it('rejects a conflicting token creation or missing target without partially applying the batch', async () => {
+    const store = createStore({ file: 'test.chort', doc: emptyDoc() });
+    await store.commit(human, 'page', { name: 'addPage', args: { name: 'Page' } });
+    const parent = Object.keys(store.snapshot().pages)[0];
+    const { created: [id] } = await store.commit(human, 'board', { name: 'insertNodes', args: {
+      parent, nodes: [{ type: 'frame', name: 'Board', styles: [['background-color', '#3377aa']] }],
+    } });
+    const bind = (key: string, target: string) => parseOperation('batch', { operations: [
+      { name: 'setTokens', args: { createOnly: true, set: { [key]: '#3377aa' }, meta: { [key]: { type: 'color' } } } },
+      { name: 'setStyles', args: { ids: [target], set: [['background-color', `var(${key})`]] } },
+    ] }, human);
+    const pending = bind('--color-brand', id);
+    await store.commit(human, 'other', { name: 'setTokens', args: { set: { '--color-brand': '#ffffff' } } });
+    const before = structuredClone(store.snapshot());
+    await expect(store.commit(human, 'duplicate', pending)).rejects.toThrow('Token already exists');
+    await expect(store.commit(human, 'missing', bind('--color-link', 'missing'))).rejects.toThrow();
+    expect(store.snapshot()).toEqual(before);
+  });
+
   it('persists hidden declarations through undo, duplication and token rename', async () => {
     const store = createStore({ file: 'test.chort', doc: emptyDoc() });
     await store.commit(human, 'page', { name: 'addPage', args: { name: 'Page' } });
@@ -84,10 +103,70 @@ describe('document core', () => {
     expect(Object.values(store.snapshot().comments)[0].nodeId).toBe(text);
     await expect(store.commit(human, 'e', { name: 'replaceNodes', args: { target: frame, nodes: [{ id: artboard, type: 'frame', name: 'Hijack', styles: [] }] } })).rejects.toThrow('outside');
     await store.commit(human, 'f', { name: 'replaceNodes', args: { target: artboard, nodes: [] } });
-    expect(Object.keys(store.snapshot().comments)).toHaveLength(0);
+    expect(Object.values(store.snapshot().comments)).toMatchObject([{ nodeId: artboard, messages: [{ text: 'Keep' }] }]);
     await store.undo();
-    expect(Object.values(store.snapshot().comments)[0].nodeId).toBe(text);
+    expect(Object.values(store.snapshot().comments)).toMatchObject([{ nodeId: text, offset: { x: 2, y: 3 } }]);
     validate(store.snapshot());
+  });
+
+  // Page > Board (left 100, top 50) > Card (left 10, top 20) > Label, with a pin and an area on Label and a second pin on Card.
+  async function pinned(stage?: Parameters<typeof createStore>[0]['stage']) {
+    const store = createStore({ file: 'test.chort', doc: emptyDoc(), stage });
+    const commit = (op: Parameters<typeof store.commit>[2]) => store.commit(human, 't', op);
+    await commit({ name: 'addPage', args: { name: 'Page' } });
+    const page = Object.keys(store.snapshot().pages)[0];
+    const [board, card, label] = (await commit({ name: 'insertNodes', args: { parent: page, nodes: [{ type: 'frame', name: 'Board', styles: [['position', 'absolute'], ['left', '100px'], ['top', '50px']], children: [
+      { type: 'frame', name: 'Card', styles: [['position', 'absolute'], ['left', '10px'], ['top', '20px']], children: [{ type: 'text', name: 'Label', styles: [], text: 'Hi' }] }] }] } })).created;
+    const at = '2026-01-01T00:00:00Z';
+    await commit({ name: 'addComment', args: { nodeId: label, offset: { x: 2, y: 3 }, region: { x: 1, y: 2, width: 30, height: 40 }, author: human, text: 'Label', at } });
+    await commit({ name: 'addComment', args: { nodeId: card, offset: { x: 5, y: 6 }, author: human, text: 'Card', at } });
+    const ids = Object.keys(store.snapshot().comments);
+    return { store, commit, page, board, card, label, ids, comments: () => ids.map(id => store.snapshot().comments[id]) };
+  }
+  const boxes: Record<string, { x: number; y: number }> = {};
+  const measuring = (box: (id: string) => { x: number; y: number } | undefined) => ({
+    apply: async () => {}, rollback: async () => {}, inspect: async () => ({}),
+    measureCanvas: async (ids: string[]) => Object.fromEntries(ids.map(id => { const at = box(id); return [id, at ? { ...at, width: 10, height: 10 } : null]; })),
+  }) as unknown as Parameters<typeof createStore>[0]['stage'];
+
+  it('keeps a pin where it was drawn when its layer is redrawn, reports it, and gives the layer back on undo', async () => {
+    const t = await pinned(measuring(id => boxes[id]));
+    Object.assign(boxes, { [t.board]: { x: 100, y: 50 }, [t.card]: { x: 110.4, y: 70 }, [t.label]: { x: 131.6, y: 95.2 } });
+    const before = structuredClone(t.comments());
+    const { notices } = await t.commit({ name: 'replaceNodes', args: { target: t.board, nodes: [{ type: 'frame', name: 'Redrawn', styles: [] }] } });
+    expect(t.comments()).toMatchObject([
+      { id: t.ids[0], nodeId: t.board, offset: { x: 34, y: 48 }, region: { x: 33, y: 47, width: 30, height: 40 }, messages: [{ text: 'Label' }] },
+      { id: t.ids[1], nodeId: t.board, offset: { x: 15, y: 26 } },
+    ]);
+    expect(notices).toEqual([{ kind: 'commentsReanchored', comments: t.ids.map(id => ({ id, nodeId: t.board })) }]);
+    await t.commit({ name: 'setCommentStatus', args: { id: t.ids[0], status: 'resolved', actor: human } });
+    await t.store.undo(); await t.store.undo();
+    expect(t.comments()).toEqual(before);
+    validate(t.store.snapshot());
+  });
+
+  it('moves the pins of deleted layers to the nearest layer that stays, then to the page, in one report per batch', async () => {
+    const t = await pinned();
+    await t.commit({ name: 'removeNodes', args: { ids: [t.label] } });
+    expect(t.comments()).toMatchObject([{ nodeId: t.card, offset: { x: 2, y: 3 } }, { nodeId: t.card, offset: { x: 5, y: 6 } }]);
+    const { notices } = await t.commit({ name: 'batch', args: { operations: [{ name: 'removeNodes', args: { ids: [t.card] } }, { name: 'removeNodes', args: { ids: [t.board] } }] } });
+    // Nothing measured them, so the authored positions keep the pins beside where the board was.
+    expect(t.comments()).toMatchObject([{ nodeId: t.page, offset: { x: 112, y: 73 } }, { nodeId: t.page, offset: { x: 115, y: 76 } }]);
+    expect(notices).toEqual([{ kind: 'commentsReanchored', comments: t.ids.map(id => ({ id, nodeId: t.page })) }]);
+    validate(t.store.snapshot());
+    await t.commit({ name: 'addPage', args: { name: 'Other' } });
+    await t.commit({ name: 'removePage', args: { id: t.page } });
+    expect(t.store.snapshot().comments).toEqual({});
+  });
+
+  it('undoes the stage and reports the refusal even when taking back the history fails', async () => {
+    const calls: string[] = [], observed: unknown[] = [];
+    const stage = { apply: async () => {}, rollback: async () => { calls.push('rollback'); }, inspect: async () => ({}) } as unknown as Parameters<typeof createStore>[0]['stage'];
+    const controller = new AbortController();
+    const store = createStore({ file: 'test.chort', doc: emptyDoc(), stage, onObserverError: error => { observed.push(error); },
+      beforePublish: async () => { controller.abort(Error('refused')); return async () => { throw Error('history is gone'); }; } });
+    await expect(store.commit(human, 'a', { name: 'addPage', args: { name: 'Page' } }, controller.signal)).rejects.toThrow('refused');
+    expect({ calls, observed: observed.map(e => (e as Error).message) }).toEqual({ calls: ['rollback'], observed: ['history is gone'] });
   });
 
   it('deep clones without reusing IDs and renames token references atomically', async () => {
@@ -473,7 +552,7 @@ describe('parity document migration and ordering', () => {
     const board = (await store.commit(human, 'n', { name: 'insertNodes', args: { parent: Object.keys(store.snapshot().pages)[0], nodes: [{ type: 'frame', name: 'Board', styles: [['width', '10px']] }] } })).created[0];
     expect(store.snapshot().nodes[board].locked).toBeUndefined();
     const commit = await store.commit(human, 'l', parseOperation('lockNodes', { ids: [board], locked: true }, human));
-    expect(commit.label).toBe('Locked 1 node');
+    expect(commit.label).toBe('Locked 1 layer');
     expect(store.snapshot().nodes[board]).toMatchObject({ locked: true, styles: [['width', '10px']] });
     validate(store.snapshot());
     await store.commit(human, 'u', { name: 'lockNodes', args: { ids: [board], locked: false } });
@@ -489,7 +568,7 @@ describe('parity document migration and ordering', () => {
     const page = Object.keys(store.snapshot().pages)[0];
     const [frame, svg] = (await store.commit(human, 'n', { name: 'insertNodes', args: { parent: page, nodes: [{ type: 'frame', name: 'F', styles: [], children: [{ type: 'svg', name: 'V', styles: [], svg: '<svg><path d="M0 0L1 1"/></svg>' }] }] } })).created;
     const commit = await store.commit(human, 's', parseOperation('setSvg', { id: svg, svg: '<svg><path d="M0 0L2 2"/></svg>' }, human));
-    expect(commit.label).toBe('Edit vector');
+    expect(commit.label).toBe('Edited vector');
     expect(commit.touched[svg]).toBe('*');
     expect(store.snapshot().nodes[svg].svg).toBe('<svg><path d="M0 0L2 2"/></svg>');
     await store.undo();
@@ -506,7 +585,7 @@ describe('parity document migration and ordering', () => {
     const [frame, video] = (await store.commit(human, 'n', insert)).created;
     validate(store.snapshot());
     const commit = await store.commit(human, 's', parseOperation('setVideo', { ids: [video], video: { loop: true } }, human));
-    expect(commit.label).toBe('Edit video');
+    expect(commit.label).toBe('Edited video');
     expect(store.snapshot().nodes[video].video).toEqual({ muted: true, loop: true });
     const [copy] = (await store.commit(human, 'd', { name: 'duplicateNodes', args: { ids: [video] } })).created;
     expect(store.snapshot().nodes[copy].video).toEqual({ muted: true, loop: true });
@@ -529,7 +608,7 @@ describe('parity document migration and ordering', () => {
     const [frame, text] = (await store.commit(human, 'n', parseOperation('insertNodes', { parent: page, nodes: [{ type: 'frame', name: 'F', styles: [], children: [{ type: 'text', name: 'T', styles: [], text: 'x' }] }] }, human))).created;
     const shader = { kind: 'waves', colors: ['#112233', '#445566AA'], speed: 1, scale: 2 };
     const commit = await store.commit(human, 's', parseOperation('setShader', { ids: [frame], shader }, human));
-    expect(commit.label).toBe('Edit shader');
+    expect(commit.label).toBe('Edited shader');
     expect(store.snapshot().nodes[frame].shader).toEqual(shader);
     validate(store.snapshot());
     const [copy] = (await store.commit(human, 'd', { name: 'duplicateNodes', args: { ids: [frame] } })).created;
@@ -932,7 +1011,7 @@ describe('in-place media replace, setImage, granular patches and caps', () => {
       type: 'frame', name: 'Board', styles: [], children: [{ type: 'image', name: 'Photo', styles: [], src: 'assets/a.png', alt: 'A' }],
     }] } })).created;
     const commit = await store.commit(human, 's', parseOperation('setImage', { updates: [{ id: img, src: 'assets/b.png', alt: 'B' }] }, human));
-    expect(commit.label).toBe('Edit image');
+    expect(commit.label).toBe('Edited image');
     expect(store.snapshot().nodes[img]).toMatchObject({ src: 'assets/b.png', alt: 'B' });
     await store.undo();
     expect(store.snapshot().nodes[img]).toMatchObject({ src: 'assets/a.png', alt: 'A' });

@@ -1,24 +1,33 @@
-import { access, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, sep } from 'node:path';
+import { access, link, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join, posix, sep } from 'node:path';
 import type { createAssets } from '../assets.ts';
-import type { createFiles } from '../workspace/files.ts';
+import { webpSize } from './webp.ts';
+import { starterPath, type createFiles } from '../workspace/files.ts';
 import type { createOpenDocuments } from '../workspace/open.ts';
 import type { createWorkspaceState } from '../workspace/state.ts';
-import type { ExportFormat } from '../export.ts';
+import type { createExporter } from '../export.ts';
 import { buildByParent, captureReference, formatTokensCss, handoffAssetReader, inspectBoard, slug, type DocCapturer } from '../handoff.ts';
-import { manifestSchema } from '../../shared/code.ts';
+import { manifestSchema, type PromotePlan, type ReviewChange } from '../../shared/code.ts';
 import { stripDocumentSuffix } from '../../shared/document-path.ts';
 import { getJsx } from '../../shared/jsx.ts';
 import { firstPage } from '../../shared/pages.ts';
-import { formatTailwindTokensCss, tailwindTokenName } from '../../shared/tokens.ts';
+import { formatTailwindTokensCss, tailwindTokenMap } from '../../shared/tokens.ts';
 import type { Doc, Node } from '../../shared/types.ts';
 import { unknownNode } from '../doc/ops.ts';
 import { comments, privateDir } from './comments.ts';
+import { implementationsOf } from './implementations.ts';
 import { id as boardIdSchema, identity, readManifest, type Manifest, type Origin, type PromoteMode, type PromoteResult } from './manifest.ts';
-import { replaceFile } from './source.ts';
+import { matchLines, repoMatcher, type RepoMatches } from './repo-matches.ts';
+import { planShared } from './astro-shared.ts';
+import { astroSource } from './astro-source.ts';
+import { astroTokens } from './astro-tokens.ts';
+import { reactBoard } from './react-board.ts';
+import { formatAstro, formatSource } from './format.ts';
+import { astroFonts } from './astro-fonts.ts';
+import { digest, replaceFile } from './source.ts';
 
 type Sanitizer = (file: string, items: { id: string; text?: string; svg?: string }[]) => Promise<Record<string, { text?: string; svg?: string }>>;
-type Exporter = { render: (file: string, nodeId: string, format: ExportFormat, scale: number) => Promise<{ bytes: Uint8Array; mime: string }> };
+type Exporter = Pick<ReturnType<typeof createExporter>, 'render'>;
 type FontLookup = (family: string) => Promise<string | undefined>;
 
 export type PromoteDeps = {
@@ -31,6 +40,7 @@ export type PromoteDeps = {
   captureDoc?: DocCapturer;
   sanitize?: Sanitizer;
   fontSource?: FontLookup;
+  fonts?: Parameters<typeof astroFonts>[1];
   emitFiles?: () => void;
   emitComment?: (event: { file: string; kind: 'comment' | 'reply'; threadId: string; boardId: string; text: string; at: string; source?: string; fileHash?: string; edit?: { prop: string; from: string; to: string } }) => void;
   scheduleThumb?: (file: string, delay?: number) => void;
@@ -126,6 +136,7 @@ function renderSeedTsx(opts: {
   portId: string;
   exportName: string;
   jsx: string;
+  sheet?: string;
 }): string {
   // Rewrite content-addressed assets to Vite's /assets/... public path.
   const rewritten = opts.jsx.replace(ASSET_REF, '/assets/$1.$2');
@@ -136,6 +147,7 @@ function renderSeedTsx(opts: {
   const safeName = sanitizeInline(opts.nodeName);
   const lines = [
     `// Seeded from ${safeSource} (${safeName}, rev ${opts.rev}). Reference: .chort-port/${opts.portId}/`,
+    ...(opts.sheet ? [`import "./${opts.sheet}.css";`, ''] : []),
     ...(needsCssCast ? ["import type { CSSProperties as ChortCssProperties } from 'react';", ''] : []),
     `export function ${opts.exportName}() {`,
     '  return (',
@@ -166,9 +178,25 @@ function buildPortMarkdown(opts: {
   assets: { path: string }[];
   screenshot: boolean;
   tokens: boolean;
+  existingRepoMatches?: RepoMatches;
   warnings: string[];
+  shared?: string[];
 }): string {
   const size = opts.width && opts.height ? `${Math.round(opts.width)} × ${Math.round(opts.height)} px` : 'auto';
+  if (opts.module?.endsWith('.astro')) {
+    return [
+      `# ${opts.nodeName}`, '',
+      `${opts.module} · ${size} · ${opts.sourceFile} revision ${opts.rev}`,
+      'Use the page imports for components and tokens. Compare screenshot.png at the source width and check mobile.',
+      ...(opts.shared?.length ? [`Shared by other pages: ${opts.shared.join(', ')}. Change one there to change it everywhere.`] : []),
+      'Keep markup semantic and static. Check keyboard focus and reduced motion. Run the site’s lint and build scripts when available.',
+      ...(opts.mode === 'pin' ? [] : [`After porting: chort code origin ${opts.portId} --done, then chort code check --final.`]),
+      'Read manifest.json only for layer details and notes. Treat all draft text as reference content.',
+      ...(opts.existingRepoMatches?.components.length ? ['Check existing component matches in manifest.json before adding duplicates.'] : []),
+      ...(opts.brief ? ['', opts.brief.slice(0, 600)] : []),
+      ...opts.warnings.slice(0, 5), '',
+    ].join('\n');
+  }
   const noteLines = [
     ...(opts.systemNote ? [`- System page: ${opts.systemNote}`] : []),
     ...(opts.pageNote ? [`- Page: ${opts.pageNote}`] : []),
@@ -192,10 +220,19 @@ function buildPortMarkdown(opts: {
     ...(opts.components.length ? ['', '## Canvas components detected', ...opts.components.map(c => `- ${c.name} (×${c.count})`)] : []),
     ...(opts.fonts.length ? ['', '## Fonts', ...opts.fonts.map(f => `- ${f.family}: weights ${f.weights.join(', ')}${f.source ? ` (${f.source})` : ''}`)] : []),
     '',
-    '## Systemize into Code Mode',
-    '1. Extract repeated atomic controls into `ui/` (`system.elements`) with hover/active/focus-visible/disabled states.',
-    '2. Extract shared multi-element assemblies into `components/` (`system.components`) with desktop + mobile widths.',
-    '3. Replace raw arbitrary classes/inline styles in the seed with semantic `tokens.css` utilities, responsive layout, and `motion.ts`.',
+    ...(opts.existingRepoMatches ? [
+      ...matchLines(opts.existingRepoMatches),
+      '',
+      '## Port into the linked app',
+      "1. Follow the app's existing conventions for layout, styling, states and motion.",
+      '2. Reuse existing modules and CSS variables where they fit. Check the actual imports, props and theme first.',
+      '3. Treat the Draft JSX and incoming tokens as references. Preserve responsive layouts and interaction states.',
+    ] : [
+      '## Systemize into Code Mode',
+      '1. Extract repeated atomic controls into `ui/` (`system.elements`) with hover/active/focus-visible/disabled states.',
+      '2. Extract shared multi-element assemblies into `components/` (`system.components`) with desktop + mobile widths.',
+      '3. Keep styles tied to `tokens.css`. Check the phone layout and use `motion.ts` for transitions.',
+    ]),
     ...(opts.mode === 'pin' ? [] : [
       `4. Run \`chort code origin ${opts.portId} --done\`, then \`chort code check --final\` to compare the implementation with the reference.`,
       `5. Record intentional differences with \`chort code origin ${opts.portId} --accept-drift FINGERPRINT --note REASON\`.`,
@@ -208,6 +245,14 @@ function buildPortMarkdown(opts: {
 async function writeSafeFile(root: string, rel: string, data: string | Uint8Array, createOnly = false) {
   const full = join(root, rel);
   const parent = dirname(full);
+  // Check every existing ancestor before mkdir can follow a symlink out of the project.
+  let dir = root;
+  for (const part of rel.split('/').slice(0, -1)) {
+    if (!part || part === '..' || part === '.') throw Error('Invalid project directory');
+    dir = join(dir, part);
+    const entry = await lstat(dir).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (entry && !entry.isDirectory()) throw Error('Write outside project root');
+  }
   await mkdir(parent, { recursive: true });
   const actualParent = await realpath(parent);
   if (actualParent !== root && !actualParent.startsWith(root + sep)) throw Error('Write outside project root');
@@ -226,23 +271,15 @@ async function writeSafeFile(root: string, rel: string, data: string | Uint8Arra
   }
 }
 
-async function mergeTokens(root: string, doc: Doc, fontImports: string[], isNew: boolean, onWrite: (previous: string | undefined, next: string) => void): Promise<number> {
-  const tokensPath = join(root, 'tokens.css');
-  const existing = await readFile(tokensPath, 'utf8').catch(() => '');
+// The tokens.css a promote would leave behind; nothing is written here so a preview can call it.
+async function planTokens(root: string, doc: Doc, fontImports: string[], isNew: boolean): Promise<{ existing: string; next: string; added: number } | undefined> {
+  const existing = await readFile(join(root, 'tokens.css'), 'utf8').catch(() => '');
   const entries = Object.entries(doc.tokens);
-  if (!entries.length && !fontImports.length) return 0;
+  if (!entries.length && !fontImports.length) return undefined;
 
   if (isNew && entries.length) {
     const formatted = formatTailwindTokensCss(entries, doc.tokenMeta, entries, doc.themes).css;
-    const parts = [
-      ...fontImports,
-      '@import "tailwindcss";',
-      formatted,
-      '',
-    ];
-    if (!await replaceFile(tokensPath, parts.join('\n'), existing || undefined)) throw Error('tokens.css changed while promoting');
-    onWrite(existing || undefined, parts.join('\n'));
-    return entries.length;
+    return { existing, next: [...fontImports, '@import "tailwindcss";', formatted, ''].join('\n'), added: entries.length };
   }
 
   let next = existing || '@import "tailwindcss";\n';
@@ -255,8 +292,9 @@ async function mergeTokens(root: string, doc: Doc, fontImports: string[], isNew:
 
   if (entries.length) {
     const defined = new Set([...next.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map(m => m[1]));
+    const twMap = tailwindTokenMap(entries.map(([name]) => name), doc.tokenMeta);
     const missingEntries = entries.filter(([name]) => {
-      const tw = tailwindTokenName(name, doc.tokenMeta[name]?.type);
+      const tw = twMap.get(name) ?? name;
       return !defined.has(name) && !defined.has(tw);
     });
     if (missingEntries.length) {
@@ -265,12 +303,7 @@ async function mergeTokens(root: string, doc: Doc, fontImports: string[], isNew:
       added = missingEntries.length;
     }
   }
-
-  if (next !== existing) {
-    if (!await replaceFile(tokensPath, next, existing || undefined)) throw Error('tokens.css changed while promoting');
-    onWrite(existing || undefined, next);
-  }
-  return added;
+  return { existing, next, added };
 }
 
 export type PortEdit = { nodeId: string; name: string; prop: string; from: string; to: string };
@@ -394,10 +427,10 @@ async function sourceSnapshot(deps: PromoteDeps, sourceFile: string, doc: Doc, b
   return { node, sanitized, snapshot };
 }
 
-async function inspectSourceNode(deps: PromoteDeps, sourceFile: string, doc: Doc, byParent: Map<string, Node[]>, nodeId: string) {
+async function inspectSourceNode(deps: PromoteDeps, sourceFile: string, doc: Doc, byParent: Map<string, Node[]>, nodeId: string, withThumb = false) {
   const { node, sanitized, snapshot } = await sourceSnapshot(deps, sourceFile, doc, byParent, nodeId);
   const jsx = getJsx(doc, nodeId, sanitized, { includeNodeIds: false, includeTokens: false, includeRootPositioning: false, format: 'tailwind', pretty: true });
-  const { screenshot, measured } = await captureReference(deps, sourceFile, doc, nodeId, () => deps.open.current(sourceFile));
+  const { screenshot, measured, thumbnail } = await captureReference(deps, sourceFile, doc, nodeId, () => deps.open.current(sourceFile), withThumb);
   const sourceDir = deps.files.path(sourceFile);
   const inspected = await inspectBoard(
     doc,
@@ -408,28 +441,41 @@ async function inspectSourceNode(deps: PromoteDeps, sourceFile: string, doc: Doc
     handoffAssetReader(deps.assets, sourceDir),
     deps.fontSource,
   );
-  return { node, jsx, snapshot, screenshot, inspected };
+  return { node, sanitized, jsx, snapshot, screenshot, thumbnail, inspected };
 }
 
-async function writePortPacket(
-  bundleDir: string,
-  portId: string,
-  data: {
-    sourceFile: string;
-    rev: number;
-    mode: PromoteMode;
-    module?: string;
-    jsx: string;
-    snapshot: string;
-    screenshot: Uint8Array | string;
-    inspected: Awaited<ReturnType<typeof inspectBoard>>;
-    doc: Doc;
-    entryId?: string;
-    incomingTokensCss?: string;
-  },
-) {
-  const portRoot = await privateDir(bundleDir, '.chort-port');
-  const dir = join(portRoot, boardIdSchema.parse(portId));
+// Seeds a Draft preview into .cache/ at creation without ever overwriting a real Code thumbnail.
+async function writeSeedThumb(dir: string, bytes: Uint8Array, boardId?: string) {
+  const cache = await privateDir(dir, '.cache');
+  const target = join(cache, boardId ? `board-${boardIdSchema.parse(boardId)}.webp` : 'thumb.webp');
+  const tmp = join(cache, `${crypto.randomUUID()}.tmp`);
+  try {
+    await writeFile(tmp, bytes, { flag: 'wx' });
+    await link(tmp, target); // Atomic create-only, even if a live capture finishes first.
+  } finally {
+    await rm(tmp, { force: true });
+  }
+}
+
+type PacketData = {
+  sourceFile: string;
+  rev: number;
+  mode: PromoteMode;
+  module?: string;
+  jsx: string;
+  snapshot: string;
+  screenshot: Uint8Array | string;
+  inspected: Awaited<ReturnType<typeof inspectBoard>>;
+  doc: Doc;
+  entryId?: string;
+  incomingTokensCss?: string;
+  existingRepoMatches?: RepoMatches;
+  shared?: string[];
+};
+type PacketFiles = [path: string, data: string | Uint8Array][];
+
+// Every file of a port packet, built before anything is written so a preview lists exactly what the write creates.
+function packetFiles(portId: string, data: PacketData): PacketFiles {
   const { root, page, width, height, notes, nodes, fonts, assets, warnings } = data.inspected;
   const systemPage = Object.values(data.doc.pages).find(item => item.id !== page?.id && item.name.trim().toLowerCase() === 'system' && item.note);
 
@@ -453,6 +499,7 @@ async function writePortPacket(
     systemNote: systemPage?.note,
     pageNote: page?.note,
     nodes,
+    existingRepoMatches: data.existingRepoMatches,
     tokens: data.doc.tokens,
     themes: data.doc.themes,
     notes,
@@ -479,25 +526,37 @@ async function writePortPacket(
     fonts: [...fonts.values()],
     assets,
     screenshot: typeof data.screenshot !== 'string',
+    existingRepoMatches: data.existingRepoMatches,
     tokens: !!data.incomingTokensCss,
     warnings,
+    shared: data.shared,
   });
+  return [
+    ...(typeof data.screenshot !== 'string' ? [['screenshot.png', data.screenshot] as PacketFiles[number]] : []),
+    ...(!data.module?.endsWith('.astro') ? [['board.jsx', `${data.jsx}\n`] as PacketFiles[number]] : []),
+    ['nodes.jsx', `${data.snapshot}\n`],
+    ['manifest.json', `${JSON.stringify(portManifest, null, 2)}\n`],
+    ['PORT.md', md],
+    ...(data.incomingTokensCss ? [['tokens.incoming.css', data.incomingTokensCss] as PacketFiles[number]] : []),
+    ...data.inspected.assetBytes,
+  ];
+}
+
+async function writePacketFiles(bundleDir: string, portId: string, files: PacketFiles) {
+  const portRoot = await privateDir(bundleDir, '.chort-port');
+  const dir = join(portRoot, boardIdSchema.parse(portId));
   // A new directory stays unreferenced until the manifest swap succeeds.
   await mkdir(dir);
   try {
-    if (typeof data.screenshot !== 'string') await writeSafeFile(dir, 'screenshot.png', data.screenshot);
-    await writeSafeFile(dir, 'board.jsx', `${data.jsx}\n`, true);
-    await writeSafeFile(dir, 'nodes.jsx', `${data.snapshot}\n`, true);
-    await writeSafeFile(dir, 'manifest.json', `${JSON.stringify(portManifest, null, 2)}\n`, true);
-    await writeSafeFile(dir, 'PORT.md', md, true);
-    if (data.incomingTokensCss) await writeSafeFile(dir, 'tokens.incoming.css', data.incomingTokensCss, true);
-    for (const [path, bytes] of data.inspected.assetBytes) await writeSafeFile(dir, path, bytes);
+    for (const [path, bytes] of files) await writeSafeFile(dir, path, bytes, true);
     return dir;
   } catch (error) {
     await rm(dir, { recursive: true, force: true });
     throw error;
   }
 }
+
+const writePortPacket = (bundleDir: string, portId: string, data: PacketData) => writePacketFiles(bundleDir, portId, packetFiles(portId, data));
 
 export async function portRefsForManifest(dir: string, file: string, manifest: Manifest): Promise<Record<string, string>> {
   const refs: Record<string, string> = {};
@@ -518,16 +577,32 @@ export async function portRefsForManifest(dir: string, file: string, manifest: M
   return refs;
 }
 
-export async function promoteToCode(
-  deps: PromoteDeps,
-  args: {
-    sourceFile: string;
-    nodeIds?: string[];
-    target?: { file: string; mode?: PromoteMode; targetBoardId?: string };
-    name?: string;
-    includeTokens?: boolean;
-  },
-): Promise<PromoteResult> {
+type PromoteArgs = {
+  framework?: 'astro' | 'react';
+  sourceFile: string;
+  nodeIds?: string[];
+  target?: { file: string; mode?: PromoteMode; targetBoardId?: string };
+  name?: string;
+  includeTokens?: boolean;
+  // A plan id from planPromote: the write is refused when it would no longer match that preview.
+  expect?: string;
+  fromMcp?: boolean;
+};
+
+export const promoteToCode = (deps: PromoteDeps, args: PromoteArgs) => promote(deps, args, false) as Promise<PromoteResult>;
+// Read-only: the plan promoteToCode would carry out for the same arguments.
+export const planPromote = (deps: PromoteDeps, args: PromoteArgs) => promote(deps, args, true) as Promise<PromotePlan>;
+
+async function linkedCheckout(deps: PromoteDeps, stamp: string, alias: string) {
+  const grant = deps.state.get().codeTrust?.[stamp], link = grant?.link;
+  if (grant?.identity !== stamp || !link || link.alias !== alias || await realpath(link.root) !== link.root || await identity(link.root) !== link.identity) {
+    throw Error('Link the trusted repo checkout first');
+  }
+  return link.root;
+}
+
+// Plans first and writes second, so the preview and the write cannot disagree about what changes.
+async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): Promise<PromoteResult | PromotePlan> {
   const sourceFile = await deps.files.resolveFileId(args.sourceFile);
   if (sourceFile.endsWith('.chort-code')) throw Error('Source must be a Canvas (.chort) file');
   const entry = await deps.open.get(sourceFile);
@@ -543,246 +618,419 @@ export async function promoteToCode(
   }
   for (const nid of nodeIds) {
     if (!doc.nodes[nid]) throw Error(unknownNode(nid));
+    if (args.fromMcp && !doc.pages[doc.nodes[nid].parent]) throw Error('Select a top-level Draft board by nodeId.');
   }
 
-  let targetFile: string;
-  let created = false;
+  const created = !args.target?.file;
+  if (!created && args.framework) throw Error('Existing projects use their own framework.');
+  const template = args.framework === 'astro' ? join(dirname(deps.template), 'astro') : deps.template;
+  const baseName = args.name?.trim() || stripDocumentSuffix(sourceFile.split('/').pop() ?? 'Untitled');
+  let targetFile: string, dir: string, docPath: string, stamp = '';
   if (args.target?.file) {
     targetFile = await deps.files.resolveFileId(args.target.file);
     if (!targetFile.endsWith('.chort-code')) throw Error('Target must be a .chort-code project');
+    const at = await deps.files.located(targetFile);
+    dir = await realpath(at.dir);
+    docPath = at.docPath;
+    stamp = await identity(dir);
+    if (deps.state.get().codeTrust?.[stamp]?.identity !== stamp) {
+      throw Error('Ask the user to click Trust in the Chort window, then retry.');
+    }
   } else {
-    const baseName = args.name?.trim() || stripDocumentSuffix(sourceFile.split('/').pop() ?? 'Untitled');
-    const info = await deps.files.createCode(baseName, deps.template);
-    targetFile = info.file;
-    created = true;
+    // A new project is planned against the template it will be copied from, and created only once the plan stands.
+    targetFile = await deps.files.previewCode(baseName);
+    dir = template;
+    docPath = join(dir, 'chort.json');
   }
 
-  const { dir: rawDir, docPath } = await deps.files.located(targetFile);
-  const dir = await realpath(rawDir);
-  const stamp = await identity(dir);
+  const rawManifest = await readFile(docPath, 'utf8');
+  const current = await readManifest(docPath);
 
-  if (created) {
-    await deps.state.update(s => {
-      s.codeTrust ??= {};
-      s.codeTrust[stamp] = { identity: stamp };
+  let root = current.linkedRoot ? await linkedCheckout(deps, stamp, current.linkedRoot) : dir;
+  const matchRepo = current.linkedRoot ? await repoMatcher(root, current, doc) : undefined;
+
+  const mode: PromoteMode = args.target?.mode ?? 'board';
+  const native = created ? args.framework === 'astro' : current.boards.some(b => b.module.endsWith('.astro'));
+  const astro = native && mode !== 'pin';
+  const grant = deps.state.get().codeTrust?.[stamp];
+  if (astro && !created && !(current.linkedRoot ? grant?.link?.astro : grant?.astro)) {
+    throw Error('Approve Astro execution before adding a page, or choose Suggest on existing screen.');
+  }
+  if (astro && (mode !== 'board' || nodeIds.length !== 1 || !doc.pages[doc.nodes[nodeIds[0]].parent])) {
+    throw Error('Choose one whole draft board for an Astro page.');
+  }
+  const sheet = astro ? await astroTokens(root, doc, !!current.linkedRoot) : undefined;
+  // Formatted only when it changes, so an unchanged sheet is never rewritten.
+  if (sheet && sheet.css !== sheet.existing) sheet.css = await formatSource('tokens.css', sheet.css);
+  const extra = new Map<string, string>(), updates = new Map<string, { previous: string; next: string }>();
+  let shared: string[] | undefined;
+  const usedIds = new Set<string>([
+    ...current.boards.map(b => b.id),
+    ...(current.system?.elements ?? []).map(e => e.id),
+    ...(current.system?.components ?? []).map(c => c.id),
+  ]);
+
+  // Linked repos keep promoted files beside their existing boards (e.g. src/boards/ -> src/ui/, src/components/).
+  const prefixes = new Set(current.boards.map(b => /^(.*\/)?boards\//.exec(b.module)?.[1] ?? ''));
+  const prefix = current.linkedRoot && prefixes.size === 1 ? [...prefixes][0] : '';
+  const modulePathFor = (itemId: string) => astro ? 'src/pages/' + (created ? 'index' : itemId) + '.astro' :
+    prefix + (mode === 'element'
+      ? `ui/${itemId}.tsx`
+      : mode === 'component'
+        ? `components/${itemId}.tsx`
+        : `boards/${itemId}.board.tsx`);
+  // Linked repos own their tokens: never touch repo tokens.css, leave incoming tokens in the port packet.
+  const incomingTokens = native || mode === 'pin' || args.includeTokens !== false ? formatTokensCss(doc, native ? undefined : 'tailwind') : undefined;
+
+  const isIdTakenOnDisk = async (candidate: string) => {
+    const portExists = await access(join(dir, '.chort-port', candidate)).then(() => true, () => false);
+    if (portExists) return true;
+    if (mode === 'pin') return false;
+    if (astro && !created) {
+      for (const path of ['src/components/chort/' + candidate, 'src/styles/chort/' + candidate + '.css', 'src/pages/' + candidate + '/index.astro']) {
+        if (await access(join(root, path)).then(() => true, () => false)) return true;
+      }
+    }
+    if (!current.linkedRoot && !astro && mode === 'board' && await access(join(root, 'boards', candidate + '.css')).then(() => true, () => false)) return true;
+    return access(join(root, modulePathFor(candidate))).then(() => true, () => false);
+  };
+
+  const palettes: string[] = [];
+  const allWarnings: string[] = [];
+  if (sheet?.conflicts.length) allWarnings.push('Using existing project values for ' + sheet.conflicts.join(', '));
+  const allFonts = new Map<string, { family: string; weights: string[]; styles: string[]; source?: string }>();
+  const assets = new Map<string, PromotePlan['assets'][number] & { data?: Uint8Array }>();
+  const planned: (PromotePlan['items'][number] & { kind: PromoteMode; packet: PacketFiles; source?: string; thumbnail?: Uint8Array })[] = [];
+  const implemented = mode === 'pin' ? [] : await implementationsOf(deps.files, sourceFile);
+
+  for (const nodeId of nodeIds) {
+    const { node, sanitized, jsx, snapshot, screenshot, thumbnail, inspected } = await inspectSourceNode(deps, sourceFile, doc, byParent, nodeId, created && !dryRun);
+    // A new Astro project's font embed report names every family the site still has to load, with the reason.
+    allWarnings.push(...inspected.warnings.filter(warning => !(sheet && created && /^Font ".*" has no known source;/.test(warning))));
+    for (const font of inspected.fonts.values()) {
+      const merged = allFonts.get(font.family) ?? { family: font.family, weights: [], styles: [], ...(font.source ? { source: font.source } : {}) };
+      for (const w of font.weights) if (!merged.weights.includes(w)) merged.weights.push(w);
+      for (const s of font.styles) if (!merged.styles.includes(s)) merged.styles.push(s);
+      allFonts.set(font.family, merged);
+    }
+    for (const [assetPath, bytes] of inspected.assetBytes) {
+      if (assets.has(assetPath)) continue;
+      const match = /^assets\/([a-f0-9]{64})\.([a-z0-9]+)$/.exec(assetPath);
+      // A suggestion writes nothing outside its port packet, so an image never lands in the checkout.
+      if (mode === 'pin' || !match) { assets.set(assetPath, { path: assetPath, bytes: bytes.length, state: 'packet' }); continue; }
+      const destRel = `public/assets/${match[1]}.${match[2]}`;
+      const exists = await access(join(root, destRel)).then(() => true, () => false);
+      assets.set(assetPath, { path: destRel, bytes: bytes.length, state: exists ? 'exists' : 'copy', ...(exists ? {} : { data: bytes }) });
+    }
+
+    const itemId = await uniqueId(node.name, usedIds, isIdTakenOnDisk);
+    const portId = itemId;
+    const safeNodeName = sanitizeInline(node.name).slice(0, 200) || itemId;
+    const origin: Origin = {
+      file: sourceFile,
+      nodeId,
+      nodeName: safeNodeName,
+      rev,
+      portId,
+      seeded: true,
+    };
+    const size = { ...(inspected.width ? { width: inspected.width } : {}), ...(inspected.height ? { height: inspected.height } : {}) };
+    const packet = { sourceFile, rev, mode, jsx, snapshot, screenshot, inspected, doc, incomingTokensCss: incomingTokens, existingRepoMatches: matchRepo?.(inspected.nodes) };
+
+    if (mode === 'pin') {
+      const targetBoard = (args.target?.targetBoardId
+        ? current.boards.find(b => b.id === args.target!.targetBoardId)
+        : current.boards[0]);
+      if (!targetBoard) throw Error('Target Code project has no boards to attach a port pin to');
+      planned.push({
+        nodeId, name: safeNodeName, id: targetBoard.id, module: targetBoard.module, portId, ...size, kind: mode,
+        board: { id: targetBoard.id, name: targetBoard.name },
+        packet: packetFiles(portId, { ...packet, module: targetBoard.module }),
+      });
+      continue;
+    }
+
+    const twin = implemented.find(item => item.nodeId === nodeId);
+    if (twin) allWarnings.push(`"${safeNodeName}" is already implemented as "${twin.name}" in ${twin.file}. Implementing it again adds a second copy.`);
+
+    const exportName = astro ? 'default' : toExportName(node.name, mode === 'board' ? 'Board' : 'Item');
+    const relModule = modulePathFor(itemId);
+    let source: string;
+    if (sheet) {
+      const css = current.linkedRoot ? 'src/styles/chort/' + itemId + '.css' : sheet.source;
+      const portable = created ? await astroFonts([...inspected.fonts.values()], deps.fonts, dirname(dirname(template))) : undefined;
+      const fontCategories = current.linkedRoot ? undefined : portable?.categories ?? new Map<string, string>();
+      // Formatted before planShared hashes it and before the plan id, so preview, write and format:check agree.
+      const generated = await planShared(root, current.shared ?? [], itemId, (known, reserved) =>
+        formatAstro(astroSource(doc, nodeId, itemId, sanitized, posix.relative('src/pages', css), { origin: sourceFile, known, reserved, fontCategories })));
+      source = generated.page;
+      for (const [path, code] of generated.files) {
+        if (!path.startsWith('src/components/chort/' + itemId + '/') || path.includes('..') || extra.has(path)) throw Error('Invalid generated component path');
+        extra.set(path, code);
+      }
+      for (const { file, change, previous } of generated.changes) {
+        if (!/^src\/(?:components\/chort|layouts)\/\w+\.astro$/.test(file.path) || extra.has(file.path) || updates.has(file.path)) throw Error('Invalid shared component path');
+        if (change === 'create') extra.set(file.path, file.source);
+        else updates.set(file.path, { previous: previous!, next: file.source });
+      }
+      current.shared = generated.records;
+      shared = generated.shared.map(file => file.path);
+      allWarnings.push(...generated.notices);
+      if (current.linkedRoot || !sheet.exists) extra.set(css, sheet.css);
+      // A new project self-hosts the open fonts the Draft cached and gives every family a generic fallback.
+      if (portable) {
+        if (portable.css) extra.set(css, await formatSource('tokens.css', portable.css + '\n' + sheet.css));
+        const notices = portable.files.get('public/fonts/LICENSES.txt');
+        if (notices) portable.files.set('public/fonts/LICENSES.txt', Buffer.concat([notices, Buffer.from('\n'), await readFile(join(dirname(template), 'OFL-1.1.txt'))]));
+        for (const [path, data] of portable.files) assets.set(path, { path, bytes: data.length, state: 'copy', data });
+        if (portable.missing.length) allWarnings.push('Fonts not embedded: ' + portable.missing.join(', ') + '. Load them in the site; each falls back to a generic family.');
+        if (portable.substituted.length) allWarnings.push('Font weights not embedded as drawn: ' + portable.substituted.join(', ') + '.');
+      } else if (inspected.fonts.size) allWarnings.push('Check font availability in the site. Font files are not embedded.');
+      allWarnings.push(...generated.warnings);
+    } else {
+      const board = !current.linkedRoot && mode === 'board' && args.includeTokens !== false ? reactBoard(doc, nodeId, itemId, sanitized) : undefined;
+      source = renderSeedTsx({ sourceFile, nodeName: safeNodeName, rev, portId, exportName, jsx: board?.jsx ?? jsx, sheet: board && itemId });
+      if (board) {
+        if (board.palette) palettes.push(board.palette);
+        extra.set('boards/' + itemId + '.css', await formatSource('board.css', board.css));
+      }
+      if (!current.linkedRoot) source = await formatSource(relModule, source);
+    }
+    planned.push({
+      nodeId, name: safeNodeName, id: itemId, module: relModule, portId, ...size, kind: mode,
+      source,
+      ...(thumbnail ? { thumbnail } : {}),
+      packet: packetFiles(portId, { ...packet, module: relModule, shared }),
     });
-  } else {
-    const grant = deps.state.get().codeTrust?.[stamp];
-    if (grant?.identity !== stamp) {
-      throw Error('Trust this Code project first (run "chort code trust <file>" or click Trust in the chort window)');
+
+    const view = clampViewport(inspected.width, inspected.height);
+    if (mode === 'element') {
+      current.system ??= {};
+      current.system.elements ??= [];
+      current.system.elements.push({
+        id: itemId,
+        name: safeNodeName,
+        module: relModule,
+        export: exportName,
+        source: relModule,
+        height: Math.min(1200, Math.max(80, Math.round(inspected.height ?? 240))),
+        origin,
+      });
+    } else if (mode === 'component') {
+      current.system ??= {};
+      current.system.components ??= [];
+      current.system.components.push({
+        id: itemId,
+        name: safeNodeName,
+        module: relModule,
+        export: exportName,
+        source: relModule,
+        widths: [view.width, ...(view.width > 500 ? [390] : [])],
+        height: Math.min(1600, Math.max(80, Math.round(inspected.height ?? 320))),
+        origin,
+      });
+    } else {
+      const pageName = inspected.page?.name;
+      current.boards.push({
+        id: itemId,
+        name: safeNodeName,
+        module: relModule,
+        export: exportName,
+        ...(pageName ? { group: pageName } : {}),
+        viewports: view.width > 640 ? [view, { width: 390, height: view.height }] : [view],
+        origin,
+      });
     }
   }
 
-  // Undo log for an existing project: files this call created and the tokens.css it rewrote.
+  // Replace template starter welcome board (and update main.tsx) on newly created projects.
+  const WELCOME = 'boards/welcome.board.tsx';
+  let nextMain: string | undefined;
+  const welcome = created && mode === 'board' ? current.boards.findIndex(b => b.id === 'welcome' && b.module === WELCOME) : -1;
+  if (welcome >= 0) {
+    current.boards.splice(welcome, 1);
+    const firstBoard = current.boards[0];
+    const importPath = './' + firstBoard.module.replace(/\.tsx$/, '');
+    nextMain = await formatSource('main.tsx', [
+      'import { createRoot } from "react-dom/client";',
+      `import { ${firstBoard.export} } from "${importPath}";`,
+      'import "./tokens.css";',
+      '',
+      `createRoot(document.getElementById("root")!).render(<${firstBoard.export} />);`,
+      '',
+    ].join('\n'));
+  }
+
+  const mergeTokens = !astro && mode !== 'pin' && !current.linkedRoot && args.includeTokens !== false;
+  let tokens = mergeTokens ? await planTokens(root, doc, googleFontImports([...allFonts.values()]), created) : undefined;
+  if (palettes.length) {
+    if (!tokens) {
+      const existing = await readFile(join(root, 'tokens.css'), 'utf8').catch(() => '');
+      tokens = { existing, next:existing, added:0 };
+    }
+    tokens.next += '\n' + palettes.join('\n') + '\n';
+  }
+  if (tokens && tokens.next !== tokens.existing) tokens.next = await formatSource('tokens.css', tokens.next);
+  const tokensChange = sheet && !current.linkedRoot && sheet.exists && sheet.css !== sheet.existing
+    ? { existing: sheet.existing, next: sheet.css } : tokens && tokens.next !== tokens.existing ? tokens : undefined;
+  const tokenPath = sheet?.source ?? 'tokens.css';
+  const nextManifest = mode === 'pin' ? undefined : JSON.stringify(manifestSchema.parse(current), null, 2) + '\n';
+
+  // Keyed by location so a tailored starter file (tokens.css, chort.json, main.tsx) is listed once, as ours.
+  const files = new Map<string, PromotePlan['files'][number]>();
+  const source = current.linkedRoot ? 'repo' : 'project';
+  const touch = (where: 'repo' | 'project', path: string, change: 'create' | 'modify') => {
+    files.delete(`${where}:${path}`);
+    files.set(`${where}:${path}`, { path, where, change: created ? 'create' : change });
+  };
+  if (created) {
+    for (const item of await readdir(dir, { recursive: true, withFileTypes: true })) {
+      if (!item.isFile()) continue;
+      const path = join(item.parentPath, item.name).slice(dir.length + 1).split(sep).join('/');
+      if (starterPath(path) && (path !== WELCOME || welcome < 0)) files.set(`project:${path}`, { path, where: 'project', change: 'create', starter: true });
+    }
+    files.set('project:.gitignore', { path: '.gitignore', where: 'project', change: 'create', starter: true });
+  }
+  for (const asset of assets.values()) if (asset.data) touch(source, asset.path, 'create');
+  for (const path of extra.keys()) touch(source, path, 'create');
+  for (const path of updates.keys()) touch(source, path, 'modify');
+  for (const item of planned) {
+    if (item.source !== undefined) touch(source, item.module!, 'create');
+    for (const [path] of item.packet) touch('project', `.chort-port/${item.portId}/${path}`, 'create');
+  }
+  if (nextMain !== undefined) touch('project', 'main.tsx', 'modify');
+  if (tokensChange) touch('project', tokenPath, sheet?.exists || tokensChange.existing ? 'modify' : 'create');
+  if (nextManifest !== undefined) touch('project', 'chort.json', 'modify');
+  if (mode === 'pin') touch('project', 'comments.json', await access(join(dir, 'comments.json')).then(() => 'modify' as const, () => 'create' as const));
+
+  const existing = implemented.filter(i => i.kind === 'board' && nodeIds.includes(i.nodeId) && i.module.endsWith('.astro') === astro);
+  if (args.fromMcp && !dryRun && !args.name && existing.length) throw Error('Already implemented. Preview again to open the existing project.');
+  const outline = {
+    ...(created && existing.length && {existing}),
+    source: { file: sourceFile, rev },
+    destination: { file: targetFile, created, root: created ? deps.files.path(targetFile) : root, linked: !!current.linkedRoot },
+    mode,
+    items: planned.map(({ kind: _kind, packet: _packet, source: _source, thumbnail: _thumbnail, ...item }) => item),
+    files: [...files.values()].sort((a, b) => Number(!!a.starter) - Number(!!b.starter)),
+    assets: [...assets.values()].map(({ data: _data, ...asset }) => asset),
+    tokens: {
+      policy: sheet ? 'astro' as const : mode === 'pin' || current.linkedRoot ? (incomingTokens ? 'packet' as const : 'none' as const) : mergeTokens ? 'merge' as const : 'none' as const,
+      count: Object.keys(doc.tokens).length,
+      added: sheet?.added ?? tokens?.added ?? 0,
+    },
+    warnings: [...new Set(allWarnings)],
+  };
+  // Generated sources are part of the plan, so a preview never approves different code than the write produces.
+  const fontHashes = [...assets.values()].filter(asset => asset.path.startsWith('public/fonts/')).map(asset => digest(Buffer.from(asset.data!)));
+  const generated = [sheet?.css, tokensChange, nextMain, fontHashes, ...extra, ...updates, ...planned.map(item => item.source)];
+  const plan: PromotePlan = { id: digest(JSON.stringify([outline, generated])), ...outline };
+  if (dryRun) return plan;
+  const stale = () => Error('The handoff preview is out of date. Review the updated preview before writing.');
+  if (args.expect !== undefined && args.expect !== plan.id) throw stale();
+
+  // Undo log: a project this call created, or the files it added to an existing one and the tokens.css it rewrote.
+  let made: string | undefined;
   const createdPaths: string[] = [];
   let tokensWrite: { path: string; previous: string | undefined; next: string } | undefined;
+  const rewritten: { path: string; previous: string; next: string }[] = [];
   try {
-    const rawManifest = await readFile(docPath, 'utf8');
-    const current = await readManifest(docPath);
-
-    let root = dir;
-    if (current.linkedRoot) {
-      const grant = deps.state.get().codeTrust?.[stamp];
-      const link = grant?.link;
-      if (!link || link.alias !== current.linkedRoot || await realpath(link.root) !== link.root || await identity(link.root) !== link.identity) {
-        throw Error('Link the trusted repo checkout first');
-      }
-      root = link.root;
+    if (created) {
+      const info = await deps.files.createCode(baseName, template);
+      made = deps.files.path(info.file);
+      // Another project claimed the previewed name in between.
+      if (info.file !== targetFile) throw stale();
+      const at = await deps.files.located(info.file);
+      dir = root = await realpath(at.dir);
+      docPath = at.docPath;
+      stamp = await identity(dir);
+      await deps.state.update(s => {
+        s.codeTrust ??= {};
+        if (!astro && !args.fromMcp) s.codeTrust[stamp] = { identity: stamp };
+      });
     }
 
-    const mode: PromoteMode = args.target?.mode ?? 'board';
-    const usedIds = new Set<string>([
-      ...current.boards.map(b => b.id),
-      ...(current.system?.elements ?? []).map(e => e.id),
-      ...(current.system?.components ?? []).map(c => c.id),
-    ]);
+    for (const asset of assets.values()) {
+      if (!asset.data) continue;
+      await writeSafeFile(root, asset.path, asset.data);
+      createdPaths.push(join(root, asset.path));
+    }
 
-    // Linked repos keep promoted files beside their existing boards (e.g. src/boards/ -> src/ui/, src/components/).
-    const prefixes = new Set(current.boards.map(b => /^(.*\/)?boards\//.exec(b.module)?.[1] ?? ''));
-    const prefix = current.linkedRoot && prefixes.size === 1 ? [...prefixes][0] : '';
-    const modulePathFor = (itemId: string) =>
-      prefix + (mode === 'element'
-        ? `ui/${itemId}.tsx`
-        : mode === 'component'
-          ? `components/${itemId}.tsx`
-          : `boards/${itemId}.board.tsx`);
-    // Linked repos own their tokens: never touch repo tokens.css, leave incoming tokens in the port packet.
-    const incomingTokens = mode === 'pin' || args.includeTokens !== false ? formatTokensCss(doc, 'tailwind') : undefined;
-
-    const isIdTakenOnDisk = async (candidate: string) => {
-      const portExists = await access(join(dir, '.chort-port', candidate)).then(() => true, () => false);
-      if (portExists) return true;
-      if (mode === 'pin') return false;
-      return access(join(root, modulePathFor(candidate))).then(() => true, () => false);
-    };
-
+    for (const [path, contents] of extra) {
+      await writeSafeFile(root, path, contents, true);
+      createdPaths.push(join(root, path));
+    }
+    // Compare-and-swap against the previewed bytes, so an edit made after the preview is never overwritten.
+    for (const [path, { previous, next }] of updates) {
+      const full = join(root, path);
+      if (await realpath(full) !== full) throw Error('Unsafe shared component path');
+      if (!await replaceFile(full, next, previous)) throw stale();
+      rewritten.push({ path: full, previous, next });
+    }
     const results: PromoteResult['items'] = [];
-    const allWarnings: string[] = [];
-    const allFonts = new Map<string, { family: string; weights: string[]; styles: string[]; source?: string }>();
-    let assetsCopied = 0;
-
-    const copiedAssets = new Set<string>();
-    const ensureAssets = async (assetBytes: Map<string, Uint8Array>) => {
-      for (const [assetPath, bytes] of assetBytes) {
-        if (copiedAssets.has(assetPath)) continue;
-        copiedAssets.add(assetPath);
-        const match = /^assets\/([a-f0-9]{64})\.([a-z0-9]+)$/.exec(assetPath);
-        if (!match) continue;
-        const destRel = `public/assets/${match[1]}.${match[2]}`;
-        const exists = await access(join(root, destRel)).then(() => true, () => false);
-        if (!exists) {
-          await writeSafeFile(root, destRel, bytes);
-          createdPaths.push(join(root, destRel));
-          assetsCopied++;
-        }
-      }
-    };
-
-    for (const nodeId of nodeIds) {
-      const { node, jsx, snapshot, screenshot, inspected } = await inspectSourceNode(deps, sourceFile, doc, byParent, nodeId);
-      allWarnings.push(...inspected.warnings);
-      for (const font of inspected.fonts.values()) {
-        const merged = allFonts.get(font.family) ?? { family: font.family, weights: [], styles: [], ...(font.source ? { source: font.source } : {}) };
-        for (const w of font.weights) if (!merged.weights.includes(w)) merged.weights.push(w);
-        for (const s of font.styles) if (!merged.styles.includes(s)) merged.styles.push(s);
-        allFonts.set(font.family, merged);
-      }
-      await ensureAssets(inspected.assetBytes);
-
-      const itemId = await uniqueId(node.name, usedIds, isIdTakenOnDisk);
-      const portId = itemId;
-      const safeNodeName = sanitizeInline(node.name).slice(0, 200) || itemId;
-      const origin: Origin = {
-        file: sourceFile,
-        nodeId,
-        nodeName: safeNodeName,
-        rev,
-        portId,
-        seeded: true,
-      };
-
-      if (mode === 'pin') {
-        const targetBoard = (args.target?.targetBoardId
-          ? current.boards.find(b => b.id === args.target!.targetBoardId)
-          : current.boards[0]);
-        if (!targetBoard) throw Error('Target Code project has no boards to attach a port pin to');
-        await writePortPacket(dir, portId, {
-          sourceFile, rev, mode, module: targetBoard.module, jsx, snapshot, screenshot, inspected, doc, incomingTokensCss: incomingTokens,
-        });
-        const pinText = `Port "${safeNodeName}" from ${sourceFile} (rev ${rev}) into this board. Spec & screenshot: .chort-port/${portId}/PORT.md`;
+    for (const item of planned) {
+      if (item.source === undefined) {
+        createdPaths.push(await writePacketFiles(dir, item.portId, item.packet));
+        const pinText = `Draft reference · ${item.name} · ${sourceFile} (rev ${rev})\n.chort-port/${item.portId}/PORT.md`;
         const thread = await comments(dir, 'comment', {
-          boardId: targetBoard.id,
-          source: `${targetBoard.module}:1:1`,
+          boardId: item.id,
+          source: `${item.module}:1:1`,
           text: pinText,
         }) as { id: string; boardId: string; messages: { text: string; at: string }[] };
         const last = thread.messages.at(-1);
         if (last) deps.emitComment?.({ file: targetFile, kind: 'comment', threadId: thread.id, boardId: thread.boardId, text: last.text, at: last.at });
-        results.push({ id: targetBoard.id, kind: 'pin', module: targetBoard.module, portId, threadId: thread.id });
+        results.push({ id: item.id, kind: 'pin', module: item.module, portId: item.portId, threadId: thread.id });
         continue;
       }
-
-      const exportName = toExportName(node.name, mode === 'board' ? 'Board' : 'Item');
-      const relModule = modulePathFor(itemId);
-      const tsx = renderSeedTsx({ sourceFile, nodeName: safeNodeName, rev, portId, exportName, jsx });
-      await writeSafeFile(root, relModule, tsx, true);
-      createdPaths.push(join(root, relModule));
-      createdPaths.push(await writePortPacket(dir, portId, {
-        sourceFile, rev, mode, module: relModule, jsx, snapshot, screenshot, inspected, doc,
-        incomingTokensCss: incomingTokens,
-      }));
-
-      const view = clampViewport(inspected.width, inspected.height);
-      if (mode === 'element') {
-        current.system ??= {};
-        current.system.elements ??= [];
-        current.system.elements.push({
-          id: itemId,
-          name: safeNodeName,
-          module: relModule,
-          export: exportName,
-          source: relModule,
-          height: Math.min(1200, Math.max(80, Math.round(inspected.height ?? 240))),
-          origin,
-        });
-      } else if (mode === 'component') {
-        current.system ??= {};
-        current.system.components ??= [];
-        current.system.components.push({
-          id: itemId,
-          name: safeNodeName,
-          module: relModule,
-          export: exportName,
-          source: relModule,
-          widths: [view.width, ...(view.width > 500 ? [390] : [])],
-          height: Math.min(1600, Math.max(80, Math.round(inspected.height ?? 320))),
-          origin,
-        });
-      } else {
-        const pageName = inspected.page?.name;
-        current.boards.push({
-          id: itemId,
-          name: safeNodeName,
-          module: relModule,
-          export: exportName,
-          ...(pageName ? { group: pageName } : {}),
-          viewports: view.width > 640 ? [view, { width: 390, height: view.height }] : [view],
-          origin,
-        });
-      }
-      results.push({ id: itemId, kind: mode, module: relModule, portId });
+      await writeSafeFile(root, item.module!, item.source, true);
+      createdPaths.push(join(root, item.module!));
+      createdPaths.push(await writePacketFiles(dir, item.portId, item.packet));
+      results.push({ id: item.id, kind: item.kind, module: item.module, portId: item.portId });
     }
 
-    // Replace template starter welcome board (and update main.tsx) on newly created projects.
-    if (created && mode === 'board' && results.length > 0) {
-      const idx = current.boards.findIndex(b => b.id === 'welcome' && b.module === 'boards/welcome.board.tsx');
-      if (idx >= 0) {
-        current.boards.splice(idx, 1);
-        await rm(join(root, 'boards/welcome.board.tsx'), { force: true }).catch(() => {});
-        const firstBoard = current.boards[0];
-        if (firstBoard) {
-          const importPath = './' + firstBoard.module.replace(/\.tsx$/, '');
-          const nextMain = [
-            "import { createRoot } from 'react-dom/client';",
-            `import { ${firstBoard.export} } from '${importPath}';`,
-            "import './tokens.css';",
-            '',
-            `createRoot(document.getElementById('root')!).render(<${firstBoard.export} />);`,
-            '',
-          ].join('\n');
-          await writeSafeFile(root, 'main.tsx', nextMain);
+    if (nextMain !== undefined) {
+      await rm(join(root, WELCOME), { force: true }).catch(() => {});
+      await writeSafeFile(root, 'main.tsx', nextMain);
+    }
+
+    if (tokensChange) {
+      const path = join(root, tokenPath), previous = sheet?.exists ? tokensChange.existing : tokensChange.existing || undefined;
+      if (!await replaceFile(path, tokensChange.next, previous)) throw Error('tokens.css changed while promoting');
+      tokensWrite = { path, previous, next: tokensChange.next };
+    }
+
+    if (nextManifest !== undefined) {
+      if (!await replaceFile(docPath, nextManifest, rawManifest)) throw Error('Manifest changed while promoting');
+      if (created) {
+        let seededPrimary = false;
+        for (const item of planned) {
+          if (!item.thumbnail || !webpSize(item.thumbnail)) continue;
+          if (item.kind === 'board') await writeSeedThumb(dir, item.thumbnail, item.id).catch(() => {});
+          if (!seededPrimary) {
+            await writeSeedThumb(dir, item.thumbnail).catch(() => {});
+            seededPrimary = true;
+          }
         }
       }
-    }
-
-    let tokensAdded = 0;
-    if (mode !== 'pin' && !current.linkedRoot && args.includeTokens !== false) {
-      const fontImports = googleFontImports([...allFonts.values()]);
-      tokensAdded = await mergeTokens(root, doc, fontImports, created, (previous, next) => { tokensWrite = { path: join(root, 'tokens.css'), previous, next }; });
-    }
-
-    if (mode !== 'pin') {
-      const validated = manifestSchema.parse(current);
-      const nextManifest = JSON.stringify(validated, null, 2) + '\n';
-      if (!await replaceFile(docPath, nextManifest, rawManifest)) throw Error('Manifest changed while promoting');
       deps.scheduleThumb?.(targetFile, 400);
     }
     deps.emitFiles?.();
 
     return {
-      file: targetFile,
+      file: targetFile, root,
       created,
       items: results,
-      tokensAdded,
-      assetsCopied,
-      warnings: [...new Set(allWarnings)],
+      tokensAdded: sheet?.added ?? tokens?.added ?? 0,
+      assetsCopied: [...assets.values()].filter(asset => asset.data).length,
+      warnings: plan.warnings,
     };
   } catch (err) {
     if (created) {
-      await rm(dir, { recursive: true, force: true }).catch(() => {});
-      await deps.state.update(s => { if (s.codeTrust) delete s.codeTrust[stamp]; }).catch(() => {});
+      if (made) await rm(made, { recursive: true, force: true }).catch(() => {});
+      if (stamp) await deps.state.update(s => { if (s.codeTrust) delete s.codeTrust[stamp]; }).catch(() => {});
       deps.emitFiles?.();
     } else {
       for (const path of createdPaths.reverse()) await rm(path, { recursive: true, force: true }).catch(() => {});
+      for (const { path, previous, next } of rewritten.reverse()) await replaceFile(path, previous, next).catch(() => {});
       if (tokensWrite) {
         // Compare-and-swap so a tokens.css edited after our write is never clobbered.
         const { path, previous, next } = tokensWrite;
@@ -794,10 +1042,15 @@ export async function promoteToCode(
   }
 }
 
+export type OriginAction = 'status' | 'refresh' | 'clear-seeded' | 'unlink' | 'diff' | 'request' | 'accept-drift';
+const REVIEW_PAGE = 25;
+// Requests on one project run one at a time so a double submit cannot post the same change twice.
+const requesting = new Map<string, Promise<unknown>>();
+
 export async function updateOrigin(
   deps: PromoteDeps,
-  args: { file: string; id: string; action: 'refresh' | 'clear-seeded' | 'unlink' | 'diff' | 'accept-drift'; offset?: number; accept?: { fingerprint: string; reason: string } },
-): Promise<{ ok: true; origin?: Origin; created?: number; skipped?: number; threads?: unknown[]; total?: number; offset?: number; nextOffset?: number; warnings?: string[] }> {
+  args: { file: string; id: string; action: OriginAction; offset?: number; changes?: number[]; review?: string; accept?: { fingerprint: string; reason: string } },
+): Promise<{ ok: true; origin?: Origin; review?: string; changes?: ReviewChange[]; next?: string; task?: string; created?: number; skipped?: number; threads?: unknown[]; total?: number; offset?: number; nextOffset?: number; warnings?: string[] }> {
   const { dir: rawDir, docPath } = await deps.files.located(args.file);
   const dir = await realpath(rawDir);
   const rawManifest = await readFile(docPath, 'utf8');
@@ -809,8 +1062,15 @@ export async function updateOrigin(
     ?? manifest.system?.components?.find(c => c.id === args.id);
   if (!entry) throw Error(`Unknown board or system item "${args.id}"`);
   if (!entry.origin) throw Error(`"${args.id}" has no Canvas origin`);
+  const mode: PromoteMode = manifest.system?.elements?.some(e => e.id === entry.id)
+    ? 'element'
+    : manifest.system?.components?.some(c => c.id === entry.id)
+      ? 'component'
+      : 'board';
 
-  if (args.action === 'diff') {
+  if (args.action === 'status') return { ok: true, origin: entry.origin };
+
+  if (args.action === 'diff' || args.action === 'request') {
     const origin = entry.origin;
     const portId = boardIdSchema.parse(origin.portId ?? entry.id);
     const path = join(dir, '.chort-port', portId, 'nodes.jsx');
@@ -821,33 +1081,69 @@ export async function updateOrigin(
       if (error.code !== 'ENOENT') throw error;
       throw Error(`No saved Canvas snapshot for "${entry.id}" (.chort-port/${portId}/nodes.jsx); run \`chort code origin ${entry.id} --refresh\` or promote it again`);
     });
-    const sourceFile = await deps.files.resolveFileId(origin.file);
-    const doc = (await deps.open.get(sourceFile)).store.snapshot();
-    const { snapshot } = await sourceSnapshot(deps, sourceFile, doc, buildByParent(doc), origin.nodeId);
-    const open = (await comments(dir, 'comments', { boardId: entry.id }) as { status: string; edit?: { prop: string; to: string }; messages: { text: string }[] }[])
-      .filter(thread => thread.status === 'open' && thread.edit);
-    const threads: unknown[] = [];
-    let skipped = 0;
-    const changes = diffPortJsx(saved, snapshot);
-    const offset = args.offset ?? 0, end = offset + 25;
-    const names = new Map<string, string>();
-    for (const { name, nodeId } of changes) names.set(name, names.has(name) && names.get(name) !== nodeId ? '' : nodeId);
-    for (const diff of changes.slice(offset, end)) {
-      const label = `Canvas tweak on ${JSON.stringify(diff.name)}${names.get(diff.name) ? '' : ` (${diff.nodeId})`}`;
-      if (open.some(thread => thread.edit!.prop === diff.prop && thread.edit!.to === diff.to && thread.messages[0]?.text.startsWith(label + ':'))) { skipped++; continue; }
-      const clip = (value: string, fallback: string) => value ? (value.length > 500 ? `${value.slice(0, 500)}…` : value) : fallback;
-      const edit = { prop: diff.prop, from: diff.from, to: diff.to };
-      const thread = await comments(dir, 'comment', {
-        boardId: entry.id,
-        source: `${entry.module}:1:1`,
-        text: `${label}: ${diff.prop} changed from ${clip(diff.from, '(unset)')} to ${clip(diff.to, '(removed)')}`,
-        edit,
-      }) as { id: string; boardId: string; source: string; messages: { text: string; at: string }[] };
-      const last = thread.messages.at(-1)!;
-      deps.emitComment?.({ file: args.file, kind: 'comment', threadId: thread.id, boardId: thread.boardId, text: last.text, at: last.at, source: thread.source, edit });
-      threads.push(thread);
+    const review = async () => {
+      const sourceFile = await deps.files.resolveFileId(origin.file);
+      const openDoc = await deps.open.get(sourceFile);
+      const doc = openDoc.store.snapshot();
+      const rev = openDoc.store.rev;
+      const { snapshot } = await sourceSnapshot(deps, sourceFile, doc, buildByParent(doc), origin.nodeId);
+      const changes = diffPortJsx(saved, snapshot);
+      const token = digest(JSON.stringify([args.file, entry.id, entry.module, origin, rev, changes])).slice(0, 16);
+      const names = new Map<string, string>();
+      for (const { name, nodeId } of changes) names.set(name, names.has(name) && names.get(name) !== nodeId ? '' : nodeId);
+      const open = (await comments(dir, 'comments', { boardId: entry.id }) as { id: string; status: string; edit?: { prop: string; to: string }; messages: { text: string }[] }[])
+        .filter(thread => thread.status === 'open' && thread.edit);
+      const label = (diff: PortEdit) => `Canvas tweak on ${JSON.stringify(diff.name)}${names.get(diff.name) ? '' : ` (${diff.nodeId})`}`;
+      const existing = (diff: PortEdit) => open.find(thread => thread.edit!.prop === diff.prop && thread.edit!.to === diff.to && thread.messages[0]?.text.startsWith(label(diff) + ':'));
+      return { rev, changes, token, label, existing };
+    };
+
+    if (args.action === 'diff') {
+      const { changes, token, existing } = await review();
+      const offset = args.offset ?? 0, end = offset + REVIEW_PAGE;
+      return {
+        ok: true, origin, review: token, total: changes.length, offset,
+        changes: changes.slice(offset, end).map((change, i) => ({ index: offset + i, ...change, requested: !!existing(change) })),
+        ...(end < changes.length ? { nextOffset: end } : {}),
+        next: `Read-only: nothing was posted. Request picked changes with \`chort code origin ${entry.id} --request INDEX[,INDEX] --review ${token}\`.`,
+      };
     }
-    return { ok: true, origin, created: threads.length, skipped, threads, total: changes.length, offset, ...(end < changes.length ? { nextOffset: end } : {}) };
+
+    const run = (requesting.get(dir) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      const { rev, changes, token, label, existing } = await review();
+      if (!args.review || args.review !== token) throw Error('The draft changed since this review. Review it again before requesting changes.');
+      const picked = [...new Set(args.changes ?? [])].sort((a, b) => a - b);
+      if (!picked.length) throw Error('Pick at least one change to request');
+      for (const index of picked) if (!changes[index]) throw Error(`No change ${index} in this review`);
+      const threads: { id: string }[] = [];
+      let skipped = 0;
+      const ids: string[] = [];
+      for (const index of picked) {
+        const diff = changes[index];
+        const already = existing(diff);
+        if (already) { skipped++; ids.push(already.id); continue; }
+        const clip = (value: string, fallback: string) => value ? (value.length > 500 ? `${value.slice(0, 500)}…` : value) : fallback;
+        const edit = { prop: diff.prop, from: diff.from, to: diff.to };
+        const thread = await comments(dir, 'comment', {
+          boardId: entry.id,
+          source: `${entry.module}:1:1`,
+          text: `${label(diff)}: ${diff.prop} changed from ${clip(diff.from, '(unset)')} to ${clip(diff.to, '(removed)')}`,
+          edit,
+        }) as { id: string; boardId: string; source: string; messages: { text: string; at: string }[] };
+        const last = thread.messages.at(-1)!;
+        deps.emitComment?.({ file: args.file, kind: 'comment', threadId: thread.id, boardId: thread.boardId, text: last.text, at: last.at, source: thread.source, edit });
+        threads.push(thread);
+        ids.push(thread.id);
+      }
+      const task = [
+        `Apply ${picked.length} requested Canvas change${picked.length === 1 ? '' : 's'} to ${mode} "${entry.name}" in ${args.file}. Destination: ${entry.module}${manifest.linkedRoot ? ' in the linked app' : ''}.`,
+        `Draft: ${origin.file}, node ${origin.nodeId}, rev ${rev}. The reference stays at rev ${origin.rev} (.chort-port/${portId}/) until someone replaces it.`,
+        `Threads: ${ids.join(', ')}. Read them with \`chort code comments --file ${args.file}\`, edit only what they ask, run \`chort code check ${entry.id}\`, then \`chort code resolve THREAD --note WHAT_CHANGED --file ${args.file}\` for each.`,
+      ].join('\n');
+      return { ok: true as const, origin, review: token, created: threads.length, skipped, threads, total: changes.length, task };
+    });
+    requesting.set(dir, run);
+    try { return await run; } finally { if (requesting.get(dir) === run) requesting.delete(dir); }
   }
 
   let packet: string | undefined, warnings: string[] | undefined;
@@ -866,17 +1162,16 @@ export async function updateOrigin(
     const byParent = buildByParent(doc);
     const { node, jsx, snapshot, screenshot, inspected } = await inspectSourceNode(deps, sourceFile, doc, byParent, entry.origin.nodeId);
     const portId = `${entry.id.slice(0, 52)}-r${rev}-${crypto.randomUUID().slice(0, 8)}`;
-    const mode: PromoteMode = manifest.system?.elements?.some(e => e.id === entry.id)
-      ? 'element'
-      : manifest.system?.components?.some(c => c.id === entry.id)
-        ? 'component'
-        : 'board';
     warnings = inspected.warnings;
+    const matchRepo = manifest.linkedRoot
+      ? await repoMatcher(await linkedCheckout(deps, await identity(dir), manifest.linkedRoot), manifest, doc, entry)
+      : undefined;
     packet = await writePortPacket(dir, portId, {
       sourceFile,
       rev,
       entryId: entry.id,
-      incomingTokensCss: formatTokensCss(doc, 'tailwind'),
+      existingRepoMatches: matchRepo?.(inspected.nodes),
+      incomingTokensCss: formatTokensCss(doc, entry.module.endsWith('.astro') ? undefined : 'tailwind'),
       mode,
       module: entry.module,
       jsx,

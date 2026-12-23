@@ -1,0 +1,19 @@
+.repo-setup-field { display: flex; flex-direction: column; gap: var(--spacing-1); }
+.repo-setup-label, .repo-setup-hint, .repo-setup-blocker { margin: 0; color: var(--color-fg-3); font-size: var(--text-meta); line-height: var(--leading-meta); }
+.repo-setup-label { color: var(--color-fg-2); }
+.repo-setup-blocker { color: var(--color-danger); }
+.repo-setup-fold { width: calc(100% + 2 * var(--spacing-2)); margin-inline: calc(-1 * var(--spacing-2)); } /* its chevron lines up with the labels */
+.repo-setup .checkbox { height: auto; min-height: var(--container-row); }
+.repo-setup .checkbox-label { white-space: normal; }
+.repo-setup-path { display: flex; align-items: center; gap: var(--spacing-2); }
+.repo-setup-path > .field { flex: 1; min-width: 0; }
+.repo-setup-list { display: flex; flex-direction: column; max-height: calc(var(--container-section) * 5); overflow: auto; }
+.repo-setup-list .item-row[aria-pressed="true"] { background: var(--color-chip); box-shadow: var(--shadow-chip); }
+/* A long module path wraps instead of truncating; the row grows to hold it. */
+.repo-setup-list .item-row { height: auto; min-height: var(--container-section); padding-block: var(--spacing-2); }
+.repo-setup-list .item-row .mono { min-width: 0; max-width: 60%; flex: 0 1 auto; overflow-wrap: anywhere; text-align: right; }
+.repo-setup-notes { margin: 0; padding-left: var(--spacing-4); color: var(--color-fg-2); font-size: var(--text-meta); line-height: var(--leading-meta); }
+.repo-setup-notes li + li { margin-top: var(--spacing-1); }
+.repo-setup :is(.repo-setup-notes, .repo-setup-hint) :is(.mono, .code-sample) { color: var(--color-fg); overflow-wrap: anywhere; }
+.repo-setup-code { margin: 0; padding: var(--spacing-3); max-height: calc(var(--container-section) * 4); overflow: auto; border-radius: var(--radius-md); background: var(--color-canvas); box-shadow: var(--shadow-line); color: var(--color-fg); line-height: var(--leading-ui); white-space: pre; }
+.repo-setup .repo-setup-field > .button { align-self: flex-start; }

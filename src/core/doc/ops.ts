@@ -1,11 +1,10 @@
 import type { Actor, Attachment, Doc, Node, NodeId, Notice, Style } from '../../shared/types.ts';
 import { authoredPx, BOARD_GAP_X, BOARD_GAP_Y, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard } from '../../shared/layout.ts';
-import { mainOf, shownState } from '../../shared/states.ts';
+import { mainAt, mainOf, shownState } from '../../shared/states.ts';
 import { themeName } from '../../shared/tokens.ts';
 import type { NewNode, Operation } from '../../shared/ops.ts';
-import type { Box } from '../../shared/worker.ts';
 import { childrenIndex, compareOrder, orderAfter, orderBetween, orderBetweenKeys, pageOrder } from './order.ts';
-import { cloneTree, unlink } from './components.ts';
+import { cloneTree, noteReanchored, reanchor, unlink, type Boxes } from './components.ts';
 
 export type OpResult = { touched: Record<NodeId, string[] | '*'>; created: NodeId[]; copies?: [NodeId, NodeId][][]; notices?: Notice[] };
 const own = (o: object, key: string) => Object.hasOwn(o, key);
@@ -13,7 +12,7 @@ const safe = (id: string) => id !== '__proto__' && id !== 'constructor' && id !=
 const GENERIC_MEDIA_NAMES = new Set(['Image', 'Video', 'SVG']);
 const message = ({ author, text, at, attachments }: { author: Actor; text: string; at: string; attachments?: Attachment[] }) => ({ author, text, at, ...(attachments && { attachments }) });
 export const unknownNode = (id: string) => `Unknown node ${id}. Ids change after a delete or a replace; find the node with find_nodes or get_tree_summary.`;
-export const unknownComment = (id: string) => `Unknown comment thread: ${id}. Comments on deleted or replaced nodes are removed automatically; call list_comment_threads to see open threads.`;
+export const unknownComment = (id: string) => `Unknown comment thread: ${id}. A thread stays when its node is deleted or replaced, and goes only with its page or when it is deleted; call list_comment_threads to see open threads.`;
 export const foreignId = (id: string) => `Id ${id} is outside the replaced node: a replace may reuse only the ids of its target and the target's descendants, and other writes take no ids.`;
 const need = <T>(map: Record<string, T>, id: string, missing = (id: string) => `Unknown id: ${id}`): T => {
   if (!safe(id) || !own(map, id)) throw new Error(missing(id));
@@ -22,11 +21,12 @@ const need = <T>(map: Record<string, T>, id: string, missing = (id: string) => `
 const copyStates = (states: NonNullable<Node['states']>) => Object.fromEntries(Object.entries(states).map(([name, pairs]) => [name, pairs.map(([p, v]) => [p, v] as Style)]));
 // Editor-owned fields a replaced node keeps from its retained id unless the input sets them; one rule for the replace root and its descendants.
 const retained = (input: NewNode, before: Node | undefined): Partial<Node> => {
+  const layoutSet = input.layoutSet ?? before?.layoutSet;
   const off = input.off ?? before?.off, exports = input.exports ?? before?.exports;
   const states = input.states ?? before?.states, state = input.state ?? before?.state, theme = input.theme ?? before?.theme;
   const note = input.note ?? before?.note, locked = input.locked ?? before?.locked, guides = input.guides ?? before?.guides, grids = input.grids ?? before?.grids;
   const component = input.component ?? before?.component, source = input.source ?? before?.source, over = input.over ?? before?.over;
-  return { ...(off ? { off: off.map(pair => [...pair] as typeof pair) } : {}), ...(exports ? { exports: exports.map(item => ({ ...item })) } : {}), ...(states ? { states: copyStates(states) } : {}), ...(state ? { state } : {}), ...(theme ? { theme } : {}), ...(note ? { note } : {}), ...(locked ? { locked } : {}), ...(guides ? { guides: guides.map(guide => ({ ...guide })) } : {}), ...(grids ? { grids: grids.map(grid => ({ ...grid })) } : {}), ...(component ? { component } : {}), ...(source ? { source } : {}), ...(over ? { over: [...over] } : {}) };
+  return { ...(before?.propertyName && before.type === input.type ? { propertyName: before.propertyName } : {}), ...(layoutSet ? { layoutSet } : {}), ...(off ? { off: off.map(pair => [...pair] as typeof pair) } : {}), ...(exports ? { exports: exports.map(item => ({ ...item })) } : {}), ...(states ? { states: copyStates(states) } : {}), ...(state ? { state } : {}), ...(theme ? { theme } : {}), ...(note ? { note } : {}), ...(locked ? { locked } : {}), ...(guides ? { guides: guides.map(guide => ({ ...guide })) } : {}), ...(grids ? { grids: grids.map(grid => ({ ...grid })) } : {}), ...(component ? { component } : {}), ...(source ? { source } : {}), ...(over ? { over: [...over] } : {}) };
 };
 const alloc = (doc: Doc, kind: 'n' | 'p' | 'c' | 'd') => `${kind}${(doc.nextId++).toString(36)}`;
 const descendants = (doc: Doc, id: string, index = childrenIndex(doc)): string[] => {
@@ -56,7 +56,26 @@ const mark = (result: OpResult, id: string, property?: string) => {
   else if (result.touched[id] !== '*') result.touched[id] = [...new Set([...(result.touched[id] ?? []), property])];
 };
 
-export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId, Box | null>): OpResult {
+// The nodes to measure before an operation, so the threads it moves keep their place: every commented node it may remove (instance copies
+// of a removed or moved main layer too) with all its ancestors.
+export function commentAnchors(doc: Doc, op: Operation): NodeId[] {
+  const anchors = [...new Set(Object.values(doc.comments).map(comment => comment.nodeId))].filter(id => own(doc.nodes, id));
+  const steps = (op.name === 'batch' ? op.args.operations : [op]).flatMap(step => step.name === 'replaceNodes' ? [step.args.target] : step.name === 'removeNodes' || step.name === 'moveNodes' ? step.args.ids : []);
+  if (!anchors.length || !steps.length) return [];
+  const from = new Set(steps);
+  const reached = (id: NodeId, seen = new Set<NodeId>()): boolean => {
+    for (let node: Node | undefined = doc.nodes[id]; node && !seen.has(node.id); node = doc.nodes[node.parent]) {
+      seen.add(node.id);
+      if (from.has(node.id) || node.source !== undefined && reached(node.source, seen)) return true;
+    }
+    return false;
+  };
+  const found = new Set<NodeId>();
+  for (const id of anchors) if (reached(id)) for (let node: Node | undefined = doc.nodes[id]; node; node = doc.nodes[node.parent]) found.add(node.id);
+  return [...found];
+}
+
+export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpResult {
   const result: OpResult = { touched: Object.create(null), created: [] };
   let kidsIndex: Map<string, Node[]> | undefined;
   const getIndex = () => (kidsIndex ??= childrenIndex(doc));
@@ -96,12 +115,13 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
     }
     result.created.push(...next.created);
     if (next.copies) (result.copies ??= []).push(...next.copies);
+    for (const notice of next.notices ?? []) if (notice.kind === 'commentsReanchored') for (const { id, nodeId } of notice.comments) noteReanchored(result, id, nodeId);
   };
   switch (op.name) {
     case 'batch': {
       for (const item of op.args.operations) {
         if (item.name === 'batch') throw Error('Nested batch');
-        merge(applyOperation(doc, item));
+        merge(applyOperation(doc, item, measured));
       }
       break;
     }
@@ -141,14 +161,15 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
         const name = inPlace && GENERIC_MEDIA_NAMES.has(root.name) && target.name && !GENERIC_MEDIA_NAMES.has(target.name) ? target.name : root.name;
         doc.nodes[target.id] = { ...fields, name, id: target.id, parent: target.parent, order: target.order, styles: styles.map(pair => [...pair]), ...retained(root, target) };
       }
-      for (const id of old) if (!planned.has(id)) { mark(result, id); delete doc.nodes[id]; }
+      const dropped = new Set([...old].filter(id => !planned.has(id)));
+      reanchor(doc, dropped, result, measured, target.id);
+      for (const id of dropped) { mark(result, id); delete doc.nodes[id]; }
       for (const [id, item] of planned) {
         const { input, parent, order } = item;
         const { children: _children, id: _id, parent: _parent, order: _order, ...fields } = input;
         doc.nodes[id] = { ...fields, id, parent, order, styles: input.styles.map(pair => [...pair]), ...retained(input, doc.nodes[id]) };
         mark(result, id);
       }
-      for (const [id, comment] of Object.entries(doc.comments)) if (!own(doc.nodes, comment.nodeId) && !own(doc.pages, comment.nodeId)) delete doc.comments[id];
       mark(result, target.id);
       break;
     }
@@ -156,8 +177,8 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
       for (const id of op.args.ids) need(doc.nodes, id, unknownNode);
       const index = getIndex();
       const removed = new Set(op.args.ids.flatMap(id => descendants(doc, id, index)));
+      reanchor(doc, removed, result, measured);
       for (const id of removed) { mark(result, doc.nodes[id].parent); mark(result, id); delete doc.nodes[id]; }
-      for (const [id, c] of Object.entries(doc.comments)) if (removed.has(c.nodeId)) delete doc.comments[id];
       break;
     }
     case 'moveNodes': {
@@ -275,6 +296,20 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
       }
       break;
     }
+    case 'setComponentProperty': {
+      const { id, name } = op.args;
+      const node = need(doc.nodes, id, unknownNode);
+      const main = mainAt(doc.nodes, id);
+      if (!main || (node.type !== 'text' && node.type !== 'svg')) throw Error('Select text or an icon inside a main component');
+      if (name === null) delete node.propertyName;
+      else {
+        if (!name.trim() || name.length > 100) throw Error('Invalid property name');
+        if (scoped(doc, main).some(key => key !== id && doc.nodes[key].propertyName?.toLowerCase() === name.trim().toLowerCase())) throw Error('Property name already in use');
+        node.propertyName = name.trim();
+      }
+      mark(result, id, 'propertyName');
+      break;
+    }
     case 'createComponent': {
       const node = need(doc.nodes, op.args.id, unknownNode);
       if (node.type !== 'frame') throw Error(`Only a frame can be a component: ${node.id}`);
@@ -284,7 +319,12 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
     case 'insertInstance': {
       const main = need(doc.nodes, op.args.component, unknownNode);
       if (!main.component) throw Error(`Not a component: ${main.id}`);
-      const id = insert(op.args.parent, cloneTree(doc, main.id, false, false, getIndex()), op.args.before);
+      const tree = cloneTree(doc, main.id, false, false, getIndex());
+      // A page-level component main carries canvas coordinates; strip them when instantiating into a flow frame unless explicitly positioned.
+      if (own(doc.pages, main.parent) && !own(doc.pages, op.args.parent) && !op.args.styles?.set?.some(([k]) => k === 'left' || k === 'top' || k === 'position')) {
+        tree.styles = tree.styles.filter(([k]) => k !== 'position' && k !== 'left' && k !== 'top');
+      }
+      const id = insert(op.args.parent, tree, op.args.before);
       if (op.args.styles) merge(applyOperation(doc, { name: 'setStyles', args: { updates: [{ id, ...op.args.styles }] } }));
       break;
     }
@@ -374,7 +414,11 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
         delete doc.tokens[name]; delete doc.tokenMeta[name];
         if (doc.themes) for (const overrides of Object.values(doc.themes)) delete overrides[name];
       }
-      for (const [name, value] of Object.entries(op.args.set ?? {})) { if (!safe(name) || !name.startsWith('--')) throw new Error('Invalid token'); doc.tokens[name] = value; }
+      for (const [name, value] of Object.entries(op.args.set ?? {})) {
+        if (!safe(name) || !name.startsWith('--')) throw new Error('Invalid token');
+        if (op.args.createOnly && own(doc.tokens, name)) throw new Error(`Token already exists: ${name}`);
+        doc.tokens[name] = value;
+      }
       for (const [name, meta] of Object.entries(op.args.meta ?? {})) { if (!own(doc.tokens, name)) throw Error(`Unknown token: ${name}`); doc.tokenMeta[name] = meta; }
       if (op.args.themes) {
         for (const [theme, overrides] of Object.entries(op.args.themes)) {
@@ -537,7 +581,7 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Record<NodeId
       const onPage = safe(op.args.nodeId) && own(doc.pages, op.args.nodeId);
       if (!onPage) need(doc.nodes, op.args.nodeId, unknownNode);
       const id = alloc(doc, 'c');
-      doc.comments[id] = { id, nodeId: op.args.nodeId, offset: op.args.offset, status: 'open', messages: [message(op.args)] };
+      doc.comments[id] = { id, nodeId: op.args.nodeId, offset: op.args.offset, ...(op.args.region && { region: op.args.region }), status: 'open', messages: [message(op.args)] };
       if (!onPage) mark(result, op.args.nodeId);
       break;
     }

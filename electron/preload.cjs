@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('chortDesktop', {
   showNotes: () => ipcRenderer.invoke('chort:whats-new'),
   checkForUpdates: () => ipcRenderer.invoke('chort:check-for-updates'),
   serverInfo: () => ipcRenderer.invoke('chort:server-info'),
+  chooseFolder: () => ipcRenderer.invoke('chort:choose-folder'),
   menuState: state => ipcRenderer.send('chort:menu-state', state),
   onMenuCommand: handler => {
     const receive = (_event, command, file) => handler(command, file);

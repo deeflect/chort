@@ -6,6 +6,7 @@ import { parseTransform, readKind, writeKind, type Kind } from '../../../../insp
 import { percentOf, readSize, sizeLabel, writeSize, type Axis } from '../../../../inspect/size.ts';
 import type { Style } from '../../../../../shared/types.ts';
 import { resolved, tokenLiteral, tokensOf, useTokenField } from './Tokens.tsx';
+import { IconTile, Row } from '../../../ui/controls.tsx';
 import { Menu } from '../../../ui/Menu.tsx';
 import { Tooltip } from '../../../ui/Tooltip.tsx';
 import { choice, livePreview, NumberField, Select } from './NumberField.tsx';
@@ -51,11 +52,8 @@ function Containers({ ctx, close }: { ctx: Ctx; close: () => void }) {
   return <div className="ins-containers">
     <div className="ins-containers-head">Container</div>
     <div className="ins-containers-list" onKeyDown={keys}>
-      {rows.map(row => <button key={row.key} type="button" className="ins-containers-row interactive" aria-pressed={row.checked} onClick={() => { close(); apply(row.pick); }}>
-        <span className="mono ins-containers-name">{row.label}</span>
-        <span className="mono ins-containers-value">{row.value}</span>
-        <span className="menu-check">{row.checked && <Check size={16} strokeWidth={1.5} aria-hidden />}</span>
-      </button>)}
+      {rows.map(row => <Row key={row.key} size="small" label={row.label} aria-pressed={row.checked} onClick={() => { close(); apply(row.pick); }}
+        trailing={<><span className="mono">{row.value}</span><span className="menu-check">{row.checked && <Check size={12} strokeWidth={1.5} aria-hidden />}</span></>} />)}
     </div>
   </div>;
 }
@@ -68,10 +66,8 @@ function SizeMode({ ctx, axis }: { ctx: Ctx; axis: Axis }) {
   const amount = (mode: string) => mode === 'relative' ? percentOf(Number.parseFloat(ctx.facts.computed?.[node.id]?.[axis] ?? '') || pixels, content(ctx, axis)) : pixels;
   const close = () => setAnchor(null);
   return <>
-    <button type="button" className="ins-chevron-button" aria-label={`${title(axis)} sizing`} aria-haspopup="menu" aria-expanded={!!anchor}
-      onClick={event => setAnchor(anchor ? null : (event.currentTarget.closest('.ins-field') as HTMLElement).getBoundingClientRect())}>
-      <ChevronDown size={12} strokeWidth={2} className="ins-chevron" aria-hidden />
-    </button>
+    <IconTile icon={ChevronDown} className="ins-chevron-button" label={`${title(axis)} sizing`} aria-haspopup="menu" aria-expanded={!!anchor}
+      onClick={event => setAnchor(anchor ? null : (event.currentTarget.closest('.ins-field') as HTMLElement).getBoundingClientRect())} />
     {anchor && <Menu anchor={anchor} label={`${title(axis)} sizing`} onClose={close} className={axis === 'width' ? 'ins-size-menu' : ''}
       items={[...MODES.filter(item => item.mode !== 'fill' && item.mode !== 'relative' || parent).map(item => {
         const row = choice(item.label, current === item.mode, () => apply(() => writeSize(node, parent, axis, item.mode, amount(item.mode))), item.icon);
@@ -123,7 +119,7 @@ export function MinMax({ ctx }: { ctx: Ctx }) {
 
 // The remove in a control's trailing slot (extra rows): a tile on the trailing-icon line.
 export const RemoveTile = ({ label, onRemove }: { label: string; onRemove: () => void }) => <Tooltip label="Remove">
-  <button type="button" className="ins-split ins-remove interactive" aria-label={label} onClick={onRemove}><Minus size={14} strokeWidth={1.5} aria-hidden /></button>
+  <IconTile icon={Minus} className="ins-remove" label={label} onClick={onRemove} />
 </Tooltip>;
 // A labelled row on the thirds: label in column 1, one control across columns 2 and 3, the remove (if any) inside its trailing slot.
 export const LabelRow = ({ label, remove, children }: { label: string; remove?: ReactNode; children: ReactNode }) => <div className="ins-extra is-wide">

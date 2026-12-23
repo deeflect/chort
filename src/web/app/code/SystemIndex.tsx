@@ -1,20 +1,19 @@
+import { Fragment } from 'react';
 import {
-  ChevronDown,
-  ChevronRight,
-  Component,
-  Layers,
+  Box,
   Palette,
   PanelTop,
   SquareRoundCorner,
   Timer,
   Type,
+  type LucideIcon,
 } from 'lucide-react';
 import type { SystemComponent, SystemElement } from '../../../shared/code.ts';
-import { PlainButton } from '../ui/controls.tsx';
+import { Disclosure, Row } from '../ui/controls.tsx';
 
 export type FoundationKey = 'palette' | 'typography' | 'radius' | 'motion';
 
-const FOUNDATIONS: { id: FoundationKey; label: string; icon: typeof Palette }[] = [
+const FOUNDATIONS: { id: FoundationKey; label: string; icon: LucideIcon }[] = [
   { id: 'palette', label: 'Palette', icon: Palette },
   { id: 'typography', label: 'Typography', icon: Type },
   { id: 'radius', label: 'Spacing & Radius', icon: SquareRoundCorner },
@@ -61,93 +60,42 @@ export function SystemIndex({
     title: string,
     items: T[],
     grouped: [string | null, T[]][],
-    Icon: typeof Component,
+    icon: LucideIcon,
     onSelect: (id: string) => void,
   ) => {
     if (!items.length) return null;
-    const tierClosed = closedGroups.has(tierKey);
+    const open = !closedGroups.has(tierKey);
     return (
       <div className="code-index-group">
-        <PlainButton
-          className="code-token-head interactive"
-          aria-expanded={!tierClosed}
-          onClick={() => toggleGroup(tierKey)}
-        >
-          {tierClosed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-          <Icon size={13} strokeWidth={1.5} />
-          <span>{title}</span>
-          <small>{items.length}</small>
-        </PlainButton>
-        {!tierClosed &&
+        <Disclosure className="code-token-head" open={open} onToggle={() => toggleGroup(tierKey)} label={title} count={items.length} />
+        {open &&
           grouped.map(([groupName, groupItems]) => {
-            if (!groupName) {
-              return groupItems.map((item) => (
-                <PlainButton
-                  key={item.id}
-                  aria-pressed={selectedId === item.id}
-                  className="code-row code-index-item interactive"
-                  onClick={() => onSelect(item.id)}
-                >
-                  <Icon size={13} strokeWidth={1.5} />
-                  <span>{item.name}</span>
-                </PlainButton>
-              ));
-            }
             const gKey = `${tierKey}:${groupName}`;
-            const gClosed = closedGroups.has(gKey);
+            const gOpen = !groupName || !closedGroups.has(gKey);
             return (
-              <div key={gKey} className="code-index-sub">
-                <PlainButton
-                  className="code-token-head code-index-subhead interactive"
-                  aria-expanded={!gClosed}
-                  onClick={() => toggleGroup(gKey)}
-                >
-                  {gClosed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
-                  <span>{groupName}</span>
-                  <small>{groupItems.length}</small>
-                </PlainButton>
-                {!gClosed &&
-                  groupItems.map((item) => (
-                    <PlainButton
-                      key={item.id}
-                      aria-pressed={selectedId === item.id}
-                      className="code-row code-index-leaf interactive"
-                      onClick={() => onSelect(item.id)}
-                    >
-                      <Icon size={13} strokeWidth={1.5} />
-                      <span>{item.name}</span>
-                    </PlainButton>
-                  ))}
-              </div>
+              <Fragment key={gKey}>
+                {groupName && <Disclosure indent={1} open={gOpen} onToggle={() => toggleGroup(gKey)} label={groupName} count={groupItems.length} />}
+                {gOpen && groupItems.map((item) => (
+                  <Row key={item.id} size="small" icon={icon} label={item.name} indent={groupName ? 1 : undefined}
+                    className={groupName ? '' : 'code-index-item'} aria-pressed={selectedId === item.id} onClick={() => onSelect(item.id)} />
+                ))}
+              </Fragment>
             );
           })}
       </div>
     );
   };
+  const foundations = !closedGroups.has('idx:foundations');
 
   return (
     <div className="code-scroll code-index">
-      <div className="code-index-head">Index</div>
       <div className="code-index-group">
-        <PlainButton
-          className="code-token-head interactive"
-          aria-expanded={!closedGroups.has('idx:foundations')}
-          onClick={() => toggleGroup('idx:foundations')}
-        >
-          {closedGroups.has('idx:foundations') ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-          <Layers size={13} strokeWidth={1.5} />
-          <span>Foundations</span>
-          <small>{FOUNDATIONS.length}</small>
-        </PlainButton>
-        {!closedGroups.has('idx:foundations') &&
-          FOUNDATIONS.map(({ id, label, icon: Icon }) => (
-            <PlainButton key={id} className="code-row code-index-item interactive" onClick={() => onJumpFoundation(id)}>
-              <Icon size={13} strokeWidth={1.5} />
-              <span>{label}</span>
-            </PlainButton>
-          ))}
+        <Disclosure className="code-token-head" open={foundations} onToggle={() => toggleGroup('idx:foundations')} label="Foundations" />
+        {foundations && FOUNDATIONS.map(({ id, label, icon }) => (
+          <Row key={id} size="small" className="code-index-item" icon={icon} label={label} onClick={() => onJumpFoundation(id)} />
+        ))}
       </div>
-      {renderTier('idx:elements', 'Elements', elements, elementGroups, Component, onSelectElement)}
+      {renderTier('idx:elements', 'Elements', elements, elementGroups, Box, onSelectElement)}
       {renderTier('idx:components', 'Components', components, componentGroups, PanelTop, onSelectComponent)}
     </div>
   );

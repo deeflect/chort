@@ -10,9 +10,9 @@ import './report.css';
 export const systemLine = (system: SystemInfo, commit = true) => `chort ${system.version}${commit ? ` (${system.commit})` : ''} · ${system.os} · ${system.arch}`;
 
 // Quiet text button that copies and says so for 1.5 s; both labels share one grid cell, so the width never changes.
-export function CopyText({ text, label, className = '', disabled }: { text: string; label: string; className?: string; disabled?: boolean }) {
+export function CopyText({ text, label, variant, className = '', disabled }: { text: string; label: string; variant?: 'ghost'; className?: string; disabled?: boolean }) {
   const [copied, copy] = useCopy(text);
-  return <Button className={`copy-text ${className}`} icon={copied ? Check : Copy} disabled={disabled} onClick={() => copy()}>
+  return <Button variant={variant} className={`copy-text ${className}`} icon={copied ? Check : Copy} disabled={disabled} onClick={() => copy()}>
     <span className="copy-text-labels"><span aria-hidden={copied}>{label}</span><span aria-hidden={!copied}>Copied</span></span>
   </Button>;
 }
@@ -46,7 +46,7 @@ export function ReportDialog({ send, system, loadLogs, capture, crash, onClose }
     labels: ['bug'],
   });
 
-  if (phase === 'sent') return <Dialog label="Report a bug" className="shortcuts report" onClose={onClose}>
+  if (phase === 'sent') return <Dialog label="Report a bug" size="sm" className="report" onClose={onClose}>
     <div className="report-head is-plain"><IconButton icon={X} label="Close" onClick={onClose} /></div>
     <div className="report-sent" role="status">
       <span className="report-sent-glyph"><Glyph state="done" size={64} /></span>
@@ -58,7 +58,7 @@ export function ReportDialog({ send, system, loadLogs, capture, crash, onClose }
   </Dialog>;
 
   const sending = phase === 'sending';
-  return <Dialog label="Report a bug" className="shortcuts report" onClose={onClose}>
+  return <Dialog label="Report a bug" size="sm" className="report" onClose={onClose}>
     <div className="report-head"><h2 className="report-title">Report a bug</h2><IconButton icon={X} label="Close" onClick={onClose} /></div>
     <div className={`report-body${sending ? ' is-sending' : ''}`} inert={sending}>
       <TextArea className="report-text" autoFocus aria-label="What happened" value={text} onChange={event => setText(event.currentTarget.value)}
@@ -67,38 +67,38 @@ export function ReportDialog({ send, system, loadLogs, capture, crash, onClose }
     </div>
     <div className={`report-attached${sending ? ' is-sending' : ''}`} inert={sending}>
       <span className="report-label">Sent with it</span>
-      {system && <div className="report-row"><Monitor size={16} strokeWidth={1.5} aria-hidden /><span className="report-system mono">{systemLine(system)}</span></div>}
+      {system && <div className="report-row"><Monitor size={14} strokeWidth={1.5} aria-hidden /><span className="report-system mono">{systemLine(system)}</span></div>}
       <div className="report-row">
-        <FileText size={16} strokeWidth={1.5} aria-hidden />
+        <FileText size={14} strokeWidth={1.5} aria-hidden />
         <span>Recent logs</span>
         {loadLogs && <button type="button" className="report-view interactive" aria-expanded={viewing} onClick={() => setViewing(!viewing)}>View</button>}
         <span className="report-fill" />
         <Switch label="Recent logs" checked={logs} onChange={setLogs} />
       </div>
-      {viewing && <pre className="report-logs mono" tabIndex={0} aria-label="Recent logs">{logText ?? ''}</pre>}
+      {viewing && <pre className="report-logs code-sample" tabIndex={0} aria-label="Recent logs">{logText ?? ''}</pre>}
       {capture && <div className="report-row">
-        <Image size={16} strokeWidth={1.5} aria-hidden />
+        <Image size={14} strokeWidth={1.5} aria-hidden />
         <span className="report-fill">Screenshot of this window</span>
         <Switch label="Screenshot of this window" checked={shoot} onChange={setShoot} />
       </div>}
       {crash && <div className="report-row">
-        <TriangleAlert size={16} strokeWidth={1.5} aria-hidden />
+        <TriangleAlert size={14} strokeWidth={1.5} aria-hidden />
         <span>Crash</span>
-        <span className="report-crash mono" title={crash}>{crash.split('\n')[0]}</span>
-        <Lock size={16} strokeWidth={1.5} className="report-dim" aria-label="Always sent" />
+        <span className="report-crash code-sample" title={crash}>{crash.split('\n')[0]}</span>
+        <Lock size={14} strokeWidth={1.5} className="report-dim" aria-label="Always sent" />
       </div>}
     </div>
     {phase === 'failed'
       ? <div className="report-foot" role="alert">
-        <CircleAlert size={14} strokeWidth={1.5} className="report-alert" aria-hidden />
+        <CircleAlert size={12} strokeWidth={1.5} className="report-alert" aria-hidden />
         <span className="report-note is-failed">Couldn't reach chort.design</span>
-        <CopyText className="report-quiet" text={asText} label="Copy report" />
+        <CopyText variant="ghost" className="report-quiet" text={asText} label="Copy report" />
         <Button variant="primary" className="report-primary" onClick={submit}>Try again</Button>
       </div>
       : <div className="report-foot">
-        <Lock size={14} strokeWidth={1.5} className="report-dim" aria-hidden />
+        <Lock size={12} strokeWidth={1.5} className="report-dim" aria-hidden />
         <span className="report-note">Private · <a className="report-view interactive" href={issueHref} target="_blank" rel="noopener">or open on GitHub</a></span>
-        <Button className="report-quiet" onClick={onClose}>Cancel</Button>
+        <Button variant="ghost" className="report-quiet" onClick={onClose}>Cancel</Button>
         <button type="button" className={`button button-primary interactive report-primary${sending ? ' is-sending' : ''}`} disabled={!text.trim()} onClick={submit}>
           {sending && <Glyph state="working" size={16} />}
           <span>{sending ? 'Sending' : 'Send report'}</span>

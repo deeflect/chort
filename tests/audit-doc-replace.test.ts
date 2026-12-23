@@ -54,6 +54,7 @@ test('write_html replace keeps a retained child\'s component, note, lock, guides
   const instance = body((await h.registry.call('create_instance', { fileId: file, componentId: card, parentId: b }, 'Codex')).text).instance;
   await h.registry.call('set_notes', { fileId: file, notes: [{ id: card, note: 'Keep me' }] }, 'Codex');
   await entry.store.commit(human, 'h4', { name: 'lockNodes', args: { ids: [card], locked: true } });
+  await h.registry.call('get_node_info', { fileId: file, nodeIds: [card, label] }, 'Codex');
   h.stage.normalize.mockImplementationOnce(async () => ({ nodes: [{ id: card, type: 'frame' as const, name: 'Card', styles: [['padding', '12px']] as [string, string][], children: [{ id: label, type: 'text' as const, name: 'Label', styles: [], text: 'New' }] }], ignoredStyles: {}, warnings: [] }));
   await h.registry.call('write_html', { fileId: file, targetNodeId: a, mode: 'replace', html: `<div id="${card}"><span id="${label}">New</span></div>` }, 'Codex');
   const doc = entry.store.snapshot();

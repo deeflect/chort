@@ -1,44 +1,23 @@
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ApiMethods } from '../../../../shared/api.ts';
 import { api } from '../../../client/api.ts';
-import { Bot, Check, Code, Monitor, MousePointer2, Plug, Wind, Zap, type LucideIcon } from 'lucide-react';
+import { Bot, ChevronRight, Code, Monitor, MousePointer2, Plug, Wind, Zap, type LucideIcon } from 'lucide-react';
 import { fileName } from '../../TabBar.tsx';
 import { openTab, useClient } from '../../store.ts';
-import { agentStatus, StateDot, workFile, type Info } from '../Agents.tsx';
+import { agentStatus, workFile, type Info } from '../Agents.tsx';
 import { Button, ItemRow } from '../controls.tsx';
 import { Logo } from '../Logo.tsx';
-import { Command, Tile } from './parts.tsx';
-import { connectSteps, type Step } from './steps.ts';
+import { Command } from './parts.tsx';
 
 type Entry = Info['clients'][number] | Info['apps'][number];
 type Result = ApiMethods['agents.connect']['result'];
+type Panel = 'manual' | 'code' | null;
 // Clients this session registered; kept in memory only, so "Added" holds while Settings is closed and reopened.
 const added = new Set<string>();
 // Editor apps use Lucide glyphs; CLI clients use their brand marks from Logo.tsx.
-const GLYPHS: Record<string, LucideIcon> = { cline: Bot, cursor: MousePointer2, vscode: Code, windsurf: Wind, 'claude-desktop': Monitor, zed: Zap };
-const PROMPTS = [
-  'Build a pricing section with three plans on a new artboard in chort',
-  'Make three colour tokens and a swatch board in chort',
-  'Check the open file in chort for values that drift from its tokens and fix them',
-];
+const GLYPHS: Record<string, LucideIcon> = { cline: Bot, cursor: MousePointer2, vscode: Code, windsurf: Wind, 'claude-desktop': Monitor, zed: Zap, other: Plug };
 
-const Mark = ({ id }: { id: string }) => { const Icon = GLYPHS[id]; return <span className="set-logo">{Icon ? <Icon size={16} strokeWidth={1.5} aria-hidden /> : <Logo client={id} size={16} />}</span>; };
-
-function Head({ logo, name, state, children }: { logo: ReactNode; name: string; state?: { connected: boolean; label?: string; added?: boolean }; children?: ReactNode }) {
-  return <div className="set-card-head">
-    {logo}
-    <div className="set-text">
-      <span className="set-name">{name}</span>
-      {state && <span className={`set-state${state.connected ? ' is-connected' : ''}`}><span className="set-state-dot" aria-hidden />{state.label ?? (state.connected ? 'Connected' : state.added ? 'Added. Start a new session to connect' : 'Not connected')}</span>}
-    </div>
-    {children}
-  </div>;
-}
-
-const Item = ({ n, state, title, children }: { n: number; state: Step; title: string; children?: ReactNode }) => <li className={`set-step is-${state}`}>
-  <span className="set-step-mark" aria-hidden>{state === 'done' ? <Check size={12} strokeWidth={2} /> : n}</span>
-  <div className="set-step-body"><span className="set-step-title">{title}</span>{children}</div>
-</li>;
+const Mark = ({ id }: { id: string }) => { const Icon = GLYPHS[id]; return <span className="icon-slot set-conn-mark">{Icon ? <Icon size={14} strokeWidth={1.5} aria-hidden /> : <Logo client={id} size={14} />}</span>; };
 
 // Adds chort to a CLI agent (agents.connect); shared by this pane and onboarding.
 export function useConnect(row: { id: string; name: string }, profile?: 'code') {
@@ -59,78 +38,92 @@ export function useConnect(row: { id: string; name: string }, profile?: 'code') 
 
 export const otherConfig = (url: string) => JSON.stringify({ mcpServers: { [new URL(url).searchParams.get('profile') === 'code' ? 'chort-code' : 'chort']: { type: 'http', url } } }, null, 2);
 
-function CodeConnection({ row }: { row: Entry }) {
-  const { result,ok,note,connect } = useConnect(row,'code');
-  return <details className="set-manual">
-    <summary className="set-manual-head interactive">Code (Beta)</summary>
-    <Button onClick={()=>void connect()} disabled={result==='busy'||ok}>{ok?'Code profile added':result==='busy'?'Adding…':'Add Code profile'}</Button>
-    {note && <p className="set-connect-note" role="status">{note}</p>}
-  </details>;
+// Content that slides open under a row or an action; closed content stays mounted so it can animate out, and is inert meanwhile.
+const Reveal = ({ open, id, className = '', children }: { open: boolean; id?: string; className?: string; children: ReactNode }) =>
+  <div id={id} className={`set-reveal${open ? ' is-open' : ''}`} inert={!open}><div className={`set-reveal-inner ${className}`}>{children}</div></div>;
+
+const Toggle = ({ panel, value, set, children }: { panel: Panel; value: Panel; set: (next: Panel) => void; children: string }) =>
+  <Button className="set-pill" aria-expanded={panel === value} onClick={() => set(panel === value ? null : panel)}>{children}</Button>;
+
+// Keeps an open row in view while it grows, so the last agent's actions scroll into the pane as they open.
+function useReveal(open: boolean, panel: Panel) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const row = ref.current, scroller = row?.closest<HTMLElement>('.set-body');
+    if (!open || !row || !scroller) return;
+    const until = performance.now() + 400; // longer than the expansion, so the scroll follows it to the end
+    const follow = () => {
+      if (performance.now() > until) return;
+      const box = row.getBoundingClientRect(), view = scroller.getBoundingClientRect();
+      const below = box.bottom + parseFloat(getComputedStyle(scroller).paddingBottom) - view.bottom;
+      if (below > 0) scroller.scrollTop += Math.min(below, box.top - view.top);
+    };
+    const observer = new ResizeObserver(follow);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [open, panel]);
+  return ref;
 }
 
-function Detail({ row, onClose }: { row: Entry; onClose: () => void }) {
+function Row({ entry, url, open, onToggle, onClose }: { entry?: Entry; url: string; open: boolean; onToggle: () => void; onClose: () => void }) {
   const client = useClient();
-  const file = workFile(row.id);
-  const status = agentStatus(row.id, client.agents, !!file);
-  const seen = !!status.lastSeen || status.kind === 'active';
-  const connected = status.kind === 'active' || status.kind === 'recent';
-  const { result, done, ok, note, connect } = useConnect(row);
-  const [found, add, first] = connectSteps(row.found && done?.outcome !== 'missing', ok, seen);
-  const manual = 'command' in row ? row.command : row.config;
-  const canRegister = 'command' in row || row.setup;
-  const action = canRegister
-    ? <Button variant="primary" disabled={result === 'busy'} aria-busy={result === 'busy'} onClick={() => void connect()}>{result === 'busy' ? 'Adding' : seen && 'command' in row ? 'Install chort skill' : `Add to ${row.name}`}</Button>
-    : row.link && <Button variant="primary" onClick={() => { window.location.href = row.link!; }}>{`Add to ${row.name}`}</Button>;
-  const headLabel = status.kind !== 'none' ? status.label : ok ? 'Added. Start a new session to connect' : 'Not connected';
-  return <section className="set-agent" aria-label={row.name}>
-    <Head logo={<Mark id={row.id} />} name={row.name} state={{ connected, label: headLabel, added: ok }}>
-      {file && <Button className="set-go" onClick={() => { openTab(file); onClose(); }}>Go to its work</Button>}
-    </Head>
-    <ol className="set-steps">
-      <Item n={1} state={found} title={found === 'done' ? `${row.name} found` : `Install ${row.name}`} />
-      <Item n={2} state={add} title={add === 'done' ? `Added to ${row.name}` : `Add chort to ${row.name}`}>
-        {(add !== 'done' || (seen && !ok && 'command' in row)) && (action ?? ('file' in row && <><span className="set-path mono">{row.file}</span><Command text={manual} label="Copy config" /></>))}
-        {note && <p className="set-connect-note" role="status">{note}</p>}
-      </Item>
-      <Item n={3} state={first} title={seen ? status.label : 'Run a prompt'}>
-        {PROMPTS.map(prompt => <Command key={prompt} text={prompt} label="Copy prompt" />)}
-      </Item>
-    </ol>
-    {action && <details className="set-manual">
-      <summary className="set-manual-head interactive">Install manually</summary>
-      {'file' in row && <span className="set-path mono">{row.file}</span>}
-      <Command text={manual} label={'command' in row ? `Copy ${row.name} command` : 'Copy config'} />
-    </details>}
-    {canRegister && <CodeConnection row={row} />}
-    {file && <div className="set-fact"><span>File</span><span title={fileName(file)}>{fileName(file)}</span></div>}
-  </section>;
+  const id = entry?.id ?? 'other', name = entry?.name ?? 'Other agents';
+  const file = entry ? workFile(entry.id) : null;
+  const status = entry ? agentStatus(entry.id, client.agents, !!file) : null;
+  const seen = !!status && (!!status.lastSeen || status.kind === 'active');
+  const live = status?.kind === 'active' || status?.kind === 'recent';
+  const main = useConnect(entry ?? { id, name }), code = useConnect(entry ?? { id, name }, 'code');
+  const [panel, setPanel] = useState<Panel>(null);
+  const ref = useReveal(open, panel);
+  const cli = !!entry && 'command' in entry;
+  const canRegister = cli || (!!entry && 'setup' in entry && !!entry.setup);
+  const link = entry && 'link' in entry ? entry.link : undefined;
+  const busy = main.result === 'busy', failed = !!main.note && !main.ok;
+  const label = status && status.kind !== 'none' ? status.label : main.ok ? 'Added' : null;
+  const note = main.note ?? (main.ok && !seen ? 'Start a new session to connect' : null);
+  const primary = canRegister
+    ? !main.ok && (!seen || cli) && <Button variant="primary" className="set-pill" disabled={busy} aria-busy={busy} onClick={() => void main.connect()}>{busy ? 'Adding' : failed ? 'Retry' : seen ? 'Install skill' : 'Connect'}</Button>
+    : link && !seen && <Button variant="primary" className="set-pill" onClick={() => { window.location.href = link; }}>Connect</Button>;
+  const manual = entry ? 'command' in entry ? entry.command : entry.config : otherConfig(url);
+  const body = `set-conn-${id}`;
+  return <div ref={ref} role="listitem" className={`set-conn${open ? ' is-open' : ''}`}>
+    <ItemRow className="set-conn-head" aria-expanded={open} aria-controls={body} onClick={onToggle} lead={<Mark id={id} />} label={name}
+      trailing={<>
+        {label && <span className="set-conn-state">{live && <span className="set-conn-dot" aria-hidden />}{label}</span>}
+        <ChevronRight className="set-conn-chevron" size={12} strokeWidth={1.5} aria-hidden />
+      </>} />
+    <Reveal open={open} id={body}>
+      <div className="set-conn-actions">
+        {primary}
+        {file && <Button className="set-pill" title={fileName(file)} onClick={() => { openTab(file); onClose(); }}>Go to its work</Button>}
+        <Toggle panel="manual" value={panel} set={setPanel}>Manual setup</Toggle>
+        <Toggle panel="code" value={panel} set={setPanel}>Code profile</Toggle>
+      </div>
+      {note && <p className={`set-connect-note${failed ? ' is-error' : ''}`} role="status">{note}</p>}
+      <Reveal open={panel === 'manual'} className="set-conn-panel">
+        {entry && 'file' in entry && <span className="set-path">{entry.file}</span>}
+        <Command text={manual} label={cli ? `Copy ${name} command` : 'Copy config'} />
+      </Reveal>
+      <Reveal open={panel === 'code'} className="set-conn-panel">
+        {canRegister
+          ? <><Button className="set-pill" disabled={code.result === 'busy' || code.ok} aria-busy={code.result === 'busy'} onClick={() => void code.connect()}>{code.ok ? 'Code profile added' : code.result === 'busy' ? 'Adding' : 'Add Code profile'}</Button>
+            {code.note && <p className={`set-connect-note${!code.ok ? ' is-error' : ''}`} role="status">{code.note}</p>}</>
+          : <>
+            {entry && 'codeLink' in entry && entry.codeLink && <Button className="set-pill" onClick={() => { window.location.href = entry.codeLink!; }}>Install Code profile</Button>}
+            {entry && 'file' in entry && <span className="set-path">{entry.file}</span>}
+            <Command text={entry && 'codeConfig' in entry && entry.codeConfig ? entry.codeConfig : otherConfig(url + '?profile=code')} label="Copy Code profile" />
+          </>}
+      </Reveal>
+    </Reveal>
+  </div>;
 }
 
-function Other({ url }: { url: string }) {
-  return <section className="set-agent" aria-label="Other agents">
-    <Head logo={<Tile icon={Plug} />} name="Other agents" />
-    <p className="set-note">Config formats differ between agents. Most take an HTTP server like this.</p>
-    <Command text={otherConfig(url)} label="Copy config" />
-    <details className="set-manual"><summary className="set-manual-head interactive">Code (Beta)</summary>
-      <Command text={otherConfig(url + '?profile=code')} label="Copy Code profile" />
-    </details>
-  </section>;
-}
-
+// Board 09: one expandable row per agent, all collapsed at first, one open at a time.
 export function Agents({ info, onClose }: { info: Info; onClose: () => void }) {
-  const client = useClient();
-  const rows: Entry[] = [...info.clients, ...info.apps];
-  const [pick, setPick] = useState(rows[0]?.id ?? 'other');
-  const row = rows.find(entry => entry.id === pick);
-  const select = (id: string) => ({ className: `set-agent-row${pick === id ? ' is-selected' : ''}`, 'aria-current': pick === id || undefined, onClick: () => setPick(id) });
-  return <div className="set-agents">
-      <nav className="set-agent-list" aria-label="Agents">
-        {rows.map(entry => {
-          const status = agentStatus(entry.id, client.agents, !!workFile(entry.id));
-          return <ItemRow key={entry.id} {...select(entry.id)} lead={<Mark id={entry.id} />} label={entry.name} trailing={<StateDot seen={status.kind === 'active' || status.kind === 'recent'} label={status.label} />} />;
-        })}
-        <ItemRow {...select('other')} lead={<Tile icon={Plug} />} label="Other agents" />
-      </nav>
-      {row ? <Detail key={row.id} row={row} onClose={onClose} /> : <Other url={info.mcpUrl} />}
+  const [open, setOpen] = useState<string | null>(null);
+  const toggle = (id: string) => () => setOpen(current => current === id ? null : id);
+  return <div className="set-conns" role="list" aria-label="Agents">
+    {[...info.clients, ...info.apps].map(entry => <Row key={entry.id} entry={entry} url={info.mcpUrl} open={open === entry.id} onToggle={toggle(entry.id)} onClose={onClose} />)}
+    <Row url={info.mcpUrl} open={open === 'other'} onToggle={toggle('other')} onClose={onClose} />
   </div>;
 }

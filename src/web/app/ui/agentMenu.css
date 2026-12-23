@@ -1,0 +1,8 @@
+.menu.agent-menu { width: calc(var(--container-layers) - var(--spacing-4)); }
+.agent-menu .menu-custom { height: var(--container-row); padding-inline: var(--spacing-2); }
+.agent-menu-client { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-row); }
+.agent-menu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-menu-state { color: var(--color-fg-2); font-size: var(--text-meta); line-height: var(--leading-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.agent-footer { display: flex; align-items: center; gap: var(--spacing-2); flex: 1; min-width: 0; text-align: left;
+  padding: var(--spacing-1); margin: 0 calc(-1 * var(--spacing-1)); border-radius: var(--radius-md); }
+.agent-footer > svg { flex: none; color: var(--color-fg-2); }

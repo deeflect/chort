@@ -3,11 +3,18 @@ import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { FONT_FETCH_TIMEOUT, FONT_MAX_BYTES } from '../shared/config.ts';
-import { isSystemFontFamily } from '../shared/font-family.ts';
+import { isSystemFontFamily, nearestWeight } from '../shared/font-family.ts';
 import { workspaceMetadataDir } from './workspace/metadata.ts';
 
 type CatalogueFont = { id: string; family: string; weights: number[]; styles: string[]; defSubset: string };
-type Font = CatalogueFont & { variants: Record<string, Record<string, Record<string, { url: { woff2?: string } }>>> };
+type Font = CatalogueFont & { variants: Record<string, Record<string, Record<string, { url: { woff2?: string } }>>>; category?: unknown; license?: unknown };
+type License = { type: string; url?: string; attribution?: string };
+// Fontsource metadata gives the licence as an object on a font and as a bare id in the catalogue.
+function licenseOf(value: unknown): License | undefined {
+  const raw = typeof value === 'string' ? { type: value } : value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
+  if (typeof raw?.type !== 'string' || !raw.type) return undefined;
+  return { type: raw.type, ...(typeof raw.url === 'string' ? { url: raw.url } : {}), ...(typeof raw.attribution === 'string' ? { attribution: raw.attribution } : {}) };
+}
 type LocalFont = { family: string; styles?: string[]; weights?: number[] };
 type Fetch = typeof fetch;
 const safe = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9-]+$/i.test(value);
@@ -63,7 +70,7 @@ export function createFonts({ root, metadata = workspaceMetadataDir(root), fetch
   let catalogueInflight: Promise<CatalogueFont[]> | undefined;
   const details = new Map<string, Font>();
   const detailInflight = new Map<string, Promise<Font>>();
-  type FontInfo = { family: string; source: 'system' | 'local' | 'catalogue'; weights: number[]; styles: string[]; files: { weight: number; style: string; subset: string; url: string }[] };
+  type FontInfo = { family: string; source: 'system' | 'local' | 'catalogue'; weights: number[]; styles: string[]; files: { weight: number; style: string; subset: string; url: string }[]; category?: string; license?: License };
   const infoCache = new Map<string, FontInfo>();
   const infoInflight = new Map<string, Promise<FontInfo>>();
   const fetchJson = async <T>(url: string, signal?: AbortSignal): Promise<T> => {
@@ -133,7 +140,14 @@ export function createFonts({ root, metadata = workspaceMetadataDir(root), fetch
     return [...fonts.map(font => ({ family: font.family, source: cachedIds.has(font.id) ? 'cached' as const : 'catalogue' as const, weights: font.weights })),
       ...locals.map(font => ({ family: font.family, source: 'local' as const, weights: font.weights ?? [] }))];
   }
-  async function info(family: string): Promise<FontInfo> {
+  async function info(family: string, weights?: number[], signal?: AbortSignal): Promise<FontInfo> {
+    // Metadata lookups stay read-only. A renderer needs the faces on disk before it builds its stylesheet.
+    if (weights?.length) {
+      const current = await info(family);
+      if (current.source !== 'catalogue' || weights.every(w => current.files.some(f => f.weight === w))) return current;
+      await ensure(family, weights, signal);
+      return info(family);
+    }
     if (isSystemFontFamily(family)) return { family, source: 'system' as const, weights: [], styles: [], files: [] };
     const key = family.toLowerCase();
     const hit = infoCache.get(key);
@@ -141,17 +155,21 @@ export function createFonts({ root, metadata = workspaceMetadataDir(root), fetch
     const inflight = infoInflight.get(key);
     if (inflight) return inflight;
     const pending = (async (): Promise<FontInfo> => {
-      const local = (await localFonts()).find(font => font.family.toLowerCase() === key);
+      const locals = await localFonts();
+      const local = locals.find(font => font.family.toLowerCase() === key);
       if (local) {
         const result: FontInfo = { family: local.family, source: 'local', weights: local.weights ?? [], styles: local.styles ?? [], files: [] };
         infoCache.set(key, result);
         return result;
       }
-      const font = await detail(await find(family));
+      // Without a local font list an installed family (Arial) is not known to be missing: say so instead of a bare "unknown".
+      const font = await detail(await find(family).catch(error => { throw locals.length ? error : Error(`${(error as Error).message} (installed fonts could not be listed, so a local copy is unconfirmed)`); }));
       const cached = new Set(await readdir(dir).catch((): string[] => []));
+      const license = licenseOf(font.license);
       const result: FontInfo = { family: font.family, source: 'catalogue', weights: font.weights, styles: font.styles,
+        ...(typeof font.category === 'string' ? { category: font.category } : {}), ...(license ? { license } : {}),
         files: Object.entries(font.variants).filter(([weight]) => font.weights.includes(Number(weight))).flatMap(([weight, styles]) => Object.entries(styles).filter(([style]) => style === 'normal' || style === 'italic').flatMap(([style, subsets]) => Object.entries(subsets).filter(([subset, value]) => safe(subset) && typeof value?.url?.woff2 === 'string' && cached.has(`${font.id}-${subset}-${weight}-${style}.woff2`)).map(([subset]) => ({ weight: Number(weight), style, subset, url: `/fonts/${font.id}-${subset}-${weight}-${style}.woff2` })))) };
-      infoCache.set(key, result);
+      if (locals.length) infoCache.set(key, result); // without a local list, an installed copy may still win next time
       return result;
     })().finally(() => { infoInflight.delete(key); });
     infoInflight.set(key, pending);
@@ -162,11 +180,7 @@ export function createFonts({ root, metadata = workspaceMetadataDir(root), fetch
     const local = (await localFonts()).find(font => font.family.toLowerCase() === family.toLowerCase());
     if (local) return '';
     const font = await detail(await find(family));
-    const resolvedWeights = [...new Set(weights.map(weight =>
-      font.weights.includes(weight)
-        ? weight
-        : font.weights.reduce((best, candidate) => Math.abs(candidate - weight) < Math.abs(best - weight) ? candidate : best, font.weights[0]),
-    ))];
+    const resolvedWeights = [...new Set(weights.map(weight => nearestWeight(font.weights, weight)))];
     const faces: string[] = [];
     let firstError: unknown;
     for (const weight of resolvedWeights) {

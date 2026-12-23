@@ -59,7 +59,7 @@ export async function encodeVideo(format: VideoFormat, frames: (write: (jpeg: Ui
 
 export function createExporter({ capture, record }: { capture: Capture; record?: RecordVideo }) {
   return {
-    async render(file: string, nodeId: string, format: ExportFormat, scale = 1, seconds = 5, options?: { state?: string; theme?: string }) {
+    async render(file: string, nodeId: string, format: ExportFormat, scale = 1, seconds = 5, options?: { maxLongEdge?: number; maxAspect?: number; state?: string; theme?: string }) {
       if (isVideo(format)) {
         if (!record) throw Error('Video export unavailable');
         checkVideo(seconds, scale);

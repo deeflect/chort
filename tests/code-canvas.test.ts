@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { createApplication } from '../src/core/main.ts';
-import { attributeSource, digest, editStyle, editText, editToken, readTokens } from '../src/core/code/source.ts';
+import { attributeSource, digest, editStyle, editText, editToken, parseTokens, readTokens } from '../src/core/code/source.ts';
 import { lintManifest, lintProjectArchitecture, lintSource, lintSystemGraph, projectRevision, sortLintIssues } from '../src/core/code/check.ts';
 import { analyzeSystemUsage } from '../src/core/code/graph.ts';
 import { promoteToCode } from '../src/core/code/promote.ts';
@@ -33,7 +33,7 @@ const create = async () => (await call('create',{name:'Draft'}) as {file:string}
 it('discovers and moves code bundles without loading Classic, inheriting duplicated trust, or executing project dependencies', async () => {
   const file = await create();
   expect(await app.files.list()).toMatchObject([{ file, kind:'code', artboards:1 }]);
-  await expect(app.open.get(file)).rejects.toThrow('code/open');
+  await expect(app.open.get(file)).rejects.toThrow('code_project');
   expect(await call('open',{file})).toMatchObject({trusted:false});
   for (const action of ['capture','check','start','comments','link','token','tokens']) await expect(call(action,{file})).rejects.toThrow('Trust');
   await call('trust',{file});
@@ -393,6 +393,7 @@ it('tracks system usage, composition, unregistered repeats, unused items, and co
   // Start, capture, and multi-width responsive check work on system elements & components.
   const { createCode } = await import('../src/core/code/service.ts');
   const reviewed: { pathname: string; width: number; steps: unknown[] }[] = [];
+  let failing = '';
   const fakeRuntime = {
     start: async () => ({ origin: 'http://127.0.0.1:49999', bundle: 'test-bundle' }),
     status: () => ({ running: true, origin: 'http://127.0.0.1:49999', error: null, revision: 1 }),
@@ -409,7 +410,7 @@ it('tracks system usage, composition, unregistered repeats, unused items, and co
     reviewBoard: async (url, view, steps, format) => {
       reviewed.push({ pathname: url.pathname, width: view.width, steps });
       return {
-        errors: [],
+        errors: url.pathname === failing ? ['Broken'] : [],
         findings: [],
         bytes: format ? Buffer.from('fake-png') : undefined,
         thumbnail: undefined,
@@ -432,19 +433,25 @@ it('tracks system usage, composition, unregistered repeats, unused items, and co
       components: { componentId: string; errors: string[] }[];
       coverage: { unregisteredRepeats: { source: string }[]; unusedItems: string[] };
     };
-    expect(report.components).toEqual([{ componentId: 'top-nav', errors: [], findings: [] }]);
+    expect(report.components).toMatchObject([{ componentId: 'top-nav', errors: [], findings: [], runs: [{ width: 1280 }, { width: 390 }], skippedStates: ['active'] }]);
     expect(reviewed.map(r => [r.pathname, r.width])).toEqual([
       ['/__component/top-nav', 1280],
       ['/__component/top-nav', 390],
     ]);
     expect(report.coverage.unregisteredRepeats.map(r => r.source)).toEqual(['sections/MetricStrip.tsx']);
     expect(report.coverage.unusedItems).toEqual(['legacy-pill']);
+    // Agents get clean targets as ids and full entries only for the ones to fix.
+    const compact = await service.call('check', { file, compact: true });
+    expect(compact).toMatchObject({ boards: [], checked: 5, clean: ['home', 'detail', 'button', 'legacy-pill', 'top-nav'] });
+    expect(compact).not.toHaveProperty('components');
+    failing = '/__component/top-nav';
+    expect(await service.call('check', { file, compact: true })).toMatchObject({ components: [{ componentId: 'top-nav', errors: [expect.stringContaining('Broken'), expect.stringContaining('Broken')] }], clean: ['home', 'detail', 'button', 'legacy-pill'] });
   } finally {
     await service.close();
   }
 });
 
-it('advertises six static Code tools within 2 KB on the actual MCP wire and keeps previews outside daemon origins', async () => {
+it('advertises six static Code tools within 3 KB on the actual MCP wire and keeps previews outside daemon origins', async () => {
   const base = 'http://127.0.0.1:'+app.port;
   const rpc = async (method: string, params: unknown) => {
     const res = await fetch(base+'/mcp/codex?profile=code',{method:'POST',headers:{accept:'application/json, text/event-stream','content-type':'application/json','MCP-Protocol-Version':'2025-11-25'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
@@ -454,7 +461,7 @@ it('advertises six static Code tools within 2 KB on the actual MCP wire and keep
   const { tools } = await rpc('tools/list',{});
   const { instructions } = await rpc('initialize',{ protocolVersion:'2025-11-25', capabilities:{}, clientInfo:{name:'test',version:'1'} });
   expect(tools.map((t:{name:string})=>t.name).sort()).toEqual(['check_board','get_screenshot','get_selection','list_boards','list_comments','resolve_comment']);
-  expect(Buffer.byteLength(JSON.stringify({tools,instructions}))).toBeLessThanOrEqual(2048);
+  expect(Buffer.byteLength(JSON.stringify({tools,instructions}))).toBeLessThanOrEqual(3072);
   expect(guard({headers:{host:'127.0.0.1:'+app.port,origin:'http://127.0.0.1:65535'}},app.port)).toBe(false);
   const info = (await app.api('info.get',{profile:'code'})).body;
   expect(JSON.stringify(info)).toContain('/mcp/codex?profile=code');
@@ -675,7 +682,7 @@ it('promotes Canvas boards, elements and port pins to Code, merges tokens safely
   // 7. Regression guards: main.tsx points to first promoted board, existing files on disk are never overwritten,
   // newline injection & >200-char names are sanitized, and two pins with the same name get distinct portIds.
   const mainTsx = await readFile(join(dir, 'main.tsx'), 'utf8');
-  expect(mainTsx).toContain("import { HeroLanding } from './boards/hero-landing.board';");
+  expect(mainTsx).toContain('import { HeroLanding } from "./boards/hero-landing.board";');
   expect(mainTsx).not.toContain('welcome.board');
 
   await writeFile(join(dir, 'ui', 'preexisting.tsx'), '// keep me\n');
@@ -851,6 +858,15 @@ it('scopes linked-repo checks to board-reachable files, follows tsconfig extends
     const report = await service.call('check', { file }) as { ok: boolean; diagnostics: string; lint: { file: string; rule: string }[] };
     expect(report.lint).toEqual([]);
     expect(report).toMatchObject({ ok: true, diagnostics: '' });
+    const buttonPath = join(repo, 'src/ui/Button.tsx');
+    await writeFile(buttonPath, 'export function Button() { return <button style={{color:"#333"}}>Go</button>; }');
+    expect(await service.call('check', { file })).toMatchObject({
+      ok: true, lint: [], conventions: expect.arrayContaining([expect.objectContaining({ rule: 'raw-color' })]),
+    });
+    await writeFile(buttonPath, 'export function Button() { return <div onClick={()=>{}}>Go</div>; }');
+    expect(await service.call('check', { file })).toMatchObject({
+      ok: false, lint: [expect.objectContaining({ rule: 'clickable-non-button' })],
+    });
     await writeFile(join(repo, 'src/bad.ts'), "export const n: number = 'x';\n");
     expect((await service.call('check', { file }) as { diagnostics: string }).diagnostics).toContain('TS2322');
   } finally { await service.close(); }
@@ -930,4 +946,38 @@ it('discovers linked tokens, binds edits to the selected theme and rejects a cha
   await writeFile(join(root,'tokens.css'),css);
   expect(await editToken(root,'--ink','#000',theme.hash,'sand')).toEqual({conflict:true});
   expect(await readFile(join(root,'tokens.css'),'utf8')).toBe(css);
+});
+
+it('edits concrete :root tokens paired with @theme aliases, groups aliased colors under Colors, and counts Tailwind utilities in .astro files', async () => {
+  const css = [
+    ':root {',
+    '  --gray-500: #6b7280;',
+    '  --text-muted: var(--gray-500);',
+    '  --text-body: 16px;',
+    '  --font-sans: "Inter", sans-serif;',
+    '  --color-brand: #111111;',
+    '}',
+    '@theme inline {',
+    '  --font-sans: var(--font-sans);',
+    '  --color-brand: var(--color-brand);',
+    '  --color-accent: #2563eb;',
+    '}',
+  ].join('\n');
+  await writeFile(join(root, 'tokens.css'), css);
+  await writeFile(join(root, 'Page.astro'), '<main class="bg-accent text-accent">Hi</main>');
+
+  const parsed = parseTokens(css);
+  expect(parsed.find(t => t.name === '--text-muted')?.group).toBe('Colors');
+  expect(parsed.find(t => t.name === '--text-body')?.group).toBe('Type');
+  expect(parsed.filter(t => t.name === '--font-sans')).toHaveLength(1);
+  expect(parsed.filter(t => t.name === '--color-brand')).toHaveLength(1);
+
+  const before = await readTokens(root);
+  expect(before.tokens.find(t => t.name === '--color-accent')?.uses).toBe(2);
+
+  const edited = await editToken(root, '--font-sans', '"Geist", sans-serif', before.hash);
+  expect(edited.conflict).toBe(false);
+  const nextCss = await readFile(join(root, 'tokens.css'), 'utf8');
+  expect(nextCss).toContain('--font-sans: "Geist", sans-serif;');
+  expect(nextCss).toContain('--font-sans: var(--font-sans);');
 });

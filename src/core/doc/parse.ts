@@ -21,8 +21,8 @@ const grids = z.array(z.union([z.object({ kind: z.enum(['columns', 'rows']), cou
 const state = z.string().refine(stateName, 'State names are lowercase letters, digits and dashes, start with a letter, at most 32 characters, and not "default"');
 const theme = z.string().refine(themeName, 'Theme names are lowercase letters, digits and dashes, start with a letter, at most 32 characters, and not "default"');
 const states = z.record(state, styles);
-type InputNode = { type: 'frame' | 'text' | 'svg' | 'image' | 'video'; name: string; styles: [string, string][]; off?: [string, string, number?][]; id?: string; tag?: string; text?: string; svg?: string; src?: string; alt?: string; inputType?: string; placeholder?: string; video?: z.infer<typeof video>; shader?: z.infer<typeof shader>; guides?: z.infer<typeof guides>; grids?: z.infer<typeof grids>; source?: string; over?: string[]; states?: Record<string, [string, string][]>; state?: string; theme?: string; children?: InputNode[] };
-const node: z.ZodType<InputNode> = z.lazy(() => z.object({ type: z.enum(['frame', 'text', 'svg', 'image', 'video']), name: z.string(), styles, off: disabled.optional(), id: id.optional(), tag: z.string().optional(), text: z.string().optional(), svg: z.string().optional(), src: z.string().optional(), alt: z.string().optional(), inputType: z.string().optional(), placeholder: z.string().optional(), video: video.optional(), shader: shader.optional(), guides: guides.min(1).optional(), grids: grids.min(1).optional(), source: id.optional(), over: z.array(z.string().min(1).max(200)).optional(), states: states.optional(), state: state.optional(), theme: theme.optional(), children: z.array(node).optional() }).strict());
+type InputNode = { type: 'frame' | 'text' | 'svg' | 'image' | 'video'; name: string; styles: [string, string][]; off?: [string, string, number?][]; id?: string; tag?: string; text?: string; svg?: string; src?: string; alt?: string; inputType?: string; placeholder?: string; video?: z.infer<typeof video>; shader?: z.infer<typeof shader>; guides?: z.infer<typeof guides>; grids?: z.infer<typeof grids>; source?: string; over?: string[]; states?: Record<string, [string, string][]>; state?: string; theme?: string; layoutSet?: string; children?: InputNode[] };
+const node: z.ZodType<InputNode> = z.lazy(() => z.object({ type: z.enum(['frame', 'text', 'svg', 'image', 'video']), name: z.string(), styles, off: disabled.optional(), id: id.optional(), tag: z.string().optional(), text: z.string().optional(), svg: z.string().optional(), src: z.string().optional(), alt: z.string().optional(), inputType: z.string().optional(), placeholder: z.string().optional(), video: video.optional(), shader: shader.optional(), guides: guides.min(1).optional(), grids: grids.min(1).optional(), source: id.optional(), over: z.array(z.string().min(1).max(200)).optional(), states: states.optional(), state: state.optional(), theme: theme.optional(), layoutSet: z.uuid().optional(), children: z.array(node).optional() }).strict());
 const schemas = {
   insertNodes: z.object({ parent: id, nodes: z.array(node).min(1), before: id.optional() }).strict(),
   replaceNodes: z.object({ target: id, nodes: z.array(node) }).strict(),
@@ -39,13 +39,14 @@ const schemas = {
   setVideo: z.object({ ids, video }).strict(),
   setShader: z.object({ ids, shader: shader.nullable() }).strict(),
   renameNodes: z.object({ ids, name: z.string().min(1).max(1_000) }).strict(),
+  setComponentProperty: z.object({ id, name: z.string().trim().min(1).max(100).nullable() }).strict(),
   createComponent: z.object({ id }).strict(),
   insertInstance: z.object({ component: id, parent: id, before: id.optional(), styles: z.object({ set: styles.optional(), remove: z.array(z.string()).optional() }).strict().optional() }).strict(),
   detachInstance: z.object({ ids }).strict(),
   editStates: z.object({ id, add: z.array(state).max(100).optional(), remove: z.array(state).max(100).optional() }).strict(),
   pickState: z.object({ ids, state: state.nullable() }).strict(),
   resetOverrides: z.object({ id, keys: z.array(z.string().min(1).max(200)).min(1).optional(), deep: z.boolean().optional() }).strict(),
-  setTokens: z.object({ set: z.record(z.string(), z.string()).optional(), remove: z.array(z.string()).optional(), rename: z.record(z.string(), z.string()).optional(), meta: z.record(z.string(), z.object({ type: z.string().optional(), description: z.string().optional() })).optional(), themes: z.record(theme, z.record(z.string(), z.string().nullable()).nullable()).optional() }).strict(),
+  setTokens: z.object({ createOnly: z.boolean().optional(), set: z.record(z.string(), z.string()).optional(), remove: z.array(z.string()).optional(), rename: z.record(z.string(), z.string()).optional(), meta: z.record(z.string(), z.object({ type: z.string().optional(), description: z.string().optional() })).optional(), themes: z.record(theme, z.record(z.string(), z.string().nullable()).nullable()).optional() }).strict(),
   setTheme: z.object({ ids, theme: theme.nullable() }).strict(),
   addPage: z.object({ name: z.string().min(1), background: z.string().optional(), icon: z.string().optional() }).strict(),
   updatePage: z.object({ id, name: z.string().min(1).optional(), background: z.string().optional(), icon: z.string().nullable().optional() }).strict(),
@@ -59,7 +60,7 @@ const schemas = {
   setBrief: z.object({ brief: z.string().max(16_000) }).strict(),
   setThumbnail: z.object({ nodeId: id.nullable() }).strict(),
   setExports: z.object({ id, exports: z.array(z.object({ format: z.enum(['png', 'jpg', 'webp', 'pdf', 'svg', 'mp4', 'webm', 'handoff']), scale: z.string().regex(/^\d+(\.\d+)?[xwhp]$/), seconds: z.number().min(1).max(60).optional() }).strict()) }).strict(),
-  addComment: z.object({ nodeId: id, offset: z.object({ x: z.number().finite(), y: z.number().finite() }).strict(), text: commentText, attachments }).strict().refine(hasCommentBody, 'Comment needs text or an image'),
+  addComment: z.object({ nodeId: id, offset: z.object({ x: z.number().finite(), y: z.number().finite() }).strict(), region: z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().positive().finite(), height: z.number().positive().finite() }).strict().optional(), text: commentText, attachments }).strict().refine(hasCommentBody, 'Comment needs text or an image'),
   replyComment: z.object({ id, text: commentText, attachments }).strict().refine(hasCommentBody, 'Comment needs text or an image'),
   setCommentStatus: z.object({ id, status: z.enum(['open', 'resolved']) }).strict(),
   deleteComment: z.object({ id }).strict(),

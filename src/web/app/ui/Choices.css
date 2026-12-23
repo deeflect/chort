@@ -1,0 +1,49 @@
+.segmented {
+  display: inline-flex; flex: none; height: var(--container-control); padding: var(--space-tight); gap: var(--space-tight); border-radius: calc(var(--radius-md) + var(--space-tight)); /* off-scale: 2px track inset and gap, 10px outer radius */
+  background: var(--color-surface); box-shadow: var(--shadow-line);
+}
+.segment { display: flex; align-items: center; justify-content: center; width: var(--container-control); height: var(--container-row); border-radius: var(--radius-md); color: var(--color-fg-3);
+  --hover: var(--state-pressed); --pressed: var(--state-pressed-strong); --hover-color: var(--color-fg); } /* the strong hover step under the option, press one past it; the selected one adds the segment shadow */
+.segment.is-active { --selected-ring: var(--shadow-segment), var(--shadow-line-strong); --count-ring: var(--color-chip); background: var(--color-chip); box-shadow: var(--shadow-segment); color: var(--color-fg); }
+.segmented-fill { display: flex; flex: 1; min-width: 0; }
+.segmented-fill .segment { flex: 1; width: auto; gap: var(--space-compact); } /* off-scale: 6px icon gap */
+/* Open-comment count over the icon's top-right corner (panel tab, right pill); hidden at 0. The ring takes the colour behind it (--count-ring). */
+.count-icon { position: relative; display: flex; flex: none; }
+.count-badge { position: absolute; top: calc(-1 * var(--space-compact)); left: var(--spacing-2); display: inline-flex; align-items: center; justify-content: center; min-width: var(--container-icon); height: var(--container-icon); padding: 0 var(--spacing-1); border-radius: var(--radius-pill); /* 16px count over the icon's top-right corner */
+  background: var(--color-mark-strong); box-shadow: 0 0 0 var(--space-tight) var(--count-ring, var(--color-surface)); color: var(--color-on-mark); font-family: var(--font-ui); font-size: var(--text-meta); line-height: var(--leading-meta); font-variant-numeric: tabular-nums; pointer-events: none; }
+/* Small text variant (zoom menu, board 22): 20 high segments, 12px labels. */
+.segmented-small { height: var(--container-small); border-radius: var(--radius-md); }
+.segmented-small .segment { gap: var(--spacing-1); width: auto; height: var(--container-tile); padding: 0 var(--spacing-2); border-radius: var(--radius-sm); font-size: var(--text-meta); line-height: var(--leading-meta); }
+.segmented-small .segment.is-active { box-shadow: none; }
+/* Row variant (inspector, board 03): 28 high, 24-high segments, 14px icons. */
+.segmented-row { display: flex; height: var(--container-row); gap: 0; border-radius: var(--radius-md); }
+.segmented-row .segment { flex: 1; width: auto; height: var(--container-small); border-radius: var(--radius-sm); }
+.segmented-row .segment:not(:has(svg)) { padding: 0 var(--spacing-2); }
+/* Toggle group (ToggleGroup): mixed = some of the selection has it; an outline instead of the chip. */
+.segment.is-mixed { box-shadow: var(--shadow-line-strong); color: var(--color-fg-2); }
+/* Plain tabs (left panel, board 22): text chips with no track, 24 high. */
+.segmented-plain { height: auto; padding: 0; border-radius: 0; background: none; box-shadow: none; }
+.segmented-plain .segment { width: auto; height: var(--container-small); padding: 0 var(--spacing-2); border-radius: var(--radius-sm); --hover: var(--state-hover); } /* no track: hover stays under the selected chip */
+.segmented-plain .segment.is-active { box-shadow: none; }
+/* Pill (A5.3 Agent / Manual, Canvas / Interact): a rounded canvas-coloured track with two 64 x 28 text segments (--pill-segment, the A5.3 width) 2px apart. A raised thumb
+   under the chosen one slides between them (--at, set by Segmented), so a change never cuts; no inner hairline, the rail draws the one
+   outer line. Reduced motion drops the slide: the chosen segment takes the fill itself, which fades. [role] lifts these over a dock's
+   own .segmented rules. */
+.segmented.segmented-pill[role] { --pill-segment: 64px; position: relative; flex: none; height: var(--hit-tool); padding: 0; gap: var(--space-tight); border-radius: var(--radius-pill); background: var(--color-canvas); box-shadow: none; }
+.segmented-pill::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--pill-segment); border-radius: var(--radius-pill); background: var(--color-raised);
+  translate: calc(var(--at) * (var(--pill-segment) + var(--space-tight))) 0; transition: translate var(--duration-base) var(--ease); pointer-events: none; }
+.segmented-pill > .segment[role] { position: relative; flex: none; width: var(--pill-segment); height: var(--hit-tool); padding: 0; border-radius: var(--radius-pill); color: var(--color-fg-2);
+  font-size: var(--text-meta); line-height: var(--leading-meta); font-weight: var(--font-weight-medium); white-space: nowrap; --hover: var(--color-surface); --pressed: var(--state-pressed); }
+.segmented-pill > .segment[role].is-active { background: none; box-shadow: none; color: var(--color-fg); --selected-ring: none; }
+@media (prefers-reduced-motion: reduce) {
+  .segmented-pill::before { display: none; }
+  .segmented-pill > .segment[role].is-active { background: var(--color-raised); }
+}
+
+/* Inspector tabs, Draft and Code (A5.3): a 30 well with 2 inset and gap, 26 segments concentric with it, 14 glyphs; the open-comment count is a 16 disc in the meta type. */
+:is(.right-header, .code-switch) .segmented { height: calc(var(--container-row) + var(--space-tight)); padding: var(--space-tight); gap: var(--space-tight); border-radius: var(--radius-md); background: var(--color-bg); --count-ring: var(--color-bg); }
+:is(.right-header, .code-switch) .segment { height: calc(var(--container-row) - var(--space-tight)); border-radius: var(--radius-sm); }
+:is(.right-header, .code-switch) .segment:not(.is-active):hover { --count-ring: var(--color-chip); }
+:is(.right-header, .code-switch) .segment svg { width: var(--glyph-tool); height: var(--glyph-tool); }
+:is(.right-header, .code-switch) .count-badge { top: calc(-1 * var(--spacing-2)); left: var(--spacing-2); min-width: var(--container-icon); height: var(--container-icon); padding: 0 var(--space-tight); border-radius: var(--radius-pill);
+  background: var(--color-mark-strong); box-shadow: 0 0 0 var(--space-tight) var(--count-ring); font-family: var(--font-ui); font-size: var(--text-meta); line-height: var(--container-icon); font-variant-numeric: tabular-nums; }

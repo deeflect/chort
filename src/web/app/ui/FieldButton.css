@@ -1,0 +1,4 @@
+/* The .field shell (ui.css) as a button: its hover, ring and disabled states come from there. */
+.field-button:not(:disabled):is(:active, [data-force~="pressed"]) { background: var(--color-chip); }
+.field-button-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-ui); }
+.field-button-value { flex: none; color: var(--color-fg-3); }

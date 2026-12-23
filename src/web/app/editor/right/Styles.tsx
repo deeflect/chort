@@ -1,22 +1,20 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Doc, Node } from '../../../../shared/types.ts';
 import { blank, byState, sections, TAIL, unclaimed, type Facts, type SectionId } from '../../../inspect/model.ts';
 import { colourKey, markupColours } from '../../../inspect/palette.ts';
 import { client } from '../../store.ts';
-import { Agents, useInfo } from '../../ui/Agents.tsx';
-import { PlainButton } from '../../ui/controls.tsx';
 import { runsIn } from '../../../inspect/richtext.ts';
 import { readRuns } from '../richdom.ts';
 import { useDots } from '../live.ts';
 import { getCamera } from '../camera.ts';
 import { useEditor, useTextEdit, type TextEdit } from '../state.ts';
 import type { Ctx } from './styles/context.ts';
-import { NoteField } from './Notes.tsx';
+import { BriefNotes, LayerNote } from './Notes.tsx';
 import { Presets } from './Presets.tsx';
 import { Colours } from './styles/Colours.tsx';
 import { Css, Export } from './styles/Css.tsx';
-import { Page, Tokens } from './styles/Document.tsx';
+import { Tokens, ThemeSelect } from '../Theme.tsx';
+import { Page } from './styles/Document.tsx';
 import { Align, Header } from './styles/Header.tsx';
 import { Appearance } from './styles/Appearance.tsx';
 import { Flex, Layout } from './styles/Layout.tsx';
@@ -28,6 +26,10 @@ import { Background, Fill } from './styles/Fill.tsx';
 import { Border, Outline, Stroke, Underline } from './styles/Lines.tsx';
 import { Mask } from './styles/Mask.tsx';
 import { Position } from './styles/Position.tsx';
+import { Section } from './styles/Section.tsx';
+import { BoardCheck, BoardFinding } from '../BoardCheck.tsx';
+import { liveBoard } from '../alternatives.ts';
+import { AlternativesSection } from '../Alternatives.tsx';
 import { ComponentSection } from '../Components.tsx';
 import { LayoutGrid } from './styles/LayoutGrid.tsx';
 import { shownStyles } from '../components.ts';
@@ -114,7 +116,6 @@ function hasSelectionColours(doc: Doc, nodes: Node[]): boolean {
 export function Styles({ selection }: { selection: string[] }) {
   const { file, doc, page, turn, tool, editing } = useEditor();
   const textEdit = useTextEdit();
-  const info = useInfo();
   const dots = useDots(turn);
   const rev = client.documents.get(file)?.rev ?? 0;
   const key = selection.join();
@@ -128,7 +129,10 @@ export function Styles({ selection }: { selection: string[] }) {
     return selected.map(node => { const styles = shownStyles(doc, node, editing); return styles === node.styles ? node : { ...node, styles }; });
   }, [doc, rev, key, editingKey]);
 
-  const facts = useMemo(() => doc ? measure(doc, nodes, getCamera()?.zoom ?? 1, dots) : ({} as Facts), [doc, rev, key, editingKey, dotsKey]);
+  // The canvas mounts a page in its layout effect, after this render measured a selection made with the page switch: measure again once it has.
+  const [mounted, setMounted] = useState(page);
+  useLayoutEffect(() => setMounted(page), [page]);
+  const facts = useMemo(() => doc ? measure(doc, nodes, getCamera()?.zoom ?? 1, dots) : ({} as Facts), [doc, rev, key, editingKey, dotsKey, mounted]);
   const single = nodes.length === 1 ? nodes[0] : null;
   const range = single && textEdit?.id === single.id ? rangeOf(single, textEdit, facts) : undefined;
   const hasRange = !!range;
@@ -141,7 +145,7 @@ export function Styles({ selection }: { selection: string[] }) {
     const ordered = byState(list, id => blank(single, id));
     const more = ordered.filter(id => folded(single, id) && blank(single, id));
     return { shown: ordered.filter(id => !more.includes(id)), more };
-  }, [doc, rev, key, editingKey, hasColours, hasRange]);
+  }, [doc, rev, key, editingKey, hasColours, hasRange, mounted]);
   const [moreOpen, setMoreOpen] = useState(false);
 
   if (!doc || !page) return <div className="right-body" />;
@@ -149,26 +153,32 @@ export function Styles({ selection }: { selection: string[] }) {
   const movable = nodes.length > 0 && nodes.every(node => !doc.nodes[node.parent] || ['absolute', 'fixed'].includes(facts.computed?.[node.id]?.position ?? ''));
   const ctx: Ctx = { doc, nodes, ids: nodes.map(node => node.id), facts, single, movable, ...(range ? { range } : {}) };
   const render: Record<Exclude<SectionId, 'effects'> | 'shadow' | 'inner' | 'filters', () => ReactNode> = {
-    page: () => <Page doc={doc} page={page} />, tokens: () => <Tokens doc={doc} />, agents: () => <Agents info={info} />,
-    header: () => <><Header {...ctx} /><ComponentSection {...ctx} /></>, align: () => <Align {...ctx} />, position: () => <Position {...ctx} />, layout: () => <Layout {...ctx} />, flex: () => <Flex {...ctx} />,
+    page: () => <><Page doc={doc} page={page} /><BriefNotes file={file} doc={doc} page={page} /></>, tokens: () => <Tokens key={file} doc={doc} />,
+    header: () => <Header {...ctx} />, align: () => <Align {...ctx} />, position: () => <Position {...ctx} />, layout: () => <Layout {...ctx} />, flex: () => <Flex {...ctx} />,
     text: () => <Text {...ctx} />, image: () => <Image {...ctx} />, appearance: () => <Appearance {...ctx} />, fill: () => <Fill {...ctx} />, background: () => <Background {...ctx} />,
     underline: () => <Underline {...ctx} />, stroke: () => <Stroke {...ctx} />, outline: () => <Outline {...ctx} />,
     border: () => <Border {...ctx} />, shadow: () => <Effects {...ctx} part="shadow" />, inner: () => <Effects {...ctx} part="inner" />, filters: () => <Effects {...ctx} part="filters" />, mask: () => <Mask {...ctx} />, grid: () => <LayoutGrid {...ctx} />,
     colours: () => <Colours ctx={ctx} rev={rev} selectionKey={key} editingKey={editingKey} />, css: () => <Css {...ctx} rev={rev} selectionKey={key} editingKey={editingKey} />,
-    notes: () => single ? <NoteField key={single.id} id={single.id} note={single.note} /> : <NoteField key={page} id={page} note={doc.pages[page]?.note} />,
+    notes: () => single && <LayerNote doc={doc} node={single} />,
     export: () => <Export {...ctx} file={file} />,
   };
   const slot = (id: typeof shown[number]) => <div key={`${id}:${key}`} className="ins-slot">{render[id]()}</div>;
+  // What the selection belongs to (theme, component, alternatives, board checks) follows its position and size.
+  const context = nodes.length > 0 && <div key={`context:${key}`} className="ins-slot">
+    <ThemeSelect doc={doc} frames={nodes.filter(n => n.type === 'frame').map(n => n.id)} selected />
+    <ComponentSection {...ctx} />
+    <AlternativesSection {...ctx} />
+    {single && <BoardFinding file={file} nodeId={single.id} rev={rev} />}
+    {single && liveBoard(doc, single.id) && <BoardCheck key={JSON.stringify([file, single.id])} file={file} nodeId={single.id} rev={rev} />}
+  </div>;
+  const placed = Math.max(...(['header', 'align', 'position', 'layout'] as const).map(id => shown.indexOf(id))) + 1;
   const tail = shown.findIndex(id => TAIL.includes(id));
   const head = tail < 0 ? shown : shown.slice(0, tail), rest = tail < 0 ? [] : shown.slice(tail);
   return <div className="right-body">
-    {head.map(slot)}
-    {more.length > 0 && <section className="ins-section is-empty ins-more-sections" aria-label="More properties">
-      <PlainButton className="ins-head ins-more interactive" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
-        <span className="ins-title">More</span>
-        <ChevronDown size={12} strokeWidth={2} className="ins-chevron" aria-hidden />
-      </PlainButton>
-    </section>}
+    {head.slice(0, placed).map(slot)}
+    {context}
+    {head.slice(placed).map(slot)}
+    {more.length > 0 && <Section title="More" open={moreOpen} onToggle={() => setMoreOpen(!moreOpen)} />}
     {moreOpen && more.map(slot)}
     {rest.map(slot)}
   </div>;

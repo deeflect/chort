@@ -23,6 +23,7 @@ declare global {
       showNotes(): Promise<void>;
       checkForUpdates(): Promise<void>;
       serverInfo(): Promise<{ port: number | null; defaultPort: number; url: string | null }>;
+      chooseFolder?(): Promise<string | null>;
       menuState(state: DesktopMenuState): void;
       onMenuCommand(handler: (command: DesktopMenuCommand, file?: string) => void): () => void;
       onBeforeClose?(handler: () => Promise<void> | void): () => void;

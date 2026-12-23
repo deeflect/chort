@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setupUpdates } from './updates.mjs';
-import { allowExternalOpen, menuTemplate, readMenuState, rendererOwnsShortcut } from './menu.mjs';
+import { allowExternalOpen, allowFrameNavigate, isCodeFrame, menuTemplate, readMenuState, rendererOwnsShortcut } from './menu.mjs';
 import { acquireWorkspaceLock, releaseWorkspaceLock } from './lock.mjs';
 import { closeCore } from './close.mjs';
 import { createCoreLog } from './core-log.mjs';
@@ -110,7 +110,7 @@ function closeServer(done, reason = 'quit') {
     }
     quitting = false;
     if (result === 'closed' || result === 'forced') done();
-    else if (result === 'crashed') dialog.showErrorBox('chort stopped', stderrTail.at(-1) || `The chort server exited with code ${exitCode}.`);
+    else if (result === 'crashed') { showStopped(exitCode); show(); }
   });
 }
 
@@ -140,15 +140,17 @@ function startServer() {
   child.once('exit', code => {
     coreLog(`Core exited with code ${code} (${quitting || closing.has(child) ? 'shutdown requested' : 'unexpected exit'})`);
     if (server === child) server = null;
-    if (quitting || closing.has(child)) return;
-    // A killed or crashed server may write nothing, so the exit code is the one line the Details card always has.
-    stderrTail.push(`Server exited with code ${code}`);
-    url = null;
-    boundPort = null;
-    refreshMenu();
-    if (BrowserWindow.getAllWindows().length === 0) return;
-    if (win) page(); else show();
+    if (!quitting && !closing.has(child)) showStopped(code);
   });
+}
+
+function showStopped(code) {
+  // A killed or crashed server may write nothing, so the exit code is the one line the Details card always has.
+  stderrTail.push(`Server exited with code ${code}`);
+  url = null;
+  boundPort = null;
+  refreshMenu();
+  if (win) page();
 }
 
 function page() {
@@ -204,6 +206,7 @@ function ipcHandlers() {
   handle('chort:check-for-updates', () => { updates?.check(); });
   handle('chort:whats-new', () => updates?.showNotes());
   handle('chort:server-info', () => ({ port: boundPort, defaultPort: DEFAULT_PORT, url }));
+  handle('chort:choose-folder', async () => (await dialog.showOpenDialog(win, { properties: ['openDirectory'] })).filePaths[0] ?? null);
   ipcMain.on('chort:menu-state', (event, value) => {
     if (!trusted(event)) return;
     const state = readMenuState(value), sender = event.senderFrame.url;
@@ -239,19 +242,23 @@ function show() {
   });
   // Besides web links, only the two MCP install links Settings → Agents builds (src/core/agents.ts apps).
   const external = target => { if (/^(https?|mailto):|^cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?|^vscode:mcp\/install\?/.test(target)) void shell.openExternal(target); };
-  const boardFrame = target => target === 'about:blank' || appPage(target) || /^http:\/\/127\.0\.0\.1:\d+\/__(?:board|element|component)\/[\w-]+(?:\?.*)?$/.test(target);
   win.webContents.setWindowOpenHandler(({ url: target, referrer }) => {
     if (allowExternalOpen(target, referrer?.url, appPage, win.webContents.getURL())) external(target);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', event => { if (!appPage(event.url)) { event.preventDefault(); external(event.url); } });
-  win.webContents.on('will-frame-navigate', details => {
+  const guardFrame = details => {
     if (details.isMainFrame) return;
-    const parentUrl = details.frame?.parent?.url ?? '';
-    const isWrapper = details.frame?.parent === win.webContents.mainFrame;
-    const isBoard = appPage(parentUrl) && parentUrl.includes('/code-frame');
-    if ((isWrapper || isBoard) && !boardFrame(details.url)) details.preventDefault();
-  });
+    const main = win.webContents.mainFrame;
+    const parent = details.frame?.parent;
+    let inCodeFrame = false;
+    for (let frame = parent; frame && frame !== main; frame = frame.parent) {
+      if (appPage(frame.url ?? '') && isCodeFrame(frame.url ?? '')) { inCodeFrame = true; break; }
+    }
+    if (!allowFrameNavigate(details.url, { isWrapper: parent === main, parentUrl: parent?.url ?? '', inCodeFrame }, appPage)) details.preventDefault();
+  };
+  win.webContents.on('will-frame-navigate', guardFrame);
+  win.webContents.on('will-redirect', guardFrame);
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => { if (isMainFrame && !isSameDocument) resetMenu(); });
   win.webContents.on('render-process-gone', resetMenu);
   win.webContents.on('before-input-event', (_, input) => {

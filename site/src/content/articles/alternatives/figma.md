@@ -25,7 +25,7 @@ Pages disagree on what an outside agent can do on the canvas. One says Claude Co
 
 [chort](https://chort.design) is a design canvas that coding agents design on through MCP: Claude Code, Codex and any MCP client connect to it, and you watch, comment and make edits. It is \$0, with no account and no call limits.
 
-The document is real HTML and CSS. Agents write boards with write_html and edit nodes with update_styles, move_nodes and similar tools. Files live in a folder on your own disk, with no server and no sync, and Git is the history. You comment on the canvas; agents read the threads and mark them resolved. get_jsx returns JSX with inline styles or Tailwind classes.
+The document is real HTML and CSS. Agents write boards with write_html and edit nodes with update_styles, move_nodes and similar tools. Files live in a folder on your own disk, with no server and no sync, and Git is the history. You [pin a comment on the canvas](/guides/design-feedback-ai-agent-comments), and the agent reads the thread and marks it resolved. get_jsx returns JSX with inline styles or Tailwind classes.
 
 chort is a signed macOS beta app for Apple silicon that bundles its own browser and runtime (no Chrome, Node or npm install needed). Penpot is open source, with a \$0 Professional plan and a browser version; take it if you need either.
 

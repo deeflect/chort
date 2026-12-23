@@ -1,43 +1,61 @@
-import { useRef, useState } from 'react';
+import { ProjectNav, type useLinkedProject } from '../ProjectNav.tsx';
+import { boardLabel } from '../logic.ts';
+import { Fragment, useRef, useState } from 'react';
 import {
+  ArrowUp,
+  Bot,
+  Check,
   ChevronDown,
-  ChevronRight,
   Code2,
-  FileCode2,
+  Component,
   FolderOpen,
-  GitFork,
+  Frame,
   LayoutGrid,
+  Layers2,
   PanelLeftClose,
   Pencil,
-  SwatchBook,
+  Trash2,
+  Workflow,
+  X,
 } from 'lucide-react';
 import type { Board, OutlineNode, SystemComponent, SystemElement, Thread } from '../../../shared/code.ts';
+import { sharedElements } from '../../../shared/project-nav.ts';
+import { ThreadScope } from './ThreadScope.tsx';
 import { api } from '../../client/api.ts';
 import { fileName } from '../TabBar.tsx';
 import { client } from '../store.ts';
-import { Button, Field, IconButton, PlainButton, SearchField, Tabs } from '../ui/controls.tsx';
-import { Glyph } from '../ui/glyph/Glyph.tsx';
+import { Button, Field, IconButton, PlainButton, Row } from '../ui/controls.tsx';
+import { LiveGlyph } from '../ui/glyph/Glyph.tsx';
 import { Menu } from '../ui/Menu.tsx';
+import { Tooltip } from '../ui/Tooltip.tsx';
+import { AgentMenu, codePrompt } from '../ui/AgentMenu.tsx';
 import { PANEL_BOUNDS, ResizeHandle, setPanelLayout, usePanelLayout } from '../ui/PanelResize.tsx';
 import { ALL_FLOWS, sourceLabel, type Pick } from './model.ts';
+import type { ActiveSystemItem } from './SystemUsagePopover.tsx';
 import { OutlineTree } from './OutlineTree.tsx';
+import { ProjectMode } from './ProjectMode.tsx';
 import { SystemIndex, type FoundationKey } from './SystemIndex.tsx';
-import { TokenField } from './TokenField.tsx';
+import type { CodeWork } from './presence.ts';
 import type { ProjectState } from './useProject.ts';
+
+import { systemIssueCount } from './Inspector.tsx';
 
 export { RightPanel } from './Inspector.tsx';
 export type { FoundationKey } from './SystemIndex.tsx';
 
 type LeftProps = {
+  project?: ReturnType<typeof useLinkedProject>;
   file: string;
   state: ProjectState;
   groups: Map<string, Board[]>;
   group: string;
   systemOpen: boolean;
   openSystem: () => void;
+  work: CodeWork['on'];
   focus: (name: string) => void;
   active: string;
   outlines: Record<string, OutlineNode[]>;
+  systemBySource: Map<string, ActiveSystemItem>;
   pick: Pick | null;
   select: (id: string, n?: OutlineNode) => void;
   elements: SystemElement[];
@@ -52,15 +70,18 @@ type LeftProps = {
 };
 
 export function LeftPanel({
+  project,
   file,
   state,
   groups,
   group,
   systemOpen,
   openSystem,
+  work,
   focus,
   active,
   outlines,
+  systemBySource,
   pick,
   select,
   elements,
@@ -73,28 +94,21 @@ export function LeftPanel({
   status,
   retry,
 }: LeftProps) {
-  const [tab, setTab] = useState<'theme' | 'outline'>('outline');
-  const [tokenQuery, setTokenQuery] = useState('');
   const [closedGroups, setClosedGroups] = useState<Set<string>>(() => new Set());
   const [menu, setMenu] = useState<DOMRect | null>(null);
   const [renaming, setRenaming] = useState(false);
+  const [agentMenu, setAgentMenu] = useState<DOMRect | null>(null);
   const { leftWidth, flowsHeight } = usePanelLayout();
   const asideRef = useRef<HTMLElement>(null);
   const flowsRef = useRef<HTMLDivElement>(null);
   const name = fileName(file);
-  const q = tokenQuery.trim().toLowerCase();
-  const tokenGroups = (['Colors', 'Radius', 'Type', 'Spacing', 'Motion', 'Other'] as const)
-    .map(
-      (label) =>
-        [
-          label,
-          state.theme.tokens.filter(
-            (t) => t.group === label && (!q || t.theme?.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) || t.value.toLowerCase().includes(q)),
-          ),
-        ] as const,
-    )
-    .filter(([, tokens]) => tokens.length);
-
+  const issues = systemIssueCount(state.project?.systemUsage, state.report);
+  // Counted as the Draft project list counts it (files.ts): elements, components and the shared elements the System shows.
+  const systemCount = elements.length + components.length + (state.project?.manifest ? sharedElements(state.project.manifest).length : 0);
+  const boards = group === ALL_FLOWS ? [...groups.values()].flat() : (groups.get(group) ?? []);
+  // An agent's glyph takes the place of a row's count.
+  const flowWork = (flow: string) => (flow === ALL_FLOWS ? [...groups.values()].flat() : groups.get(flow) ?? []).map((b) => work[b.id]).find(Boolean);
+  const systemWork = [...elements, ...components].map((item) => work[item.id]).find(Boolean);
   const toggleGroup = (key: string) =>
     setClosedGroups((prev) => {
       const next = new Set(prev);
@@ -108,12 +122,14 @@ export function LeftPanel({
   };
 
   return (
-    <aside ref={asideRef} className="code-left" style={{ width: leftWidth }} aria-label="Code project">
+    <aside ref={asideRef} className="code-left" data-linked={project ? true : undefined} style={{ width: leftWidth }} aria-label="Code project">
       <header className="code-file">
-        <span className="code-file-tile" aria-hidden>
+        {project ? <Layers2 className="project-icon" size={14} strokeWidth={1.5} aria-hidden /> : <span className="code-file-tile" aria-hidden>
           <Code2 size={14} strokeWidth={1.5} />
-        </span>
-        {renaming ? (
+        </span>}
+        {!state.manualEditing ? (
+          <span className="code-file-btn"><span>{name}</span></span>
+        ) : renaming ? (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -146,11 +162,11 @@ export function LeftPanel({
         ) : (
           <PlainButton className="code-file-btn interactive" aria-haspopup="menu" onClick={(e) => setMenu(e.currentTarget.getBoundingClientRect())}>
             <span>{name}</span>
-            <ChevronDown size={13} strokeWidth={1.5} />
+            <ChevronDown size={14} strokeWidth={1.5} />
           </PlainButton>
         )}
         <IconButton icon={PanelLeftClose} label="Close project panel" onClick={collapse} />
-        {menu && (
+        {state.manualEditing && menu && (
           <Menu
             anchor={menu}
             label="Project"
@@ -168,33 +184,24 @@ export function LeftPanel({
           />
         )}
       </header>
+      {project ? <ProjectNav project={project} code={{
+        flows: state.project ? [...groups].map(([name, list]) => [name, list.length]) : project.flows,
+        system: state.project ? systemCount : project.system,
+        selected: systemOpen ? null : group,
+        choose: name => name ? focus(name) : openSystem(),
+        issues, editable: state.manualEditing, flowWork, systemWork,
+      }} /> : <>
       <section className="code-flows">
         <div className="code-flows-head">
           <h3>Flows</h3>
         </div>
         <div ref={flowsRef} className="code-flows-list" style={flowsHeight !== null ? { maxHeight: flowsHeight } : undefined}>
           {groups.size > 1 && (
-            <PlainButton
-              aria-pressed={!systemOpen && group === ALL_FLOWS}
-              className="code-row interactive"
-              onClick={() => focus(ALL_FLOWS)}
-            >
-              <LayoutGrid size={14} strokeWidth={1.5} />
-              <span>All flows</span>
-              <small>{[...groups.values()].reduce((n, bs) => n + bs.length, 0)}</small>
-            </PlainButton>
+            <Row size="small" icon={LayoutGrid} label="All flows" trailing={<LiveGlyph state={flowWork(ALL_FLOWS)} fallback={[...groups.values()].reduce((n, bs) => n + bs.length, 0)} />}
+              aria-pressed={!systemOpen && group === ALL_FLOWS} onClick={() => focus(ALL_FLOWS)} />
           )}
           {[...groups].map(([g, boards]) => (
-            <PlainButton
-              key={g}
-              aria-pressed={!systemOpen && group === g}
-              className="code-row interactive"
-              onClick={() => focus(g)}
-            >
-              <GitFork size={14} strokeWidth={1.5} />
-              <span>{g}</span>
-              <small>{boards.length}</small>
-            </PlainButton>
+            <Row key={g} size="small" icon={Workflow} label={g} trailing={<LiveGlyph state={flowWork(g)} fallback={boards.length} />} aria-pressed={!systemOpen && group === g} onClick={() => focus(g)} />
           ))}
         </div>
         <ResizeHandle
@@ -210,19 +217,12 @@ export function LeftPanel({
         />
       </section>
       <div className="code-system-nav">
-        <PlainButton aria-pressed={systemOpen} className="code-row interactive" onClick={openSystem}>
-          <SwatchBook size={14} strokeWidth={1.5} />
-          <span>System</span>
-          {(() => {
-            const u = state.project?.systemUsage;
-            const issues = (u?.unregisteredRepeats.length ?? 0) + (u?.unusedItems.length ?? 0) + (u?.layerViolations?.length ?? 0) + (u?.orphanModules?.length ?? 0) + (state.report && !state.report.ok ? state.report.lint.length : 0);
-            if (issues > 0) return <span className="code-system-issue-dot" title={`${issues} system/lint issues`} aria-label={`${issues} system issues`} />;
-            return (elements.length + components.length > 0 || state.theme.tokens.length > 0) ? (
-              <small>{elements.length + components.length || state.theme.tokens.length}</small>
-            ) : null;
-          })()}
-        </PlainButton>
+        <Row size="small" icon={Component} label="System" aria-pressed={systemOpen} onClick={openSystem}
+          trailing={<LiveGlyph state={systemWork} fallback={issues > 0
+            ? <span className="code-system-issue-dot" title={`${issues} system/lint issues`} role="img" aria-label={`${issues} system issues`} />
+            : systemCount || state.theme.tokens.length || undefined} />} />
       </div>
+      </>}
       {systemOpen ? (
         <SystemIndex
           elements={elements}
@@ -234,72 +234,37 @@ export function LeftPanel({
           onSelectComponent={onSelectComponent}
           onJumpFoundation={onJumpFoundation}
         />
-      ) : (
-        <>
-          <div className="code-switch">
-            <Tabs
-              fill
-              label="Project details"
-              value={tab}
-              onChange={setTab}
-              options={[
-                { value: 'theme', label: 'Theme' },
-                { value: 'outline', label: 'Outline' },
-              ]}
-            />
-          </div>
-          <div className="code-scroll">
-            {tab === 'theme' ? (
-              <div className="code-theme">
-                {state.theme.tokens.length > 0 && <small className="code-muted">{state.theme.source ?? 'tokens.css'}</small>}
-                <SearchField
-                  className="field-flat code-theme-search"
-                  placeholder="Search tokens"
-                  aria-label="Search tokens"
-                  value={tokenQuery}
-                  onChange={setTokenQuery}
-                />
-                {tokenGroups.map(([label, tokens]) => {
-                  const open = !closedGroups.has(label) || !!q;
-                  return (
-                    <section className="code-token-group" key={label}>
-                      <PlainButton
-                        className="code-token-head interactive"
-                        aria-expanded={open}
-                        onClick={() => toggleGroup(label)}
-                      >
-                        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                        <span>{label}</span>
-                        <small>{tokens.length}</small>
-                      </PlainButton>
-                      {open && tokens.map((t, i) => <TokenField key={[t.name, t.theme, i].join(":")} token={t} state={state} />)}
-                    </section>
-                  );
-                })}
-                {!state.theme.tokens.length && (
-                  <p className="code-muted">{state.project?.trusted ? 'No theme tokens' : 'Trust to view tokens'}</p>
-                )}
+      ) : !state.manualEditing ? (
+        <div className="code-scroll">
+          {(group === ALL_FLOWS ? [...groups] : [[group, boards] as const]).map(([flow, list]) => (
+            <Fragment key={flow}>
+              <div className="project-heading project-outline">{flow}</div>
+              <div className="code-tree">
+                {list.map((board) => (
+                  <Row key={board.id} size="small" icon={Frame} label={boardLabel(board.name, project?.name)} title={board.name} trailing={<LiveGlyph state={work[board.id]} fallback={board.variant} />}
+                    aria-pressed={active === board.id} onClick={() => select(board.id)} />
+                ))}
               </div>
-            ) : (
-              <OutlineTree
-                boards={group === ALL_FLOWS ? [...groups.values()].flat() : (groups.get(group) ?? [])}
-                active={active}
-                outlines={outlines}
-                pick={pick}
-                select={select}
-                elements={elements}
-                components={components}
-              />
-            )}
-          </div>
-        </>
+            </Fragment>
+          ))}
+        </div>
+      ) : (
+        <div className="code-scroll">
+          {project && <div className="project-heading project-outline">Outline</div>}
+          <OutlineTree work={work} previewOnly={state.project?.trusted === false} project={project?.name} boards={boards} active={active} outlines={outlines} pick={pick} select={select} systemBySource={systemBySource} />
+        </div>
       )}
       <footer className="code-footer">
-        <Glyph state={status === 'Updating' ? 'working' : status === 'Error' ? 'error' : 'idle'} size={18} />
-        <span role="status">{status}</span>
+        <div className="agent-footer" title={`Preview: ${status}`}>
+          <span className={`status-word${status === 'Error' ? ' is-error' : ''}`} role="status">Preview: {status}</span>
+        </div>
+        <ProjectMode state={state} />
         {(status === 'Stopped' || status === 'Trust required' || (status === 'Error' && !state.status.running)) && (
-          <Button onClick={retry}>{status === 'Trust required' ? 'Review trust' : 'Start'}</Button>
+          <Button onClick={retry}>{status === 'Trust required' ? 'Review' : 'Start'}</Button>
         )}
+        <Tooltip label="Agent"><IconButton icon={Bot} label="Agent" pressed={!!agentMenu} aria-pressed={undefined} aria-haspopup="menu" aria-expanded={!!agentMenu}
+          onClick={e => setAgentMenu(agentMenu ? null : e.currentTarget.getBoundingClientRect())} /></Tooltip>
+        {agentMenu && <AgentMenu anchor={agentMenu} file={file} prompt={() => codePrompt(file, boards.find((b) => b.id === active))} onClose={() => setAgentMenu(null)} />}
       </footer>
       <ResizeHandle
         axis="x"
@@ -315,14 +280,16 @@ export function LeftPanel({
   );
 }
 
-export function ThreadCard({ thread, state, locate }: { thread: Thread; state: ProjectState; locate?: () => void }) {
+export function ThreadCard({ thread, state, locate, onJumpBoard, onResolved, close }: { thread: Thread; onJumpBoard?: (id: string) => void; state: ProjectState; locate?: () => void; onResolved?: () => void; close?: () => void }) {
   const [reply, setReply] = useState('');
+  const [scope, setScope] = useState(false);
   const [busy, setBusy] = useState(false);
   async function action(a: 'reply' | 'resolve' | 'delete') {
     setBusy(true);
     try {
       await state.threadAction(thread, a, reply);
       if (a === 'reply') setReply('');
+      if (a === 'resolve' && thread.status === 'open') onResolved?.();
     } catch (e) {
       state.fail(e);
     } finally {
@@ -331,10 +298,18 @@ export function ThreadCard({ thread, state, locate }: { thread: Thread; state: P
   }
   return (
     <article className="code-thread">
-      <PlainButton disabled={!locate} title={thread.source} className="code-source mono" onClick={locate}>
-        <FileCode2 size={13} />
-        {sourceLabel(thread.source)}
-      </PlainButton>
+      <div className="code-thread-head">
+        <PlainButton disabled={!locate} title={thread.area ? `${thread.source} · framed at ${thread.area.viewport.width} × ${thread.area.viewport.height}` : thread.source} className="code-thread-target" onClick={locate}>
+          <span>{thread.area ? `Area · ${Math.round(thread.area.width)} × ${Math.round(thread.area.height)}` : sourceLabel(thread.source)}</span>
+        </PlainButton>
+        <IconButton icon={Check} size={14} label={thread.status === 'open' ? 'Resolve' : 'Reopen'} pressed={thread.status === 'resolved'} disabled={busy} onClick={() => void action('resolve')} />
+        <IconButton icon={Trash2} size={14} label="Delete comment" disabled={busy} onClick={() => void action('delete')} />
+        {close && <IconButton icon={X} size={14} label="Close thread" onClick={close} />}
+      </div>
+      {thread.call && onJumpBoard && state.project && <>
+        <Button aria-expanded={scope} onClick={() => setScope(!scope)}>{scope ? 'Hide component usage' : 'Show component usage'}</Button>
+        {scope && <ThreadScope key={state.status.revision} file={state.project.file} thread={thread} boards={state.project.manifest.boards} jump={onJumpBoard} />}
+      </>}
       {thread.messages.map((m, i) => (
         <p key={i}>{m.text}</p>
       ))}
@@ -344,19 +319,16 @@ export function ThreadCard({ thread, state, locate }: { thread: Thread; state: P
           if (reply.trim() && !busy) void action('reply');
         }}
       >
-        <Field aria-label="Reply" placeholder="Reply…" maxLength={16000} value={reply} onChange={(e) => setReply(e.target.value)} />
-        <Button type="submit" disabled={busy || !reply.trim()}>
-          Reply
-        </Button>
+        <Field
+          className="code-reply"
+          aria-label="Reply"
+          placeholder="Reply…"
+          maxLength={16000}
+          value={reply}
+          onChange={(e) => setReply(e.target.value)}
+          trailing={<IconButton icon={ArrowUp} size={14} className="code-comment-send" label="Send reply" type="submit" disabled={busy || !reply.trim()} />}
+        />
       </form>
-      <div className="code-thread-actions">
-        <Button disabled={busy} onClick={() => void action('resolve')}>
-          {thread.status === 'open' ? 'Resolve' : 'Reopen'}
-        </Button>
-        <Button disabled={busy} onClick={() => void action('delete')}>
-          Delete
-        </Button>
-      </div>
     </article>
   );
 }

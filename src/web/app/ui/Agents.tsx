@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, Link, Plus, SquareArrowOutUpRight } from 'lucide-react';
 import type { ApiMethods } from '../../../shared/api.ts';
+import type { Turn } from '../../../shared/types.ts';
 import { api } from '../../client/api.ts';
-import { relativeTime } from '../logic.ts';
+import { liveTurns, relativeTime } from '../logic.ts';
 import { client, openTab, useClient } from '../store.ts';
 import { LiveGlyph, type GlyphState } from './glyph/Glyph.tsx';
 import { Logo } from './Logo.tsx';
@@ -11,7 +12,6 @@ import { Menu, type MenuItem } from './Menu.tsx';
 import { openSettings } from './Settings.tsx';
 import { Tooltip } from './Tooltip.tsx';
 
-// Agents list shared by the Home sidebar and the editor's nothing-selected Styles tab (styles in Home.css).
 export type ClientRow = { id: string; name: string; command: string };
 export type Info = ApiMethods['info.get']['result'];
 export type AgentRecord = ApiMethods['agents.list']['result'][number];
@@ -45,13 +45,17 @@ export function shownClients(info: Info, agents: readonly { id: string }[]): Inf
   return shown.length ? shown : info.clients.slice(0, 2);
 }
 
-// The file an agent's running turn is in: reported by the agent, or the open document it is writing.
-export function workFile(id: string): string | null {
-  const reported = client.agents.find(agent => agent.id === id)?.turn?.file;
+// An agent's running turn, in whatever file: reported by the agent, or in a document open here.
+export function work(id: string): { file: string; status?: Turn['status'] } | null {
+  const reported = client.agents.find(agent => agent.id === id)?.turn;
   if (reported) return reported;
-  for (const [file, open] of client.documents) if (open.turn?.state === 'running' && open.turn.actor.kind === 'agent' && open.turn.actor.id === id) return file;
+  for (const { turn, turns } of client.documents.values()) {
+    const live = liveTurns(turn, turns).find(({ actor }) => actor.id === id);
+    if (live) return live;
+  }
   return null;
 }
+export const workFile = (id: string): string | null => work(id)?.file ?? null;
 
 export function agentItems(row: ClientRow, copy: (value: string) => void, mcpUrl?: string): MenuItem[] {
   const file = workFile(row.id);
@@ -73,35 +77,35 @@ function AgentRow({ row, status, working, mcpUrl }: { row: ClientRow; status: Ag
   const [copied, copy] = useCopy(row.command);
   const [menu, setMenu] = useState<DOMRect | null>(null);
   const connected = status.kind === 'active' || status.kind === 'recent';
-  const toggle = (target: Element) => setMenu(menu ? null : target.closest('.agent-row')!.getBoundingClientRect());
-  return <><div className={`agent-row interactive${connected ? ' is-seen' : ''}${menu ? ' is-menu' : ''}`} onClick={event => toggle(event.currentTarget)}>
-    <button type="button" className="agent-open" aria-label={`${row.name}, ${status.label.toLowerCase()}`} aria-haspopup="menu" aria-expanded={!!menu}
-      onClick={event => { event.stopPropagation(); toggle(event.currentTarget); }} />
-    <span className="agent-logo">{copied ? <Check size={14} strokeWidth={1.5} aria-hidden /> : <Logo client={row.id} size={14} />}</span>
-    <span className="agent-name">{row.name}</span>
+  return <><div className="agent-row">
+    <button type="button" className={`agent-open interactive${connected ? ' is-seen' : ''}${menu ? ' is-menu' : ''}`}
+      aria-label={`${row.name}, ${status.label.toLowerCase()}`} aria-haspopup="menu" aria-expanded={!!menu}
+      onClick={event => setMenu(menu ? null : event.currentTarget.getBoundingClientRect())}>
+      <span className="icon-slot agent-logo">{copied ? <Check size={14} strokeWidth={1.5} aria-hidden /> : <Logo client={row.id} size={14} />}</span>
+      <span className="agent-name">{row.name}</span>
+      <span className="agent-state"><LiveGlyph state={working} size={14} label={status.label} fallback={<StateDot seen={connected} label={status.label} />} /></span>
+    </button>
     {!connected && <Tooltip label={copied ? 'Copied' : 'Copy connect command'}>
-      <button type="button" className="agent-copy interactive" aria-label={`Copy ${row.name} connect command`} onClick={event => { event.stopPropagation(); copy(); }}>
-        {copied ? <Check size={14} strokeWidth={1.5} aria-hidden /> : <Copy size={14} strokeWidth={1.5} aria-hidden />}
+      <button type="button" className="agent-copy interactive" aria-label={`Copy ${row.name} connect command`} onClick={() => copy()}>
+        {copied ? <Check size={12} strokeWidth={1.5} aria-hidden /> : <Copy size={12} strokeWidth={1.5} aria-hidden />}
       </button>
     </Tooltip>}
-    <span className="agent-state"><LiveGlyph state={working} size={16} label={status.label} fallback={<StateDot seen={connected} label={status.label} />} /></span>
   </div>
   {menu && <Menu anchor={menu} label={row.name} onClose={() => setMenu(null)} items={agentItems(row, copy, mcpUrl)} />}</>;
 }
 
 export function Agents({ info }: { info: Info | null }) {
   const client = useClient();
-  // The agent whose turn runs in the open file shows the glyph in place of its dot.
-  const turn = client.current ? client.documents.get(client.current)?.turn : null, live = turn?.state === 'running' && turn.actor.kind === 'agent' ? turn : null;
-  return <section className="agents" aria-labelledby="agents-title">
-    <div className="agents-head">
-      <h2 id="agents-title" className="agents-title">Agents</h2>
-      <Tooltip label="Add an agent"><IconButton icon={Plus} size={14} label="Add an agent" className="agents-add" onClick={() => openSettings('agents')} /></Tooltip>
+  return <section className="agents sidebar-section" aria-labelledby="agents-title">
+    <div className="sidebar-head">
+      <h2 id="agents-title" className="sidebar-title">Agents</h2>
+      <Tooltip label="Add an agent"><IconButton icon={Plus} label="Add an agent" className="sidebar-action" onClick={() => openSettings('agents')} /></Tooltip>
     </div>
     <div className="agents-list">
       {info && shownClients(info, client.agents).map(row => {
-        const working = live?.actor.id === row.id ? live.status : null;
-        const status = agentStatus(row.id, client.agents, !!working || !!workFile(row.id));
+        // An agent at work, in any file, shows its glyph in place of its dot.
+        const turn = work(row.id), working = turn && (turn.status ?? 'working');
+        const status = agentStatus(row.id, client.agents, !!turn);
         return <AgentRow key={row.id} row={row} mcpUrl={info.mcpUrl} status={status} working={working} />;
       })}
     </div>

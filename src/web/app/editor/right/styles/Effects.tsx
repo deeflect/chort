@@ -3,7 +3,7 @@ import { Trash2, Type } from 'lucide-react';
 import type { Node } from '../../../../../shared/types.ts';
 import { addEffect, addFilter, effectProperty, effects, FILTER_NAMES, filterAmount, filterUnit, knownFilter, moveEffect, removeEffect, splitFns, toggleEffect, writeEffect,
   type EffectRow, type FilterGroup, type FilterName, type ShadowValue } from '../../../../inspect/effects.ts';
-import { IconButton, Slider, Swatch } from '../../../ui/controls.tsx';
+import { FieldButton, IconButton, Slider, Swatch } from '../../../ui/controls.tsx';
 import { Popover } from '../../../ui/Popover.tsx';
 import { Menu, type MenuItem } from '../../../ui/Menu.tsx';
 import { Tooltip } from '../../../ui/Tooltip.tsx';
@@ -77,14 +77,10 @@ function Shadows({ ctx, rows, inner }: { ctx: Ctx; rows: EffectRow[]; inner: boo
           const { className = '', ...move } = drag.row(at) as { className?: string };
           return <div key={row.key} className={`ins-row${row.on ? '' : ' is-off'}${className}`} {...move}>
             {drag.grip(at)}
-            <button type="button" className={`field field-row ins-field ins-row-main${dot ? ' has-dot' : ''}`} aria-label={`${label}, edit`} aria-haspopup="dialog"
+            <FieldButton className="ins-field ins-row-main" dot={dot} lead={<Swatch background={colourOf(ctx, shadow.value.color).value || shadow.value.color} />} label={label}
+              value={[shadow.value.x, shadow.value.y, shadow.value.blur].map(value => value.replace(/px$/, '')).join(' ')} aria-label={`${label}, edit`} aria-haspopup="dialog"
               aria-expanded={open?.key === row.key} disabled={!row.on} {...drag.keys(at)}
-              onClick={event => { if (drag.clicked()) setOpen(open?.key === row.key ? null : { key: row.key, anchor: event.currentTarget.getBoundingClientRect() }); }}>
-              <Swatch background={colourOf(ctx, shadow.value.color).value || shadow.value.color} />
-              <span className="ins-row-name">{label}</span>
-              <span className="mono ins-row-value">{[shadow.value.x, shadow.value.y, shadow.value.blur].map(value => value.replace(/px$/, '')).join(' ')}</span>
-              {dot && <span className="mark-dot" aria-hidden />}
-            </button>
+              onClick={event => { if (drag.clicked()) setOpen(open?.key === row.key ? null : { key: row.key, anchor: event.currentTarget.getBoundingClientRect() }); }} />
             <span className="ins-row-spacer" />
             <Eye_ on={row.on} label={label.toLowerCase()} onToggle={() => apply(() => toggleEffect(node, row.key))} />
             <Remove label={label.toLowerCase()} onRemove={() => { setOpen(null); apply(() => removeEffect(node, row.key)); }} />

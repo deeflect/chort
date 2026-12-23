@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { allowExternalOpen, menuTemplate, readMenuState, rendererOwnsShortcut } from '../electron/menu.mjs';
+import { allowExternalOpen, allowFrameNavigate, menuTemplate, readMenuState, rendererOwnsShortcut } from '../electron/menu.mjs';
 
 const selected = { mode: 'canvas', file: 'alpha.chort', available: ['fitSelection', 'duplicate', 'undo', 'rulers'], checked: ['rulers'] };
 const workspace = { mode: 'workspace', active: 'alpha.chort', tabs: 2, text: false, modal: false, recent: [] };
@@ -83,4 +83,51 @@ it('allows external window.open only from non-code-frame app pages with a non-em
   expect(allowExternalOpen('https://github.com/deeflect/chort/issues/new', '', isAppPage, `${desktopUrl}#stopped`)).toBe(true);
   expect(allowExternalOpen('https://chort.design', 'http://127.0.0.1:4117/code-frame?file=App.chort-code', isAppPage)).toBe(false);
   expect(allowExternalOpen('http://127.0.0.1:4117/api/assets/one.png', 'http://127.0.0.1:4117/', isAppPage)).toBe(false);
+});
+
+it('allows Astro project routes and reloads inside /code-frame while keeping wrapper and board frames contained', () => {
+  const desktopUrl = 'file:///Applications/chort.app/Contents/Resources/dist/desktop.html';
+  const appOrigin = 'http://127.0.0.1:4117';
+  const isAppPage = target => { try { return target.split('#')[0] === desktopUrl || new URL(target).origin === appOrigin; } catch { return false; } };
+  const wrapper = { isWrapper: true, parentUrl: `${appOrigin}/` };
+  const board = { isWrapper: false, parentUrl: `${appOrigin}/code-frame?file=Site.chort-code&url=http%3A%2F%2F127.0.0.1%3A54123%2F__board%2Fhome` };
+
+  // Wrapper frames stay strictly limited to about:blank, app pages, and runner board endpoints.
+  expect(allowFrameNavigate('about:blank', wrapper, isAppPage)).toBe(true);
+  expect(allowFrameNavigate(`${appOrigin}/code-frame?file=Site.chort-code`, wrapper, isAppPage)).toBe(true);
+  expect(allowFrameNavigate('http://127.0.0.1:54123/__board/home?mountId=m1', wrapper, isAppPage)).toBe(true);
+  expect(allowFrameNavigate('http://127.0.0.1:54123/dashboard', wrapper, isAppPage)).toBe(false);
+  expect(allowFrameNavigate('https://evil.com/', wrapper, isAppPage)).toBe(false);
+
+  // Board frames inside /code-frame allow initial load, Astro 307 route redirects, and HMR reloads on loopback.
+  expect(allowFrameNavigate('about:blank', board, isAppPage)).toBe(true);
+  expect(allowFrameNavigate('http://127.0.0.1:54123/__board/home?parent=http%3A%2F%2F127.0.0.1%3A4117&mountId=m1', board, isAppPage)).toBe(true);
+  expect(allowFrameNavigate('http://127.0.0.1:54123/?parent=http%3A%2F%2F127.0.0.1%3A4117&mountId=m1', board, isAppPage)).toBe(true);
+  expect(allowFrameNavigate('http://127.0.0.1:54123/jobs/42?tab=proof#top', board, isAppPage)).toBe(true);
+
+  // Board frames block external hosts, non-http schemes, localhost/userinfo bypasses, and the main app origin.
+  for (const blocked of [
+    `${appOrigin}/`,
+    `${appOrigin}/code-frame?file=Site.chort-code`,
+    `${appOrigin}/api/assets/one.png`,
+    desktopUrl,
+    'https://evil.com/',
+    'http://evil.com:54123/',
+    'https://127.0.0.1:54123/',
+    'http://localhost:54123/',
+    'http://127.0.0.1/',
+    'http://127.0.0.1:54123@evil.com/',
+    'http://user:pass@127.0.0.1:54123/',
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    'data:text/html,<h1>x</h1>',
+  ]) expect(allowFrameNavigate(blocked, board, isAppPage)).toBe(false);
+
+  // Level 3+ nested iframes inside a board (inCodeFrame: true) enforce the same loopback-only boundary.
+  const nested = { isWrapper: false, parentUrl: 'http://127.0.0.1:54123/jobs/42', inCodeFrame: true };
+  expect(allowFrameNavigate('about:blank', nested, isAppPage)).toBe(true);
+  expect(allowFrameNavigate('http://127.0.0.1:54123/embed/widget', nested, isAppPage)).toBe(true);
+  for (const blocked of [`${appOrigin}/`, `${appOrigin}/code-frame?file=Site.chort-code`, 'https://evil.com/', 'file:///etc/passwd']) {
+    expect(allowFrameNavigate(blocked, nested, isAppPage)).toBe(false);
+  }
 });

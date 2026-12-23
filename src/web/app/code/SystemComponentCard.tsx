@@ -1,19 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Columns2, Maximize2, Minimize2, Monitor, PanelTop, RotateCcw, Smartphone } from 'lucide-react';
 import type { Board, CodeMethods, SystemComponent } from '../../../shared/code.ts';
-import { IconButton, PlainButton } from '../ui/controls.tsx';
+import { IconButton, Segmented, Skeleton } from '../ui/controls.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
+import { useFrameSlot } from './frameQueue.ts';
 import { OriginPill } from './OriginPill.tsx';
+import { STATES } from './SystemElementCard.tsx';
 import { UsageBadge } from './SystemUsagePopover.tsx';
 import type { ProjectState } from './useProject.ts';
 
 type Mount = CodeMethods['code/start']['result']['boards'][number];
-const BASE_STATES = [
-  { value: 'rest', label: 'Default' },
-  { value: 'hover', label: 'Hover' },
-  { value: 'focus-visible', label: 'Focus' },
-  { value: 'disabled', label: 'Disabled' },
-] as const;
 
 function humanState(key: string) {
   return key.replace(/[-_]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
@@ -24,7 +20,7 @@ function ScaledPane({
   height,
   title,
   src,
-  interact,
+  ready,
   register,
   label,
 }: {
@@ -32,12 +28,13 @@ function ScaledPane({
   height: number;
   title: string;
   src?: string;
-  interact: boolean;
+  ready: boolean;
   register: (el: HTMLIFrameElement | null) => void;
   label?: string;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [avail, setAvail] = useState(width);
+  const shouldMount = useFrameSlot(hostRef, !!src, ready);
 
   useLayoutEffect(() => {
     const el = hostRef.current;
@@ -60,22 +57,29 @@ function ScaledPane({
   return (
     <div className={`code-cmp-pane${isMobile ? ' is-mobile' : ''}`} ref={hostRef}>
       {label && (
-        <div className="code-cmp-pane-head mono">
-          {isMobile ? <Smartphone size={11} strokeWidth={1.5} aria-hidden /> : <Monitor size={11} strokeWidth={1.5} aria-hidden />}
+        <div className="code-cmp-pane-head">
+          {isMobile ? <Smartphone size={12} strokeWidth={1.5} aria-hidden /> : <Monitor size={12} strokeWidth={1.5} aria-hidden />}
           <span>{label}</span>
         </div>
       )}
       <div
-        className={`code-cmp-viewport${interact ? ' is-interactive' : ''}`}
+        className="code-cmp-viewport"
         style={{ width: scaledW, height: scaledH }}
       >
         {src ? (
-          <iframe
-            ref={register}
-            title={title}
-            src={src}
-            style={{ width, height, transform: scale < 1 ? `scale(${scale})` : undefined }}
-          />
+          <>
+            {!ready && <Skeleton fill />}
+            {shouldMount && (
+              <iframe
+                key={src}
+                className={ready ? 'skeleton-frame is-ready' : 'skeleton-frame'}
+                ref={register}
+                title={title}
+                src={src}
+                style={{ width, height, transform: scale < 1 ? `scale(${scale})` : undefined }}
+              />
+            )}
+          </>
         ) : (
           <div className="code-frozen">
             <span>Start preview to inspect</span>
@@ -86,7 +90,7 @@ function ScaledPane({
   );
 }
 
-export function SystemComponentCard({
+export const SystemComponentCard = memo(function SystemComponentCard({
   file,
   state,
   component,
@@ -96,13 +100,15 @@ export function SystemComponentCard({
   selected,
   solo,
   running,
-  interact,
+  starting = false,
+  readyMounts,
   globalState,
   onSelect,
   onJumpBoard,
   onToggleSolo,
   register,
   send,
+  mark,
 }: {
   file: string;
   state: ProjectState;
@@ -113,13 +119,15 @@ export function SystemComponentCard({
   selected: boolean;
   solo: boolean;
   running: boolean;
-  interact: boolean;
+  starting?: boolean;
+  readyMounts?: ReadonlySet<string>;
   globalState: string;
-  onSelect: () => void;
+  onSelect: (id: string) => void;
   onJumpBoard: (boardId: string) => void;
-  onToggleSolo: () => void;
+  onToggleSolo: (id: string) => void;
   register: (id: string, mountId: string, el: HTMLIFrameElement | null) => void;
   send: (id: string, type: string, detail?: object) => void;
+  mark?: ReactNode; // an agent's outline
 }) {
   const widths = component.widths?.length ? component.widths : [1280, 390];
   const canSplit = widths.length >= 2;
@@ -129,12 +137,12 @@ export function SystemComponentCard({
     setActiveState('default');
   }, [globalState]);
 
-  const customStates = Object.entries(component.states ?? {});
-  const hasCustomStates = customStates.length > 0;
+  const customStates = Object.keys(component.states ?? {}).filter((key) => key !== 'default');
+  const hasCustomStates = Object.keys(component.states ?? {}).length > 0;
   const stageHeight = solo ? Math.max(420, component.height ?? 360) : (component.height ?? 200);
 
   const selectState = (key: string) => {
-    onSelect();
+    onSelect(component.id);
     if (hasCustomStates) {
       setActiveState(key);
       if (key === 'default') send(component.id, 'replay');
@@ -148,10 +156,22 @@ export function SystemComponentCard({
     }
   };
 
+  const mountId = mount?.mountId ?? '';
   const splitMountId = mount ? `${mount.mountId}-split` : '';
   const splitFrame = mount
     ? '/code-frame?' + new URLSearchParams({ file, url: mount.url, mountId: splitMountId })
     : undefined;
+  const primaryRef = useCallback(
+    (el: HTMLIFrameElement | null) => { if (mountId) register(component.id, mountId, el); },
+    [register, component.id, mountId],
+  );
+  const splitRef = useCallback(
+    (el: HTMLIFrameElement | null) => { if (splitMountId) register(component.id, splitMountId, el); },
+    [register, component.id, splitMountId],
+  );
+  const primaryReady = !!mount && !!readyMounts?.has(mount.mountId);
+  const splitReady = !!splitMountId && !!readyMounts?.has(splitMountId);
+  const loading = running || starting;
 
   const effectiveBaseState = activeState === 'default' ? globalState : activeState;
 
@@ -159,94 +179,37 @@ export function SystemComponentCard({
     <article
       id={`sys-cmp-${component.id}`}
       className={`code-component-card${selected ? ' is-selected' : ''}`}
-      onPointerDown={onSelect}
+      onPointerDown={() => onSelect(component.id)}
     >
       <header className="code-element-head">
         <div className="code-element-title">
-          <PanelTop size={13} strokeWidth={1.5} className="ins-icon" aria-hidden />
+          <PanelTop size={14} strokeWidth={1.5} className="ins-icon" aria-hidden />
           <span>{component.name}</span>
-          {component.origin && <OriginPill file={file} item={component} kind="component" state={state} />}
+          {component.origin && <OriginPill file={file} item={component} state={state} />}
           <UsageBadge usedBy={usedBy} boards={boards} onJumpBoard={onJumpBoard} />
         </div>
         <div className="code-element-controls is-component-controls">
-          <div className="code-state-strip" role="group" aria-label={`${component.name} width`}>
-            {widths.map((w) => {
-              const Icon = w <= 520 ? Smartphone : Monitor;
-              const active = viewMode === w;
-              return (
-                <PlainButton
-                  key={w}
-                  className={`code-state-btn code-width-btn mono interactive${active ? ' is-active' : ''}`}
-                  aria-pressed={active}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelect();
-                    setViewMode(w);
-                  }}
-                >
-                  <Icon size={11} strokeWidth={1.5} aria-hidden />
-                  <span>{w}</span>
-                </PlainButton>
-              );
-            })}
-            {canSplit && (
-              <PlainButton
-                className={`code-state-btn code-width-btn interactive${viewMode === 'split' ? ' is-active' : ''}`}
-                aria-pressed={viewMode === 'split'}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelect();
-                  setViewMode('split');
-                }}
-              >
-                <Columns2 size={11} strokeWidth={1.5} aria-hidden />
-                <span>Split</span>
-              </PlainButton>
-            )}
-          </div>
-          <div className="code-state-strip" role="group" aria-label={`${component.name} state`}>
-            {hasCustomStates ? (
-              <>
-                <PlainButton
-                  className={`code-state-btn interactive${activeState === 'default' ? ' is-active' : ''}`}
-                  aria-pressed={activeState === 'default'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    selectState('default');
-                  }}
-                >
-                  Default
-                </PlainButton>
-                {customStates.map(([key]) => (
-                  <PlainButton
-                    key={key}
-                    className={`code-state-btn interactive${activeState === key ? ' is-active' : ''}`}
-                    aria-pressed={activeState === key}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      selectState(key);
-                    }}
-                  >
-                    {humanState(key)}
-                  </PlainButton>
-                ))}
-              </>
-            ) : (
-              BASE_STATES.map((s) => (
-                <PlainButton
-                  key={s.value}
-                  className={`code-state-btn interactive${effectiveBaseState === s.value ? ' is-active' : ''}`}
-                  aria-pressed={effectiveBaseState === s.value}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    selectState(s.value);
-                  }}
-                >
-                  {s.label}
-                </PlainButton>
-              ))
-            )}
-          </div>
+          <Segmented
+            size="small"
+            iconLabels
+            label={`${component.name} width`}
+            value={String(viewMode)}
+            onChange={(next) => {
+              onSelect(component.id);
+              setViewMode(next === 'split' ? next : Number(next));
+            }}
+            options={[
+              ...widths.map((w) => ({ value: String(w), label: String(w), icon: w <= 520 ? Smartphone : Monitor })),
+              ...(canSplit ? [{ value: 'split', label: 'Split', icon: Columns2 }] : []),
+            ]}
+          />
+          <Segmented
+            size="small"
+            label={`${component.name} state`}
+            value={hasCustomStates ? activeState : effectiveBaseState}
+            onChange={selectState}
+            options={hasCustomStates ? [{ value: 'default', label: 'Default' }, ...customStates.map((key) => ({ value: key, label: humanState(key) }))] : STATES}
+          />
           <Tooltip label="Replay">
             <IconButton
               icon={RotateCcw}
@@ -254,7 +217,7 @@ export function SystemComponentCard({
               label={`Replay ${component.name}`}
               onClick={(e) => {
                 e.stopPropagation();
-                onSelect();
+                onSelect(component.id);
                 setActiveState('default');
                 send(component.id, 'replay');
               }}
@@ -267,8 +230,8 @@ export function SystemComponentCard({
               label={solo ? `Exit solo ${component.name}` : `Solo ${component.name}`}
               onClick={(e) => {
                 e.stopPropagation();
-                onSelect();
-                onToggleSolo();
+                onSelect(component.id);
+                onToggleSolo(component.id);
               }}
             />
           </Tooltip>
@@ -283,8 +246,8 @@ export function SystemComponentCard({
                 height={stageHeight}
                 title={`${component.name} (${widths[0]}px)`}
                 src={mount.frame}
-                interact={interact}
-                register={(el) => register(component.id, mount.mountId, el)}
+                ready={primaryReady}
+                register={primaryRef}
                 label={String(widths[0])}
               />
               <ScaledPane
@@ -292,8 +255,8 @@ export function SystemComponentCard({
                 height={stageHeight}
                 title={`${component.name} (${widths[1]}px)`}
                 src={splitFrame}
-                interact={interact}
-                register={(el) => register(component.id, splitMountId, el)}
+                ready={splitReady}
+                register={splitRef}
                 label={String(widths[1])}
               />
             </>
@@ -303,16 +266,19 @@ export function SystemComponentCard({
               height={stageHeight}
               title={`${component.name} (${viewMode}px)`}
               src={mount.frame}
-              interact={interact}
-              register={(el) => register(component.id, mount.mountId, el)}
+              ready={primaryReady}
+              register={primaryRef}
             />
           )
+        ) : loading ? (
+          <Skeleton className="skeleton-tile" style={{ minHeight: stageHeight, width: '100%' }} />
         ) : (
           <div className="code-frozen" style={{ minHeight: stageHeight }}>
-            <span>{running ? 'Loading…' : 'Start preview to inspect'}</span>
+            <span>Start preview to inspect</span>
           </div>
         )}
       </div>
+      {mark}
     </article>
   );
-}
+});

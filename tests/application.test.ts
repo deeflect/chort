@@ -44,7 +44,7 @@ describe('running application', () => {
       const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
       const init = await mcp('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
       expect(init.result).toMatchObject({ serverInfo: { name: 'chort', version } });
-      expect((await mcp('tools/list', {})).result.tools).toHaveLength(50);
+      expect((await mcp('tools/list', {})).result.tools).toHaveLength(51);
       const file = (await app.files.create('Recipe cards')).file;
       const basic = await mcp('tools/call', { name: 'get_basic_info', arguments: { fileId: file } });
       expect(basic.result.content?.[0].text).toContain(file);
@@ -55,6 +55,9 @@ describe('running application', () => {
       const id = commit.created[0];
       const shot = await mcp('tools/call', { name: 'get_screenshot', arguments: { fileId: file, nodeId: id } });
       expect(shot.result.content?.map(block => block.type)).toEqual(['text', 'image']);
+      const resized = await app.registry.call('get_screenshot',{fileId:file,nodeId:id,width:390,format:'png'},'Codex');
+      expect(PNG.sync.read(Buffer.from(resized.images![0].data,'base64')).width).toBe(390);
+      expect(entry.store.rev).toBe(commit.rev);
       const exported = await mcp('tools/call', { name: 'export', arguments: { fileId: file, nodes: { [id]: [{ format: 'png', scale: '1x' }] } }  });
       expect(exported.result.isError).not.toBe(true);
       const saved = JSON.parse(exported.result.content![0].text!.split('\n').slice(1).join('\n')) as { path: string }[];

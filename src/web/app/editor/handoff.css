@@ -1,0 +1,68 @@
+/* Create from draft (linked editor review, "write" and "files"): 480 px, one destination, the file list behind one disclosure.
+   The shell is ui/Dialog.css; .send-code-* are the parts of its body. */
+/* Anchored at the top so the file list opens downward instead of re-centring the dialog. */
+.handoff-dialog { align-self: flex-start; max-height: calc(74vh - var(--spacing-4)); margin-top: calc(26vh - var(--spacing-4)); }
+.handoff-dialog .send-code-body { gap: var(--spacing-2); padding: 0 var(--spacing-5) var(--spacing-3); }
+.handoff-draft {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-4);
+  min-height: calc(var(--container-header) + var(--spacing-5));
+  margin-inline: calc(var(--spacing-5) * -1);
+  padding: var(--spacing-3) var(--spacing-5);
+  box-shadow: var(--shadow-divider);
+}
+.handoff-grow { flex: 1; min-width: 0; }
+.handoff-draft .handoff-grow { display: flex; flex-direction: column; gap: var(--spacing-1); }
+.handoff-name {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-fg);
+  font-weight: var(--font-weight-medium);
+}
+.handoff-framework { flex: none; width: auto; }
+.handoff-prop {
+  display: grid;
+  grid-template-columns: calc(var(--container-float) * 2) minmax(0, 1fr);
+  align-items: center;
+  min-height: var(--container-row);
+}
+.handoff-prop .send-code-label { color: var(--color-fg-2); font-size: var(--text-ui); line-height: var(--leading-ui); }
+
+.handoff-dialog .handoff-files {
+  display: block;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--color-fg);
+  font-size: var(--text-ui);
+  line-height: var(--leading-ui);
+}
+.handoff-disclosure {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-height: var(--container-control);
+  padding: 0 var(--spacing-2);
+  border-radius: var(--radius-md);
+  list-style: none;
+}
+.handoff-disclosure::-webkit-details-marker { display: none; }
+.handoff-disclosure > svg { flex: none; color: var(--color-fg-2); }
+.handoff-group { padding-left: var(--spacing-4); }
+.handoff-files > .handoff-disclosure { margin-inline: calc(var(--spacing-2) * -1); }
+.handoff-group > .handoff-disclosure { min-height: var(--container-row); }
+.handoff-meta { flex: none; color: var(--color-fg-3); }
+.handoff-when-closed, .handoff-when-open { color: var(--color-fg-2); }
+details[open] > summary > .handoff-when-closed, details:not([open]) > summary > .handoff-when-open { display: none; }
+details[open] > summary > .handoff-chevron { transform: rotate(90deg); }
+.handoff-files .send-code-files { max-height: none; padding: 0 var(--spacing-2) var(--spacing-1) var(--spacing-8); }
+.handoff-files .send-code-files li { gap: var(--spacing-2); }
+.handoff-files .send-code-facts { margin-top: var(--spacing-2); padding: var(--spacing-2) 0 0 var(--spacing-4); box-shadow: var(--shadow-divider-top); font-size: var(--text-meta); line-height: var(--leading-meta); }
+.handoff-dialog .send-code-warnings { font-size: var(--text-meta); line-height: var(--leading-meta); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .handoff-chevron { transition: transform var(--duration-fast) var(--ease); }
+}

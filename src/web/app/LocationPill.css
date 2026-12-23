@@ -1,0 +1,7 @@
+/* The place name in a rail: icon, name, caret. A long name ends in an ellipsis. */
+.location-value.control-rail-value { flex: 0 1 auto; gap: var(--spacing-2); min-width: 0; padding: 0 var(--spacing-2); }
+.location-value > svg { flex: none; color: var(--color-fg-2); }
+.location-name { min-width: 0; max-width: var(--container-layers); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.menu-custom:has(> .menu-section) { height: var(--container-small); }
+.menu-section { color: var(--color-fg-3); font-size: var(--text-meta); line-height: var(--leading-meta); }

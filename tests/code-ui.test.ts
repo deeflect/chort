@@ -10,6 +10,7 @@ import {
   flows,
   guardHeightMetric,
   layout,
+  measuredHeight,
   referenceOverlay,
   resolveBoardHeights,
   sameAnchor,
@@ -20,13 +21,18 @@ import {
   type Pick,
 } from '../src/web/app/code/model.ts';
 import { snapMove } from '../src/web/app/editor/logic.ts';
-import { buildOutlineTree } from '../src/web/app/code/OutlineTree.tsx';
+import { buildOutlineTree, OutlineTree } from '../src/web/app/code/OutlineTree.tsx';
 // store.ts builds the off-DOM canvas at import; the cards only need openTab.
 vi.mock('../src/web/app/editor/right/styles/ColourPicker.tsx', () => ({ ColourPicker: () => null }));
-vi.mock('../src/web/app/store.ts', () => ({ openTab: () => {} }));
-import { agentPortPrompt } from '../src/web/app/code/OriginPill.tsx';
+vi.mock('../src/web/app/editor/state.ts', () => ({ run: async () => true }));
+vi.mock('../src/web/app/store.ts', () => ({ client: { socket: { onMessage: () => {} }, onCommit: () => {} }, openTab: () => {}, getUi: () => ({ manualEditing: false }), useUi: () => ({ manualEditing: false }) }));
+vi.mock('../src/web/app/ui/glyph/Glyph.tsx', () => ({ Glyph: () => null, LiveGlyph: ({ fallback }: { fallback?: unknown }) => fallback ?? null }));
 import { SystemComponentCard } from '../src/web/app/code/SystemComponentCard.tsx';
 import { SystemElementCard } from '../src/web/app/code/SystemElementCard.tsx';
+import { isSpecimenMode } from '../src/web/app/code/SystemView.tsx';
+import { astroElements } from '../src/web/app/code/astro-elements.ts';
+import { systemIssueCount } from '../src/web/app/code/Inspector.tsx';
+import { nextAgentEscape } from '../src/web/app/code/CodeEditor.tsx';
 
 const board = (id: string, group?: string): Board => ({
   id,
@@ -183,6 +189,14 @@ it('lays out parent/subpage trees left-to-right, stacks variants and All-flows s
   expect(guardHeightMetric(undefined, 900, 2400)).toBe(2400);
   expect(guardHeightMetric(2400, 900, 3900)).toBe(2400); // blocked 100vh runaway inflation
   expect(guardHeightMetric(2400, 900, 2650)).toBe(2650); // normal content growth allowed
+  // A board with a 100vh section: the frame's growth is held once, and later edits still count by their real size.
+  const first = measuredHeight(undefined, undefined, 900, { scrollHeight: 2400, frame: 900 });
+  const grown = measuredHeight(first.seen, first.height, 900, { scrollHeight: 3900, frame: 2400 });
+  expect([first.height, grown.height]).toEqual([2400, 2400]);
+  expect(measuredHeight(grown.seen, grown.height, 900, { scrollHeight: 3910, frame: 2400 }).height).toBe(2410);
+  // A plain board that an edit makes much taller is not mistaken for one.
+  const plain = measuredHeight({ frame: 1100, extra: 0 }, 1100, 900, { scrollHeight: 1300, frame: 1100 });
+  expect(plain.height).toBe(1300);
 
   const cam = fitCamera(shop, {}, {}, { width: 1200, height: 800 }, true);
   expect(cam.scale).toBeGreaterThanOrEqual(0.12);
@@ -242,15 +256,21 @@ it('draws Canvas references at their own width and explains a viewport mismatch'
 it('shows the Canvas origin pill on seeded system element and component cards', () => {
   const origin = { file: 'Concepts.chort', nodeId: 'n1', rev: 3, portId: 'cta', seeded: true };
   const noop = () => {};
-  const shared = { file: 'App.chort-code', state: {} as never, boards: [], usedBy: [], selected: false, solo: false, running: false, interact: false, onSelect: noop, onJumpBoard: noop, onToggleSolo: noop, register: noop, send: noop };
+  const shared = { file: 'App.chort-code', state: {} as never, boards: [], usedBy: [], selected: false, solo: false, running: false, onSelect: noop, onJumpBoard: noop, onToggleSolo: noop, register: noop, send: noop };
   const element = renderToStaticMarkup(createElement(SystemElementCard, { ...shared, element: { id: 'cta', name: 'CTA', module: 'ui/cta.tsx', export: 'Cta', origin }, activeState: 'rest', onCardState: noop }));
   const component = renderToStaticMarkup(createElement(SystemComponentCard, { ...shared, component: { id: 'nav', name: 'Nav', module: 'components/nav.tsx', export: 'Nav', origin }, globalState: 'rest' }));
-  for (const html of [element, component]) expect(html).toMatch(/class="[^"]*code-origin-pill[^"]*is-seeded[^"]*"[^>]*>.*<span>Seed<\/span>/);
+  for (const html of [element, component]) expect(html).toContain('aria-label="Replay '); // System is a live view
+  for (const html of [element, component]) expect(html).toMatch(/class="[^"]*code-origin-pill[^"]*is-seeded[^"]*"[^>]*>.*<span class="chip-label">Starter code<\/span>/);
   expect(renderToStaticMarkup(createElement(SystemElementCard, { ...shared, element: { id: 'plain', name: 'Plain', module: 'ui/plain.tsx', export: 'Plain' }, activeState: 'rest', onCardState: noop }))).not.toContain('code-origin-pill');
-  expect(agentPortPrompt('App.chort-code', { id: 'cta', name: 'CTA', module: 'ui/cta.tsx', origin }, 'element')).toMatch(/^Port element "CTA" \(ui\/cta\.tsx\)[\s\S]*clean ui\/ primitive/);
+  // The declared height is a floor under what the frame reports; a source several elements share claims no boards.
+  const card = (extra: object) => renderToStaticMarkup(createElement(SystemElementCard, { ...shared, usedBy: ['a'], boards: [{ id: 'a', name: 'A', viewports: [] }] as never, element: { id: 'plain', name: 'Plain', module: 'ui/plain.tsx', export: 'Plain', height: 112 }, activeState: 'rest', onCardState: noop, ...extra }));
+  expect(card({})).toContain('min-height:112px');
+  expect(card({})).toContain('code-usage-pill');
+  expect(card({ contentHeight: 300, sharedSource: true })).toContain('min-height:300px');
+  expect(card({ sharedSource: true })).not.toContain('code-usage-pill');
 });
 
-it('labels sample foundations and identifies the linked sheet without mixing themes', async () => {
+it('labels placeholder foundations and identifies the linked sheet without mixing themes', async () => {
   const { FoundationsBand } = await import('../src/web/app/code/FoundationsBand.tsx');
   const theme = { source: 'src/globals.css', tokens: [
     {group:'Colors',name:'--color-ink',value:'#123'},
@@ -260,9 +280,57 @@ it('labels sample foundations and identifies the linked sheet without mixing the
   expect(html).toContain('src/globals.css');
   expect(html).toContain('#123');
   expect(html).not.toContain('#fff');
-  expect(html).toContain('Sample type');
+  // Nothing but colours is declared, so type, spacing and motion say they are stand-ins.
+  expect(html.match(/Placeholder — no project tokens yet/g)).toHaveLength(3);
   expect(html).not.toContain('NaN%');
   expect(html).toContain('width:100%');
-  expect(html).toContain('Sample values');
-  expect(html).toContain('Sample motion');
+});
+
+it('enters specimen mode only when shared Astro elements exist and no manual system items are declared', () => {
+  const layoutOnly = {
+    version: 1 as const,
+    boards: [{ id: 'home', name: 'Home', module: 'src/pages/index.astro', export: 'default', viewports: [{ width: 1280, height: 800 }] }],
+    shared: [{ key: 'layout', path: 'src/layouts/ChortLayout.astro', hash: 'h1', props: [], states: [], boards: ['home'] }],
+  };
+  const project = { file: 'Site.chort-code', folder: '/tmp/site', trusted: true, manifest: layoutOnly } as any;
+  const empty = astroElements(project, [], {});
+  expect(empty.families.size).toBe(0);
+  expect(isSpecimenMode(empty.project?.manifest, empty.families, [], [])).toBe(false);
+
+  const withShared = {
+    ...layoutOnly,
+    shared: [...layoutOnly.shared, { key: 'button', path: 'src/components/chort/Button.astro', hash: 'h2', props: [], states: [], boards: ['home'] }],
+  };
+  expect(isSpecimenMode(withShared, new Map(), [], [])).toBe(true);
+
+  const manualElement = { id: 'btn', name: 'Button', module: 'system/elements.tsx', export: 'Button' };
+  const withManual = { ...withShared, system: { elements: [manualElement] } };
+  expect(isSpecimenMode(withManual, new Map(), [manualElement], [])).toBe(false);
+});
+
+it('counts left System issues and right Check badge issues with one shared helper, and clears Agent Select pick before switching to Comment', () => {
+  const usage = {
+    items: {},
+    unregisteredRepeats: [{ source: 'a.tsx', usedBy: ['b1', 'b2'], suggestedKind: 'element' as const }],
+    unusedItems: ['x'],
+    layerViolations: [{ file: 'a.tsx', target: 'b.tsx', rule: 'layer-violation' as const }],
+    orphanModules: ['orphan.tsx'],
+  };
+  expect(systemIssueCount(usage, null)).toBe(4);
+  expect(systemIssueCount(usage, { ok: false, rev: '1', scope: 'quick', boards: [], lint: [{ rule: 'raw', file: 'a.tsx', message: 'm' }, { rule: 'layer-violation', file: 'a.tsx', message: 'dup' }, { rule: 'orphan-module', file: 'orphan.tsx', message: 'dup' }] } as any)).toBe(5);
+  expect(systemIssueCount(usage, { ok: true, rev: '1', scope: 'quick', boards: [], lint: [], coverage: { unregisteredRepeats: [], unusedItems: [], layerViolations: [], orphanModules: [] } } as any)).toBe(0);
+
+  expect(nextAgentEscape({ manualEditing: false, tool: 'select', hasPick: true })).toBe('clear-pick');
+  expect(nextAgentEscape({ manualEditing: false, tool: 'select', hasPick: false })).toBe('default-tool');
+  expect(nextAgentEscape({ manualEditing: false, tool: 'hand', hasPick: true })).toBe('default-tool');
+  expect(nextAgentEscape({ manualEditing: true, tool: 'select', hasPick: true })).toBe('default-tool');
+});
+
+it('explains a preview-only outline without suggesting inspection is in progress', () => {
+  const render = (previewOnly: boolean) => renderToStaticMarkup(createElement(OutlineTree, {
+    boards: [board('home')], active: 'home', outlines: {}, pick: null, select: () => {}, systemBySource: new Map(), previewOnly,
+  }));
+  expect(render(true)).toContain('Preview only');
+  expect(render(true)).not.toContain('Inspecting board');
+  expect(render(false)).toContain('Inspecting board');
 });

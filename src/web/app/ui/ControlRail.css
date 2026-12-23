@@ -1,0 +1,9 @@
+/* Control rail (A5.3 floating pills: tools, Canvas / Interact, playback, zoom, undo): 36 high, 4 inset, 28 round targets 2 apart, 14px glyphs. */
+.control-rail { display: flex; align-items: center; flex: none; height: var(--rail-height); padding: var(--spacing-1); gap: var(--space-tight);
+  border-radius: var(--radius-pill); background: var(--color-surface); box-shadow: var(--shadow-control); }
+.control-rail .icon-button { width: var(--hit-tool); height: var(--hit-tool); border-radius: var(--radius-pill); }
+.control-rail .icon-button svg { width: var(--glyph-tool); height: var(--glyph-tool); }
+.control-rail-divider { flex: none; width: var(--line-width); height: var(--glyph-tool); margin: 0 var(--spacing-1); background: var(--color-line-strong); }
+/* A text value in a rail (zoom, speed): a 28 high pill, tabular figures so the width holds while it changes. */
+.control-rail-value { display: inline-flex; align-items: center; justify-content: center; gap: var(--spacing-1); flex: none; min-width: var(--container-float); height: var(--hit-tool); padding: 0 var(--spacing-1);
+  border-radius: var(--radius-pill); color: var(--color-fg); font-size: var(--text-meta); line-height: var(--leading-meta); font-variant-numeric: tabular-nums; }

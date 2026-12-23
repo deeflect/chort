@@ -1,8 +1,9 @@
-import { useState } from 'react';
-import { Check, Copy, Layers, RotateCcw, SearchCheck, Smartphone } from 'lucide-react';
-import type { Thread } from '../../../shared/code.ts';
+import { useState, type ReactNode } from 'react';
+import { Check, Copy, RotateCcw, SearchCheck } from 'lucide-react';
+import type { CheckRun, Thread } from '../../../shared/code.ts';
 import { Section } from '../editor/right/styles/Section.tsx';
-import { Button, IconButton, PlainButton, SearchField, Segmented, useCopy } from '../ui/controls.tsx';
+import { Button, Chip, IconButton, SearchField, Segmented, useCopy } from '../ui/controls.tsx';
+import { CheckRuns } from './CheckRuns.tsx';
 import { ThreadCard } from './Panels.tsx';
 import type { ProjectState } from './useProject.ts';
 
@@ -18,7 +19,7 @@ function CopySourceBtn({ text }: { text: string }) {
   );
 }
 
-export function CommentsTab({ state, locate }: { state: ProjectState; locate: (thread: Thread) => void }) {
+export function CommentsTab({ state, locate, onJumpBoard }: { state: ProjectState; onJumpBoard?: (id: string) => void; locate: (thread: Thread) => void }) {
   const [filter, setFilter] = useState<'open' | 'resolved'>('open');
   const [query, setQuery] = useState('');
   const list = state.threads.filter(
@@ -39,180 +40,109 @@ export function CommentsTab({ state, locate }: { state: ProjectState; locate: (t
         ]}
       />
       {list.map((t) => (
-        <ThreadCard key={t.id} state={state} thread={t} locate={() => locate(t)} />
+        <ThreadCard key={t.id} state={state} thread={t} locate={() => locate(t)} onJumpBoard={onJumpBoard} />
       ))}
       {!list.length && <p className="code-muted">No {filter} comments</p>}
     </Section>
   );
 }
 
+// The checker's rule names in plain words; a rule not listed keeps its own name.
+const RULES: Record<string, string> = {
+  'cross-board-import': 'Import between boards',
+  'layer-violation': 'Import boundary',
+  'orphan-module': 'Unused file',
+  'unregistered-repeat': 'Repeated UI not in System',
+  'unused-system-item': 'Not used on any board',
+};
+const ruleLabel = (rule: string) => RULES[rule] ?? rule;
+const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one + 's'}`;
+
+function CoverageCard({ title, path, warn, children }: { title: string; path: string; warn?: boolean; children?: ReactNode }) {
+  return (
+    <article className="code-coverage-card">
+      <div className="code-coverage-top">
+        <span className={'code-coverage-dot' + (warn ? '' : ' is-muted')} aria-hidden />
+        <strong>{title}</strong>
+        <CopySourceBtn text={path.split(' → ')[0]} />
+      </div>
+      <div className="code-coverage-path" title={path}>{path}</div>
+      {children && <div className="code-coverage-foot">{children}</div>}
+    </article>
+  );
+}
+
+function StatusRow({ label, title, ok, value }: { label: string; title?: string; ok: boolean; value: string }) {
+  return (
+    <div className="code-health-row">
+      <span title={title}>{label}</span>
+      <span className={'code-health-status' + (ok ? ' is-pass' : ' is-fail')}><i aria-hidden />{value}</span>
+    </div>
+  );
+}
+
 export function CheckTab({
   state,
-  onSelectSystemItem,
+  onSelectSystemItem, onJumpBoard,
 }: {
   state: ProjectState;
+  onJumpBoard?: (id: string, run: CheckRun) => void;
   onSelectSystemItem?: (id: string, kind: 'element' | 'component') => void;
 }) {
+  // Hide the old report immediately, before the next project poll observes the origin edit.
+  const [invalidated, invalidate] = useState<{ report: ProjectState['report']; message: string }>();
+  const report = state.report === invalidated?.report ? null : state.report;
+  const [details, setDetails] = useState<boolean>();
+  const [suggestions, setSuggestions] = useState(false);
   const usage = state.project?.systemUsage;
-  const repeats = state.report?.coverage?.unregisteredRepeats ?? usage?.unregisteredRepeats ?? [];
-  const unused = state.report?.coverage?.unusedItems ?? usage?.unusedItems ?? [];
-  const violations = state.report?.coverage?.layerViolations ?? usage?.layerViolations ?? [];
-  const orphans = state.report?.coverage?.orphanModules ?? usage?.orphanModules ?? [];
-  const coverageTotal = repeats.length + unused.length + violations.length + orphans.length;
-  const report = state.report;
+  const repeats = report?.coverage?.unregisteredRepeats ?? usage?.unregisteredRepeats ?? [];
+  const unused = report?.coverage?.unusedItems ?? usage?.unusedItems ?? [];
+  const violations = report?.coverage?.layerViolations ?? usage?.layerViolations ?? [];
+  const orphans = report?.coverage?.orphanModules ?? usage?.orphanModules ?? [];
+  const conventions = report?.conventions ?? [];
+  const advice = repeats.length + unused.length + violations.length + orphans.length + conventions.length;
   const renders = report ? [...report.boards, ...report.elements ?? [], ...report.components ?? []] : [];
   const passed = renders.filter((c) => !c.errors.length && c.findings.every((f) => f.heuristic)).length;
-  const [copiedFix, copyFix] = useCopy();
-
-  const buildFixPrompt = () => {
-    const file = state.project?.file ?? 'this Code project';
-    const lines = [`Fix Code Mode issues in ${file} bottom-up (Foundations -> ui/ -> components/ -> boards/) and verify with \`chort code check --final\`.`];
-    if (state.report?.diagnostics) lines.push('', 'TypeScript errors:', state.report.diagnostics.trim());
-    if (state.report?.lint.length) {
-      lines.push('', 'Lint & architecture issues:');
-      for (const l of state.report.lint) lines.push(`- ${l.file}:${l.line} [${l.rule}] ${l.message ?? ''}`.trim());
-    } else if (coverageTotal > 0) {
-      lines.push('', 'System coverage issues:');
-      for (const v of violations) lines.push(`- ${v.file} [${v.rule}] imports ${v.target}`);
-      for (const r of repeats) lines.push(`- ${r.source} [unregistered-repeat] imported by ${r.usedBy.join(', ')}`);
-      for (const id of unused) lines.push(`- chort.json [unused-system-item] "${id}"`);
-      for (const f of orphans) lines.push(`- ${f} [orphan-module]`);
-    }
-    for (const item of renders) {
-      const id = 'boardId' in item ? item.boardId : 'elementId' in item ? item.elementId : item.componentId;
-      for (const error of item.errors) lines.push(`- ${id} ${error}`);
-      for (const f of item.findings) if (!f.heuristic) lines.push(`- ${id} [${f.rule}] ${f.detail}`);
-    }
-    return lines.join('\n');
-  };
+  const runs = renders.reduce((n, target) => n + target.runs.length, 0);
+  const problems = report ? (report.diagnostics ? 1 : 0) + report.lint.length + renders.length - passed : 0;
+  // A failed check opens its details; a clean one stays a single line until asked.
+  const showDetails = !!report && (details ?? !report.ok);
 
   return (
     <>
-      <Section title="System health">
+      <Section title="Check">
         <div className="code-health-head">
-          <Button icon={state.report ? RotateCcw : SearchCheck} disabled={!state.project?.trusted || state.checking} onClick={() => void state.check()}>
-            {state.checking ? 'Checking…' : 'Quick check'}
+          <Button title="Every declared state at every size" icon={report ? RotateCcw : SearchCheck} disabled={!state.project?.trusted || state.checking || state.editing}
+            onClick={() => { invalidate(undefined); setDetails(undefined); void state.check(true); }}>
+            {state.checking ? 'Checking…' : report ? 'Check again' : 'Check'}
           </Button>
-          <Button disabled={!state.project?.trusted || state.checking} onClick={() => void state.check(true)}>Final check</Button>
-          {((state.report && !state.report.ok) || coverageTotal > 0) && (
-            <Button icon={copiedFix ? Check : Copy} onClick={() => copyFix(buildFixPrompt())}>
-              {copiedFix ? 'Copied' : 'Fix prompt'}
-            </Button>
-          )}
         </div>
-        {state.report && (
-          <div className="code-health-list">
-            <p className="code-muted">{state.report.scope === 'final' ? 'Final · Default and declared states at each size' : 'Quick · Default state at each size'}</p>
-            <div className="code-health-row">
-              <span>Typecheck</span>
-              <span className={`code-health-status${state.report.diagnostics ? ' is-fail' : ' is-pass'}`}>
-                <i aria-hidden />
-                {state.report.diagnostics ? 'Errors' : 'Pass'}
-              </span>
-            </div>
-            <div className="code-health-row">
-              <span>Tokens &amp; lint</span>
-              <span className={`code-health-status${state.report.lint.length ? ' is-fail' : ' is-pass'}`}>
-                <i aria-hidden />
-                {state.report.lint.length ? `${state.report.lint.length} issues` : '0 issues'}
-              </span>
-            </div>
-            {renders.length > 0 && (
-              <div className="code-health-row">
-                <span className="code-health-label">
-                  <Smartphone size={12} strokeWidth={1.5} aria-hidden />
-                  Render checks
-                </span>
-                <span className={`code-health-status${passed === renders.length ? ' is-pass' : ' is-fail'} mono`}>
-                  <i aria-hidden />
-                  {passed} / {renders.length}
-                </span>
-              </div>
-            )}
+        {report ? (
+          <div className="code-health-list" role="status">
+            <span className={'code-health-status' + (report.ok ? ' is-pass' : ' is-fail')} title={`Revision ${report.rev.slice(0, 8)}`}>
+              <i aria-hidden />
+              {report.ok ? runs ? 'No problems' : 'Nothing rendered' : problems ? `${plural(problems, 'problem')} to fix` : 'Needs review'}
+            </span>
+            <p className="code-impact-note">{plural(runs, 'render')} of {plural(report.boards.length, 'board')}{renders.length > report.boards.length && ` and ${plural(renders.length - report.boards.length, 'System item')}`}</p>
+            {report.seeded && <p className="code-impact-note">Still starter code · {report.seeded.join(', ')}</p>}
           </div>
-        )}
+        ) : <p className="code-impact-note" role="status">{state.checking ? 'Running checks…' : invalidated?.message ?? 'Not checked yet'}</p>}
       </Section>
 
-      {(coverageTotal > 0 || (usage && Object.keys(usage.items).length > 0)) && (
-        <Section title="System coverage">
-          {coverageTotal === 0 ? (
-            <p className="code-muted">All repeating UI files are registered and in use.</p>
-          ) : (
-            <div className="code-coverage-list">
-              {violations.map((v, idx) => (
-                <article key={`${v.file}:${v.target}:${idx}`} className="code-coverage-card is-warn">
-                  <div className="code-coverage-top">
-                    <span className="code-coverage-dot" aria-hidden />
-                    <strong>{v.rule === 'cross-board-import' ? 'Cross-board import' : 'Layer violation'}</strong>
-                    <CopySourceBtn text={v.file} />
-                  </div>
-                  <div className="code-coverage-path mono" title={`${v.file} -> ${v.target}`}>{v.file} → {v.target}</div>
-                </article>
-              ))}
-              {orphans.map((f) => (
-                <article key={f} className="code-coverage-card">
-                  <div className="code-coverage-top">
-                    <span className="code-coverage-dot is-muted" aria-hidden />
-                    <strong>Orphan module</strong>
-                    <CopySourceBtn text={f} />
-                  </div>
-                  <div className="code-coverage-path mono" title={f}>{f}</div>
-                </article>
-              ))}
-              {repeats.map((r) => (
-                <article key={r.source} className="code-coverage-card is-warn">
-                  <div className="code-coverage-top">
-                    <span className="code-coverage-dot" aria-hidden />
-                    <strong>Unregistered repeat</strong>
-                    <CopySourceBtn text={r.source} />
-                  </div>
-                  <div className="code-coverage-path mono" title={r.source}>{r.source}</div>
-                  <div className="code-coverage-foot">
-                    <span>Imported by {r.usedBy.length} boards</span>
-                    <span className="code-tier-pill mono">
-                      <Layers size={11} strokeWidth={1.5} aria-hidden />
-                      {r.suggestedKind}
-                    </span>
-                  </div>
-                </article>
-              ))}
-              {unused.map((id) => {
-                const info = usage?.items[id];
-                const label = info?.kind === 'component' ? 'Unused component' : 'Unused element';
-                const path = info?.source ?? id;
-                return (
-                  <article key={id} className="code-coverage-card">
-                    <div className="code-coverage-top">
-                      <span className="code-coverage-dot is-muted" aria-hidden />
-                      <strong>{label}</strong>
-                      <CopySourceBtn text={path} />
-                    </div>
-                    <div className="code-coverage-path mono" title={path}>{path}</div>
-                    <div className="code-coverage-foot">
-                      <span>{info?.missingSource ? 'Source file missing' : '0 boards'}</span>
-                      {info && onSelectSystemItem && (
-                        <PlainButton className="code-coverage-link interactive" onClick={() => onSelectSystemItem(id, info.kind)}>
-                          Inspect
-                        </PlainButton>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </Section>
-      )}
-
-      {state.report && (
-        <Section title="Details">
+      {report && (
+        <Section title="Details" open={showDetails} onToggle={() => setDetails(!showDetails)}>
+          <div className="code-health-list">
+            <StatusRow label={report.validation?.split('. ', 1)[0] ?? 'Typecheck'} title={report.validation} ok={!report.diagnostics} value={report.diagnostics ? 'Errors' : 'Pass'} />
+            <StatusRow label="Tokens and code rules" ok={!report.lint.length} value={report.lint.length ? plural(report.lint.length, 'issue') : 'Pass'} />
+            {renders.length > 0 && <StatusRow label="Renders without problems" ok={passed === renders.length} value={`${passed} of ${renders.length}`} />}
+          </div>
           <div className="code-report">
-            {state.report.diagnostics && <pre>{state.report.diagnostics}</pre>}
-            {state.report.lint.map((l, i) => (
+            {report.diagnostics && <pre>{report.diagnostics}</pre>}
+            {report.lint.map((l, i) => (
               <p key={i}>
-                {l.rule}
-                <small className="mono">
-                  {l.file}:{l.line}{l.message ? ` — ${l.message}` : ''}
+                {ruleLabel(l.rule)}
+                <small>
+                  {l.file}:{l.line}{l.message ? ` · ${l.message}` : ''}
                 </small>
               </p>
             ))}
@@ -220,18 +150,42 @@ export function CheckTab({
               const kind = 'boardId' in item ? 'b' : 'elementId' in item ? 'e' : 'c';
               const id = 'boardId' in item ? item.boardId : 'elementId' in item ? item.elementId : item.componentId;
               return (
-                <div key={`${kind}:${id}`}>
-                  <h3>{id}</h3>
-                  {item.errors.map((error, i) => <pre key={i}>{error}</pre>)}
-                  {item.findings.map((f, i) => <p key={i}>{f.rule}<small>{f.detail}</small></p>)}
-                  {item.portDrift && !item.portDrift.accepted && item.portDrift.diffPct > 0 && (
+                <div key={`${kind}:${id}:${report.rev}:${item.portDrift?.fingerprint ?? ''}`}>
+                  <CheckRuns id={id} file={state.project!.file} rev={report.rev} item={item} invalidate={message => invalidate({ report, message })}
+                    openTarget={run => kind === 'b' ? onJumpBoard?.(id, run) : onSelectSystemItem?.(id, kind === 'e' ? 'element' : 'component')} />
+                  {item.portDrift && !item.portDrift.accepted && item.portDrift.worstRegion && (
                     <p>Comparison fingerprint <CopySourceBtn text={item.portDrift.fingerprint} /></p>
                   )}
-                  {!item.errors.length && !item.findings.length && <p className="code-muted">Clear</p>}
                 </div>
               );
             })}
           </div>
+        </Section>
+      )}
+
+      {advice > 0 && (
+        <Section title="Suggestions" count={advice} open={suggestions} onToggle={() => setSuggestions(!suggestions)}>
+          <div className="code-coverage-list">
+            {violations.map((v, idx) => <CoverageCard key={`${v.file}:${v.target}:${idx}`} warn title={ruleLabel(v.rule)} path={`${v.file} → ${v.target}`} />)}
+            {orphans.map((path) => <CoverageCard key={path} title={ruleLabel('orphan-module')} path={path} />)}
+            {repeats.map((r) => (
+              <CoverageCard key={r.source} warn title={ruleLabel('unregistered-repeat')} path={r.source}>
+                <span>Used on {plural(r.usedBy.length, 'board')} · could be a System {r.suggestedKind}</span>
+              </CoverageCard>
+            ))}
+            {unused.map((id) => {
+              const info = usage?.items[id];
+              return (
+                <CoverageCard key={id} title={ruleLabel('unused-system-item')} path={info?.source ?? id}>
+                  <span>{info?.missingSource ? 'Source file missing' : info?.kind === 'component' ? 'Component' : 'Element'}</span>
+                  {info && onSelectSystemItem && <Chip onClick={() => onSelectSystemItem(id, info.kind)}>Open in System</Chip>}
+                </CoverageCard>
+              );
+            })}
+          </div>
+          {conventions.length > 0 && <div className="code-report">
+            {conventions.map((l, i) => <p key={i}>{ruleLabel(l.rule)}<small>{l.file}:{l.line} · {l.message}</small></p>)}
+          </div>}
         </Section>
       )}
     </>

@@ -33,7 +33,7 @@ export class Renderer {
     this.clear();
     this.kids.clear();
     for (const node of Object.values(this.doc.nodes)) this.adopt(node.id, node.parent);
-    this.fontStyle.textContent = options.fontFaces ?? '';
+    if (options.fontFaces !== undefined) this.setFontFaces(options.fontFaces); // the editor keeps the faces it loaded across files
     for (const node of Object.values(this.doc.nodes)) if (this.isVisibleArtboard(node)) this.createArtboard(node);
     this.updateTokens();
     for (const id of this.hosts.keys()) this.reconcile(id);
@@ -62,6 +62,7 @@ export class Renderer {
   dispose(): void {
     this.clear();
     this.shaders.destroy();
+    this.fontStyle.remove();
   }
 
   apply(patches: Patch[]): void {
@@ -96,7 +97,10 @@ export class Renderer {
     for (const id of affected) if (this.hosts.has(id) && !this.isVisibleArtboard(this.doc.nodes[id])) this.remove(id);
     for (const id of affected) {
       const node = this.doc.nodes[id];
-      if (this.isVisibleArtboard(node) && !this.hosts.has(id)) this.createArtboard(node);
+      if (this.isVisibleArtboard(node) && !this.hosts.has(id)) {
+        if (this.elements.has(id)) this.remove(id);
+        this.createArtboard(node);
+      }
     }
     for (const id of affected) {
       const node = this.doc.nodes[id];
@@ -105,7 +109,11 @@ export class Renderer {
     for (const id of affected) if (this.doc.nodes[id] || this.hosts.has(id)) this.reconcile(id);
     for (const page of this.visiblePages()) for (const id of this.kids.get(page) ?? []) {
       const node = this.doc.nodes[id];
-      if (this.isVisibleArtboard(node) && !this.hosts.has(id)) { this.createArtboard(node); this.reconcile(id); }
+      if (this.isVisibleArtboard(node) && !this.hosts.has(id)) {
+        if (this.elements.has(id)) this.remove(id);
+        this.createArtboard(node);
+        this.reconcile(id);
+      }
     }
     this.restyle(...deep);
   }
@@ -138,9 +146,10 @@ export class Renderer {
   childNodes(id: string): Node[] {
     return [...this.kids.get(id) ?? []].map(child => this.doc.nodes[child]).sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
   }
-  setFontFaces(css: string): void { this.fontStyle.textContent = css; }
+  setFontFaces(css: string): void { if (this.fontStyle.textContent !== css) this.fontStyle.textContent = css; }
   // A number freezes every shader at that time and draws now (exports); null returns to live time.
   setTime(seconds: number | null): void { this.shaders.setTime(seconds); }
+  setCamera(zoom: number, moving: boolean): void { this.shaders.setCamera(zoom, moving); }
   drawShaders(ratio?: number, nodeId?: string): string[] { return this.shaders.drawAll(ratio, nodeId === undefined ? undefined : this.elements.get(nodeId)); }
 
   private patchData(patch: Patch): void {
@@ -314,7 +323,8 @@ export class Renderer {
       // Moved to another rendered parent: that parent's reconcile in this apply adopts the same element, keeping video and shader state.
       const moved = this.doc.nodes[childId];
       if (moved && this.elements.get(childId) === child && this.elements.has(moved.parent)) continue;
-      this.remove(childId);
+      if (this.elements.get(childId) === child) this.remove(childId);
+      else child.remove();
     }
     children.forEach((node, index) => {
       let el = this.elements.get(node.id);

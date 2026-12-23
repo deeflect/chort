@@ -4,11 +4,11 @@ description: "Steps for Claude Code to draw UI on chort, a free macOS canvas, wi
 imageAlt: "chort: Agents draw. You direct. Design canvas for AI agents"
 h1: "How to get better UI designs from Claude Code"
 crumb: { href: "/guides", label: "Guides", current: "Get better UI designs from Claude Code" }
-updated: "2026-11-27"
+updated: "2026-12-11"
 list: { title: "How to get better UI designs from Claude Code", description: "Steps for Claude Code to draw UI on chort, a free macOS canvas, with design checks, comments and undo. Also covers prompt tips and four other tools.", order: 7 }
 moreTitle: "More guides"
 more: ["/guides/design-feedback-ai-agent-comments", "/guides/export-jsx-tailwind-from-ai-designs", "/alternatives/paper"]
-jsonld: {"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "How to get better UI designs from Claude Code", "description": "Steps for Claude Code to draw UI on chort, a free macOS canvas, with design checks, comments and undo. Also covers prompt tips and four other tools.", "datePublished": "2026-11-16", "dateModified": "2026-11-27", "mainEntityOfPage": "https://chort.design/guides/better-ui-designs-from-claude-code", "inLanguage": "en", "author": {"@type": "Person", "@id": "https://www.wikidata.org/entity/Q138828544", "name": "Dmitry (Dee) Kargaev", "alternateName": "Dee", "url": "https://www.deeflect.com", "sameAs": ["https://www.wikidata.org/entity/Q138828544", "https://www.deeflect.com", "https://x.com/deeflectcom", "https://github.com/deeflect", "https://www.linkedin.com/in/dkargaev", "https://www.youtube.com/@deeflectcom", "https://bsky.app/profile/deeflect.bsky.social"]}, "publisher": {"@type": "Organization", "name": "chort", "url": "https://chort.design/"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Guides", "item": "https://chort.design/guides"}, {"@type": "ListItem", "position": 2, "name": "Get better UI designs from Claude Code", "item": "https://chort.design/guides/better-ui-designs-from-claude-code"}]}]}
+jsonld: {"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "How to get better UI designs from Claude Code", "description": "Steps for Claude Code to draw UI on chort, a free macOS canvas, with design checks, comments and undo. Also covers prompt tips and four other tools.", "datePublished": "2026-11-16", "dateModified": "2026-12-11", "mainEntityOfPage": "https://chort.design/guides/better-ui-designs-from-claude-code", "inLanguage": "en", "author": {"@type": "Person", "@id": "https://www.wikidata.org/entity/Q138828544", "name": "Dmitry (Dee) Kargaev", "alternateName": "Dee", "url": "https://www.deeflect.com", "sameAs": ["https://www.wikidata.org/entity/Q138828544", "https://www.deeflect.com", "https://x.com/deeflectcom", "https://github.com/deeflect", "https://www.linkedin.com/in/dkargaev", "https://www.youtube.com/@deeflectcom", "https://bsky.app/profile/deeflect.bsky.social"]}, "publisher": {"@type": "Organization", "name": "chort", "url": "https://chort.design/"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Guides", "item": "https://chort.design/guides"}, {"@type": "ListItem", "position": 2, "name": "Get better UI designs from Claude Code", "item": "https://chort.design/guides/better-ui-designs-from-claude-code"}]}]}
 ---
 
 chort is a design canvas for coding agents: Claude Code, Codex and any MCP agent draw on it in real HTML and CSS, and you direct. Its check_design tool reports problems such as overflow and low contrast as text, so the agent needs fewer screenshots.
@@ -44,6 +44,8 @@ Keep rules in a CLAUDE.md, which loads at the start of every session. Short rule
 When words fall short, drag an image into the window or give its path, then say what to take from it, such as the layout only. The frontend-design plugin targets generic-looking UI, though it is one example and not a quality guarantee.
 
 To close the loop, build one screen with all its states per pass. Screenshot each state at 390 px and 1440 px, and cap automated revisions at three rounds before you review the remaining differences yourself.
+
+For an example you can run, [fix two overflowing React buttons with a pinned comment](/guides/design-feedback-ai-agent-comments#try-a-broken-layout-at-two-widths). The translation fits at 416 pixels and breaks at 415. Check both widths before accepting the change.
 
 ## Other tools that give the agent a design surface
 

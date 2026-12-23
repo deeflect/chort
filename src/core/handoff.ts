@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import type { Doc, Node } from '../shared/types.ts';
 import { mainOf } from '../shared/states.ts';
 import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss } from '../shared/tokens.ts';
+import type { Capture } from './export.ts';
 import { unknownNode } from './doc/ops.ts';
 
 // A note's later lines stay inside its Markdown bullet.
@@ -28,21 +29,28 @@ export type BatchHandoffInput = {
   fontSource?: (family: string) => Promise<string | undefined>;
 };
 type Font = { family: string; weights: string[]; styles: string[]; source?: string };
-export type DocCapturer = (file: string, doc: Doc, nodeId: string, scale?: number) => Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }>;
+export type DocCapturer = (file: string, doc: Doc, nodeId: string, scale?: number, options?: { withThumb?: boolean }) => Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; thumbnail?: Uint8Array }>;
 
 export async function captureReference(
-  deps: { captureDoc?: DocCapturer; exporter?: { render: (file: string, nodeId: string, format: 'png', scale: number) => Promise<{ bytes: Uint8Array }> } },
-  file: string, doc: Doc, nodeId: string, current: () => Doc | undefined,
-): Promise<Pick<HandoffInput, 'screenshot' | 'measured'>> {
+  deps: { captureDoc?: DocCapturer; exporter?: { render: (file: string, nodeId: string, format: 'png' | 'webp', scale: number, seconds?: number, options?: Parameters<Capture>[4]) => Promise<{ bytes: Uint8Array; mime?: string }> } },
+  file: string, doc: Doc, nodeId: string, current: () => Doc | undefined, withThumb = false,
+): Promise<Pick<HandoffInput, 'screenshot' | 'measured'> & { thumbnail?: Uint8Array }> {
   try {
     if (deps.captureDoc) {
-      const { bytes, width, height } = await deps.captureDoc(file, doc, nodeId, 1);
-      return { screenshot: bytes, measured: { width, height } };
+      const { bytes, width, height, thumbnail } = await deps.captureDoc(file, doc, nodeId, 1, withThumb ? { withThumb: true } : undefined);
+      return { screenshot: bytes, measured: { width, height }, ...(thumbnail ? { thumbnail } : {}) };
     }
     if (!deps.exporter) return { screenshot: 'no renderer was available' };
     const { bytes } = await deps.exporter.render(file, nodeId, 'png', 1);
     if (current() !== doc) return { screenshot: 'Canvas changed during capture' };
-    return { screenshot: bytes };
+    let thumbnail: Uint8Array | undefined;
+    if (withThumb) {
+      try {
+        const shot = await deps.exporter.render(file, nodeId, 'webp', 1, 5, { maxLongEdge: 480, maxAspect: 10 / 16 });
+        if (current() === doc && shot.mime === 'image/webp') thumbnail = shot.bytes;
+      } catch { /* Best-effort thumbnail preview. */ }
+    }
+    return { screenshot: bytes, ...(thumbnail ? { thumbnail } : {}) };
   } catch (error) { return { screenshot: `capture failed (${(error as Error).message})` }; }
 }
 

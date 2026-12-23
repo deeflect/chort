@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Blend, Image as ImageIcon, SunDim } from 'lucide-react';
 import type { Node } from '../../../../../shared/types.ts';
 import { mask, removeMask, toggleMask, writeMask, type MaskValue } from '../../../../inspect/mask.ts';
-import { IconButton, Swatch } from '../../../ui/controls.tsx';
+import { FieldButton, IconButton, Swatch } from '../../../ui/controls.tsx';
 import { Popover } from '../../../ui/Popover.tsx';
 import { FadeSample, Menu, type MenuItem } from '../../../ui/Menu.tsx';
 import { Tooltip } from '../../../ui/Tooltip.tsx';
@@ -41,13 +41,9 @@ export function Mask(ctx: Ctx) {
   return <Section title="Mask">
     <div className="ins-rows">
       <div className={`ins-row${row.on ? '' : ' is-off'}`}>
-        <button type="button" className={`field field-row ins-field ins-row-main${byAgent(ctx, 'mask-') ? ' has-dot' : ''}`} aria-label={`${MASK_LABEL[row.type]} mask, edit`} aria-haspopup="dialog" aria-expanded={!!anchor}
-          disabled={!row.on} onClick={event => setAnchor(anchor ? null : event.currentTarget.getBoundingClientRect())}>
-          <Swatch image={row.type === 'image'} className="ins-mask-swatch" />
-          <span className="ins-row-name">{MASK_LABEL[row.type]}</span>
-          <span className="mono ins-row-value">{mode}</span>
-          {byAgent(ctx, 'mask-') && <span className="mark-dot" aria-hidden />}
-        </button>
+        <FieldButton className="ins-field ins-row-main" dot={byAgent(ctx, 'mask-')} lead={<Swatch image={row.type === 'image'} className="ins-mask-swatch" />} label={MASK_LABEL[row.type]} value={mode}
+          aria-label={`${MASK_LABEL[row.type]} mask, edit`} aria-haspopup="dialog" aria-expanded={!!anchor}
+          disabled={!row.on} onClick={event => setAnchor(anchor ? null : event.currentTarget.getBoundingClientRect())} />
         <Tooltip label="Mask type"><IconButton icon={MASK_ICON[row.type]} label="Mask type" aria-haspopup="menu" aria-expanded={!!menu}
           onClick={event => setMenu(menu ? null : { anchor: event.currentTarget.getBoundingClientRect(), swap: true })} /></Tooltip>
         <Eye_ on={row.on} label="mask" onToggle={() => apply(() => toggleMask(node))} />

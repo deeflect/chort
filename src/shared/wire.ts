@@ -1,5 +1,6 @@
 import type { Actor, Commit, Doc, NodeId, Notice, Patch, Turn } from './types.ts';
 import type { Operation } from './ops.ts';
+import type { ApiMethods } from './api.ts';
 
 export type ClientMessage =
   | { type: 'watch'; file: string }
@@ -9,14 +10,15 @@ export type ClientMessage =
   | (Operation & { type: 'op'; id: string; file: string })
   | { type: 'undo' | 'redo' | 'undoTurn'; file: string }
   | { type: 'restore'; file: string; turnId: string }
-  | { type: 'stop'; file: string; actorId: string }
+  | { type: 'stop'; file: string; actorId: string; turnId?: string }
   | { type: 'retrySave'; file: string };
 export type ServerMessage =
-  | { type: 'snapshot'; file: string; doc: Doc; rev: number; turn: Turn | null }
+  | { type: 'snapshot'; file: string; doc: Doc; rev: number; turn: Turn | null; turns?: Turn[] }
   | { type: 'commit'; file: string; rev: number; id: string; actor: Actor; label: string; patches: Patch[]; touched: Record<NodeId, string[] | '*'>; created: NodeId[] }
   | { type: 'result'; id: string; ok: boolean; error?: string; created?: NodeId[]; notices?: Notice[] }
-  | { type: 'turn'; file: string; turn: Turn | null }
-  | { type: 'agents'; list: unknown[] }
+  // turn is the one that changed; turns is every agent turn still running in the file, oldest first.
+  | { type: 'turn'; file: string; turn: Turn | null; turns?: Turn[] }
+  | { type: 'agents'; list: ApiMethods['agents.list']['result'] }
   | { type: 'files' }
   | { type: 'fileMoved'; from: string; to: string | null }
   | { type: 'history'; file: string; undo: boolean; redo: boolean }

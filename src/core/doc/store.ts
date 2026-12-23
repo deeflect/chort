@@ -3,7 +3,7 @@ import type { Actor, Commit, Doc, Patch } from '../../shared/types.ts';
 import type { Operation } from '../../shared/ops.ts';
 import type { WorkerBridge } from '../../shared/worker.ts';
 import { label } from '../../shared/labels.ts';
-import { applyOperation, type OpResult } from './ops.ts';
+import { applyOperation, commentAnchors, type OpResult } from './ops.ts';
 import { syncComponents } from './components.ts';
 import { validate } from './validate.ts';
 
@@ -61,6 +61,12 @@ export function createStore(deps: Dependencies) {
       try { observer?.(commit); } catch (error) { deps.onObserverError?.(error); }
     }
   };
+  // Takes back a refused commit. Neither step stops the other or hides the refusal: a failure here is reported beside it.
+  const undoStaged = async (rollbackHistory: void | (() => Promise<void>), inverse?: Patch[]) => {
+    for (const step of [rollbackHistory, inverse && (() => stage!.rollback(inverse))]) {
+      try { await step?.(); } catch (error) { (deps.onObserverError ?? console.error)(error); }
+    }
+  };
   // refusal: the message thrown when the stored patches no longer fit the current document (nothing changes). settle moves the stacks before publish, so observers see them current.
   // turn: the person's current turn, so undo / redo join its History row instead of starting their own.
   const transition = async (base: Commit, patches: Patch[], verb: string, refusal: string, settle: () => void, turn: () => string = () => crypto.randomUUID(), actor = localActor): Promise<Commit> => {
@@ -109,8 +115,7 @@ export function createStore(deps: Dependencies) {
       if (stage) { staged = true; await stage.apply(next, actual, new AbortController().signal); }
       rollbackHistory = await deps.beforePublish?.(doc, next, commit);
     } catch (error) {
-      await rollbackHistory?.();
-      if (staged) await stage!.rollback(undo);
+      await undoStaged(rollbackHistory, staged ? undo : undefined);
       throw error;
     }
     settle();
@@ -168,11 +173,13 @@ export function createStore(deps: Dependencies) {
             if (moving.length + existing.length > 1) measured = await raceSignal(stage.measureCanvas([...existing, ...moving]).catch(() => undefined), signal);
           }
         }
+        const anchors = stage?.measureCanvas ? commentAnchors(doc, planned) : [];
+        if (anchors.length) measured = await raceSignal(stage!.measureCanvas!(anchors).catch(() => undefined), signal);
         let result: ReturnType<typeof applyOperation> | undefined;
         const [next, patches, inverse] = create(doc, draft => {
           draft.nextId = Math.max(draft.nextId, highWater);
           result = applyOperation(draft, planned, measured);
-          syncComponents(doc, draft, planned, result);
+          syncComponents(doc, draft, planned, result, measured);
         }, { enablePatches: true, enableAutoFreeze: true }) as unknown as [Doc, Patch[], Patch[]];
         validate(next);
         if (signal.aborted) throw signal.reason ?? new Error('Aborted');
@@ -187,8 +194,7 @@ export function createStore(deps: Dependencies) {
           rollbackHistory = await deps.beforePublish?.(doc, next, commit);
           if (signal.aborted) throw signal.reason ?? new Error('Aborted');
         } catch (error) {
-          await rollbackHistory?.();
-          if (staged) await stage!.rollback(inverse);
+          await undoStaged(rollbackHistory, staged ? inverse : undefined);
           throw error;
         }
         // An agent working in the background keeps the person's redo.

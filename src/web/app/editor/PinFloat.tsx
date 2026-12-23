@@ -6,50 +6,87 @@ import { createPortal } from 'react-dom';
 import { Check, Trash2, X } from 'lucide-react';
 import type { Comment } from '../../../shared/types.ts';
 import { relativeTime } from '../logic.ts';
-import { client } from '../store.ts';
+import { client, getUi } from '../store.ts';
 import { IconButton } from '../ui/controls.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
-import { replyLabel, type Rect } from './logic.ts';
-import { AuthorTile, deleteThread, Message, setStatus, ThreadReply } from './right/Comments.tsx';
+import { getCamera, getPanCamera, onCamera } from './camera.ts';
+import { replyLabel, type Camera, type Rect } from './logic.ts';
+import { canvasBounds } from './Rulers.tsx';
+import { Byline, deleteThread, Message, setStatus, ThreadReply } from './right/Comments.tsx';
 import { closeMessage, openThread } from './state.ts';
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
-const EDGE = 8, GAP = 8, MAX_HEIGHT = 420; // a long thread stays a compact popover; its message list scrolls
+const EDGE = 12, GAP = 8, MAX_HEIGHT = 420; // a long thread stays a compact popover; its message list scrolls
+
+type FloatBounds = { host: DOMRect; room: DOMRect; width: number; height: number };
+
+function measureBounds(float: HTMLElement): FloatBounds | null {
+  const host = document.querySelector('.overlay')?.getBoundingClientRect();
+  if (!host) return null;
+  const room = canvasBounds() ?? host; // clear of the ruler rails
+  const maxHeight = `${Math.min(MAX_HEIGHT, room.height - 2 * EDGE)}px`;
+  if (float.style.maxHeight !== maxHeight) float.style.maxHeight = maxHeight;
+  return { host, room, width: float.offsetWidth, height: float.offsetHeight };
+}
 
 // pin is in overlay space (the canvas area's top-left); the float is fixed in the window but kept inside the canvas area.
 // Out of view it is hidden, not unmounted, so the thread stays open and a typed reply survives until the pin returns.
-function placeAt(pin: Rect, float: HTMLElement): void {
-  const host = document.querySelector('.overlay')?.getBoundingClientRect();
-  if (!host) return;
+function placeAt(pin: Rect, float: HTMLElement, cached?: FloatBounds | null): void {
+  const bounds = cached ?? measureBounds(float);
+  if (!bounds) return;
+  const { host, room, width, height } = bounds;
   const visible = pin.x + pin.width > 0 && pin.x < host.width && pin.y + pin.height > 0 && pin.y < host.height;
   float.style.visibility = visible ? '' : 'hidden';
   float.inert = !visible; // out of view it takes no focus or typing; a focused reply hands the keyboard back to the canvas
   if (!visible && float.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
-  float.style.maxHeight = `${Math.min(MAX_HEIGHT, host.height - 2 * EDGE)}px`;
   const anchor = new DOMRect(host.left + pin.x, host.top + pin.y, pin.width, pin.height);
-  const width = float.offsetWidth, height = float.offsetHeight;
   let x = anchor.right + GAP;
-  if (x + width > host.right - EDGE) x = anchor.left - GAP - width;
-  x = Math.min(Math.max(x, host.left + EDGE), host.right - EDGE - width);
-  const y = Math.min(Math.max(anchor.top, host.top + EDGE), host.bottom - EDGE - height);
-  float.style.left = `${Math.round(x)}px`;
-  float.style.top = `${Math.round(y)}px`;
+  if (x + width > room.right - EDGE) x = anchor.left - GAP - width;
+  x = Math.min(Math.max(x, room.left + EDGE), room.right - EDGE - width);
+  const y = Math.min(Math.max(anchor.top, room.top + EDGE), room.bottom - EDGE - height);
+  float.style.left = '0px';
+  float.style.top = '0px';
+  float.style.translate = `${Math.round(x)}px ${Math.round(y)}px`;
+  float.style.transformOrigin = `${x > anchor.left ? 0 : width}px ${Math.round(Math.min(Math.max(anchor.top - y, 0), height))}px`; // opens from the pin's side
 }
+
+const livePin = (pin: Rect, base: Camera | null, cam: Camera | null): Rect =>
+  base && cam && cam.zoom === base.zoom
+    ? { ...pin, x: pin.x + (cam.x - base.x), y: pin.y + (cam.y - base.y) }
+    : pin;
 
 function useFollow(pin: Rect) {
   const ref = useRef<HTMLDivElement>(null);
   const pinRef = useRef(pin);
+  const baseCam = useRef<Camera | null>(null);
+  const boundsRef = useRef<FloatBounds | null>(null);
   pinRef.current = pin;
+  // pin comes from PanFollow (committed pan camera), so offset it against live getCamera() while a pan hasn't settled.
+  baseCam.current = getPanCamera();
   const [, resized] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
-    addEventListener('resize', resized);
+    const onResize = () => { boundsRef.current = null; resized(); };
+    addEventListener('resize', onResize);
     const el = ref.current;
-    const observer = el && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => { if (ref.current) placeAt(pinRef.current, ref.current); }) : null;
+    const observer = el && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => {
+      if (!ref.current) return;
+      boundsRef.current = measureBounds(ref.current);
+      placeAt(livePin(pinRef.current, baseCam.current, getCamera()), ref.current, boundsRef.current);
+    }) : null;
     if (el) observer?.observe(el);
-    return () => { removeEventListener('resize', resized); observer?.disconnect(); };
+    const stopCamera = onCamera(cam => {
+      const float = ref.current, from = baseCam.current;
+      if (!float || !from || cam.zoom !== from.zoom) return;
+      placeAt(livePin(pinRef.current, from, cam), float, boundsRef.current);
+    });
+    return () => { removeEventListener('resize', onResize); observer?.disconnect(); stopCamera(); };
   }, []);
-  useLayoutEffect(() => { if (ref.current) placeAt(pin, ref.current); });
+  useLayoutEffect(() => {
+    if (!ref.current) return;
+    boundsRef.current = measureBounds(ref.current);
+    placeAt(livePin(pin, baseCam.current, getCamera()), ref.current, boundsRef.current);
+  });
   return ref;
 }
 
@@ -74,11 +111,7 @@ export function PinCard({ pin, comment }: { pin: Rect; comment: Comment }) {
   if (!first) return null;
   const body = previewText(first);
   return createPortal(<div ref={ref} className="pin-float pin-card" aria-hidden>
-    <div className="thread-head">
-      <AuthorTile actor={first.author} />
-      <span className="thread-author">{first.author.name}</span>
-      <time className="mono thread-time" dateTime={first.at}>{relativeTime(first.at)}</time>
-    </div>
+    <Byline message={first} />
     {body && <p className="thread-text">{body}</p>}
     {replies && <span className="pin-card-replies">{replies}</span>}
   </div>, document.body);
@@ -106,7 +139,7 @@ export function ThreadPopover({ file, pin, comment, label }: { file: string; pin
   }, [comment.id]);
   // The canvas ignores keys from inside a dialog, so undo / redo is wired here; a field with text keeps its own undo.
   const key = (event: KeyboardEvent) => {
-    if (!(MAC ? event.metaKey : event.ctrlKey) || event.key.toLowerCase() !== 'z' || (event.target as HTMLTextAreaElement).value) return;
+    if (!getUi().manualEditing || !(MAC ? event.metaKey : event.ctrlKey) || event.key.toLowerCase() !== 'z' || (event.target as HTMLTextAreaElement).value) return;
     event.preventDefault();
     closeMessage();
     if (event.shiftKey) client.redo(file); else client.undo(file);

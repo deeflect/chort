@@ -33,7 +33,7 @@ function FontFamily({ ctx, put }: { ctx: Ctx; put: Put }) {
   return <>
     <SelectTrigger label="Font family" className="ins-field ins-select is-wide" value={value.mixed ? 'Mixed' : current} dot={value.byAgent === true} open={!!anchor}
       onOpen={trigger => setAnchor(anchor ? null : trigger.getBoundingClientRect())} />
-    {anchor && <Picker plain anchor={anchor} label="Font family" onClose={() => setAnchor(null)}
+    {anchor && <Picker anchor={anchor} label="Font family" onClose={() => setAnchor(null)}
       rows={list.map(font => ({ key: font.family, label: font.family, checked: font.family === current }))}
       onPick={name => put('fontFamily', /^[\w-]+$/.test(name) ? name : `"${name}"`)} />}
   </>;
@@ -136,7 +136,7 @@ export function Text(ctx: Ctx) {
   const frame = node.type === 'frame';
   return <Section title="Text" actions={actions} {...(frame ? { onRemove: () => apply(() => ({ ids: ctx.ids, remove: FRAME_TEXT })), removeLabel: 'Remove text styles' } : {})}>
     {more && <TextMore ctx={ctx} anchor={more} onClose={() => setMore(null)} />}
-    {list && <Picker plain anchor={list} label="Text styles" onClose={() => setList(null)} onDetach={applied ? unstyle : undefined}
+    {list && <Picker anchor={list} label="Text styles" onClose={() => setList(null)} onDetach={applied ? unstyle : undefined}
       rows={styles.map(item => ({ key: item.name, label: item.name, detail: styleDetail(ctx, item), checked: item.name === applied?.name }))}
       onPick={name => apply(() => applyStyle(node, styles.find(item => item.name === name)!, applied))} />}
     <div className="ins-grid">

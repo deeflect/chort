@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { examples } from '../src/core/tools/contract.ts';
+import { projectTool } from '../src/core/code/workflow.ts';
 import { codeTools } from '../src/core/code/profile.ts';
 import viteConfig from '../vite.config.ts';
 
@@ -15,16 +16,26 @@ const walk = (dir: string): string[] =>
     : [];
 
 describe('repo invariants', () => {
-  it('keeps private machine paths out of shipped source, skills, and templates', () => {
+  it('keeps private machine paths out of all publicly exported directories', () => {
     const machinePath = /(?:^|['"`(,\s])\/(?:Users|Volumes)\/[A-Za-z0-9._-]+\//;
-    const shipped = ['src', 'electron', 'skills', 'templates'].flatMap(walk)
-      .filter(f => /\.(?:[cm]?[jt]sx?|css|html|json|md)$/.test(f));
+    const localOnlyTools = new Set(['ship.sh', 'stage-public.sh', 'publish-opensource.sh', 'paper-pain-audit.py', 'paper-usage.py', 'replay-paper-calls.ts']);
+    const shipped = ['src', 'electron', 'site', 'skills', 'templates', 'bin', 'tools', 'fixtures/cases', 'design/installer', 'design/mark/svg']
+      .flatMap(walk)
+      .filter(f => /\.(?:[cm]?[jt]sx?|css|html|json|md|sh|astro|txt)$/.test(f))
+      .filter(f => !(f.startsWith('tools/') && localOnlyTools.has(f.slice(6))));
     const leaks = shipped.filter(f => machinePath.test(readFileSync(f, 'utf8')));
     expect(leaks).toEqual([]);
   });
 
+  it('keeps private working folders out of shipped directories', () => {
+    const leaks = ['src', 'electron', 'skills', 'templates'].flatMap(walk)
+      .filter(f => /\.(?:[cm]?[jt]sx?|css|html|json|md|astro|txt)$/.test(f))
+      .filter(f => /\.maintain\/|docs\/reference\//.test(readFileSync(f, 'utf8')));
+    expect(leaks).toEqual([]);
+  });
+
   it('keeps every tool name mentioned in skills/chort/SKILL.md and MCP instructions in sync with the registry', () => {
-    const registered = new Set(Object.keys(examples));
+    const registered = new Set([...Object.keys(examples), projectTool.name]);
     const skill = readFileSync('skills/chort/SKILL.md', 'utf8');
     const mcp = readFileSync('src/core/mcp.ts', 'utf8').match(/const instructions = '([\s\S]*?)';/)?.[1] ?? '';
     const mentioned = new Set([
@@ -42,6 +53,9 @@ describe('repo invariants', () => {
     const tableTools = [...raw.matchAll(/\|\s*`([a-z]+_[a-z_]+)`\s*\|$/gm)].map(m => m[1]);
     expect(tableTools.length).toBeGreaterThanOrEqual(known.size);
     expect(tableTools.filter(name => !known.has(name))).toEqual([]);
+    const actions = [...raw.matchAll(/^\|[^|]*\|[^|]*\|\s*`([a-z]+)`\s*\|[^|]*\|$/gm)].map(m => m[1]);
+    expect(actions).toHaveLength(tableTools.length);
+    expect(actions.filter(name => !(projectTool.schema.shape.action.options as string[]).includes(name))).toEqual([]);
   });
 
   it('keeps HANDOFF.md within 6 KB when present', () => {
@@ -63,7 +77,7 @@ describe('repo invariants', () => {
   it('bundles skills, templates/code, and bin/chort.mjs in Electron extraResources', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
     const sources = new Set((pkg.build?.extraResources ?? []).map((r: { from: string }) => r.from));
-    expect([...sources]).toEqual(expect.arrayContaining(['skills', 'templates/code', 'bin/chort.mjs']));
+    expect([...sources]).toEqual(expect.arrayContaining(['skills', 'templates/code', 'templates/astro', 'bin/chort.mjs']));
   });
 
   it('enforces module import boundaries documented in ARCHITECTURE.md', () => {

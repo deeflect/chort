@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 
-// The app's WorkingOutline (src/web/app/ui/controls.tsx), copied so the page does not pull in the app's ui.css. Same layers, same values.
+// The app's WorkingOutline (src/web/app/ui/WorkingOutline.tsx), copied so the page does not pull in the app's tokens. Same layers, same values.
 const COMET = Array.from({ length: 16 }, (_, index) => [40 * (1 - index / 16), 1.5 + index * 0.14, 0.14]);
 
 export function WorkingOutline({ done, radius = 0, style }: { done?: boolean; radius?: number; style?: CSSProperties }) {

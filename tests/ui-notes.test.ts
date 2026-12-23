@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { emptyDoc } from '../src/core/doc/migrate.ts';
 import type { Doc } from '../src/shared/types.ts';
-import { notesMarkdown, pageItems, pageNotes } from '../src/web/app/editor/logic.ts';
+import { pageItems, pageNotes } from '../src/web/app/editor/logic.ts';
 
 const node = (id: string, name: string, parent: string, order: string, extra: Partial<Doc['nodes'][string]> = {}) =>
   ({ id, type: 'frame', name, parent, order, styles: [], ...extra }) as Doc['nodes'][string];
@@ -29,13 +29,6 @@ describe('notes', () => {
     d.nodes = new Proxy(d.nodes, { ownKeys: nodes => { scans++; return Reflect.ownKeys(nodes); } });
     expect(pageNotes(d, 'p1')).toHaveLength(2);
     expect(scans).toBe(1);
-  });
-  it('builds the Markdown handoff', () => {
-    expect(notesMarkdown(doc(), 'p1')).toBe([
-      '# Home', '', 'Dark only.', '',
-      '## Feed', '- **Card:** Hover lifts 2px.', '  Press scales 0.98.', '- **Title:** Clamp to 2 lines.', '',
-      '## Settings', 'Modal on mobile.', '',
-    ].join('\n'));
   });
   it('keeps the Archive page last in the pages list', () => {
     expect(pageItems(doc()).map(item => item.kind === 'page' && item.page.id)).toEqual(['p1', 'ar']);

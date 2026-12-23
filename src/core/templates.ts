@@ -295,6 +295,7 @@ function cloneStandaloneComponent(
     type: node.type,
     name: node.name,
     styles: rootStyles,
+    ...(node.propertyName ? { propertyName: node.propertyName } : {}),
     ...(node.off?.length ? { off: node.off.map(p => [...p] as [string, string, number?]) } : {}),
     ...(node.tag !== undefined ? { tag: node.tag } : {}),
     ...(node.text !== undefined ? { text: node.text } : {}),
@@ -307,6 +308,7 @@ function cloneStandaloneComponent(
     ...(node.shader ? { shader: { ...node.shader, colors: [...node.shader.colors] } } : {}),
     ...(node.exports ? { exports: node.exports.map(e => ({ ...e })) } : {}),
     ...(node.note ? { note: node.note } : {}),
+    ...(node.theme !== undefined ? { theme: node.theme } : {}),
     ...(isRoot ? { component: true as const } : {}),
     ...(!isLinkedDescendant && node.states ? { states: structuredClone(node.states) } : {}),
     ...(kids.length ? { children: kids.map(child => cloneStandaloneComponent(source, child.id, index, false)) } : {}),
@@ -331,10 +333,25 @@ export function importFromDoc(target: Doc, source: Doc, options: ImportFromDocOp
       if (source.tokenMeta[name]) meta[name] = { ...source.tokenMeta[name] };
       tokensImported++;
     }
-    if (tokensImported > 0) {
+    const themes: Record<string, Record<string, string>> = {};
+    for (const [theme, overrides] of Object.entries(source.themes ?? {})) {
+      const existing = target.themes?.[theme];
+      const merged: Record<string, string> = {};
+      for (const [name, value] of Object.entries(overrides)) {
+        if (!Object.hasOwn(target.tokens, name) && !Object.hasOwn(set, name)) continue;
+        if (existing && Object.hasOwn(existing, name) && !options.overwriteTokens) continue;
+        merged[name] = value;
+      }
+      if (Object.keys(merged).length) themes[theme] = merged;
+    }
+    if (tokensImported > 0 || Object.keys(themes).length > 0) {
       operations.push({
         name: 'setTokens',
-        args: { set, ...(Object.keys(meta).length ? { meta } : {}) },
+        args: {
+          ...(tokensImported > 0 ? { set } : {}),
+          ...(Object.keys(meta).length ? { meta } : {}),
+          ...(Object.keys(themes).length ? { themes } : {}),
+        },
       });
     }
   }

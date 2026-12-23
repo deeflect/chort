@@ -2,6 +2,8 @@ import { useEffect, useState, type KeyboardEvent } from 'react';
 import { Frame, Info as InfoIcon, Keyboard, Plug, SlidersHorizontal, X } from 'lucide-react';
 import { useInfo } from '../Agents.tsx';
 import { IconButton, Row } from '../controls.tsx';
+import { useRail } from '../useRail.ts';
+import { Tooltip } from '../Tooltip.tsx';
 import { Dialog } from '../Dialog.tsx';
 import { About } from './About.tsx';
 import { Agents } from './Agents.tsx';
@@ -22,6 +24,7 @@ export type Pane = typeof PANES[number]['id'];
 // Settings window: nav on the left (arrow keys move through it), the chosen pane on the right. Opens on General unless the opener names a pane.
 export function SettingsWindow({ request, onClose }: { request: { pane: Pane }; onClose: () => void }) {
   const info = useInfo();
+  const compact = useRail('(max-width: 599px)');
   const [pane, setPane] = useState<Pane>(request.pane);
   useEffect(() => setPane(request.pane), [request]);
   const current = PANES.find(item => item.id === pane)!;
@@ -33,15 +36,18 @@ export function SettingsWindow({ request, onClose }: { request: { pane: Pane }; 
     setPane(PANES[at].id);
     event.currentTarget.querySelectorAll<HTMLElement>('.row')[at]?.focus();
   };
-  return <Dialog label="Settings" className="shortcuts set-window" onClose={onClose}>
+  return <Dialog label="Settings" size="lg" className="set-window" onClose={onClose}>
     <nav className="set-nav" aria-label="Settings" onKeyDown={key}>
-      <h2 className="set-nav-title">Settings</h2>
-      {PANES.map(item => <Row key={item.id} icon={item.icon} label={item.label} selected={item.id === pane} onClick={() => setPane(item.id)} />)}
+      {!compact && <h2 className="set-nav-title">Settings</h2>}
+      {PANES.map(item => {
+        const row = <Row key={item.id} compact={compact} icon={item.icon} label={item.label} selected={item.id === pane} onClick={() => setPane(item.id)} />;
+        return compact ? <Tooltip key={item.id} label={item.label}><span>{row}</span></Tooltip> : row;
+      })}
     </nav>
     <div className="set-pane">
       <div className="set-head">
         <h2 className="set-title">{current.label}</h2>
-        <IconButton icon={X} label="Close" onClick={onClose} />
+        <IconButton icon={X} size={14} label="Close" onClick={onClose} />
       </div>
       <div className={`set-body is-${pane}`}>
         {pane === 'general' && info && <General info={info} />}

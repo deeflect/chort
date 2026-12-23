@@ -1,1 +1,1 @@
-export const fixture = { title: 'Project draft' };
+export const fixture = { title: "Project draft" };

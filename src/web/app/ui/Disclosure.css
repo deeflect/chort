@@ -1,0 +1,6 @@
+.disclosure { display: flex; align-items: center; flex: none; gap: var(--spacing-2); width: 100%; min-width: 0; height: var(--container-row); padding: 0 var(--spacing-2) 0 calc(var(--spacing-2) + var(--indent, 0) * var(--spacing-4)); border-radius: var(--radius-md); color: var(--color-fg-2); text-align: left; }
+.disclosure-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disclosure-label > * { margin: 0; font: inherit; color: inherit; } /* a heading keeps its role, not its size */
+.disclosure-count, .disclosure-chevron { flex: none; color: var(--color-fg-3); }
+.disclosure-chevron { transition: rotate var(--duration-fast) var(--ease); }
+.disclosure[aria-expanded="false"] .disclosure-chevron { rotate: -90deg; }

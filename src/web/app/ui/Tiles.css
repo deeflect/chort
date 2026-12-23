@@ -1,0 +1,14 @@
+.swatch { display: block; flex: none; width: var(--glyph-tool); aspect-ratio: 1; border-radius: var(--radius-xs); box-shadow: var(--shadow-swatch), var(--shadow-line-strong); } /* off-scale: 14px swatch */
+.swatch-16 { width: var(--container-icon); box-shadow: var(--shadow-line-strong); }
+.swatch.is-mixed { background: linear-gradient(135deg, var(--color-mark) 50%, var(--color-fg) 50%); box-shadow: var(--shadow-line-strong); }
+.swatch-image { flex: none; color: var(--color-fg-3); }
+.swatch-button { position: relative; display: flex; flex: none; border-radius: var(--radius-xs); --hover: transparent; --pressed: transparent; --ring-offset: var(--line-width); } /* the ring sits outside the colour, where it can be seen */
+.swatch-button::after { content: ""; position: absolute; inset: calc(-1 * var(--spacing-1)); } /* 22px target on the 14px chip */
+.swatch-button:not(:disabled):is(:hover, :active, [aria-expanded="true"], [data-force~="hover"], [data-force~="pressed"]) { box-shadow: 0 0 0 var(--line-width) var(--color-fg-3); }
+
+.icon-tile { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-tile); height: var(--container-tile); border-radius: var(--radius-sm); color: var(--color-fg-3); --hover: var(--color-raised); }
+.icon-tile.is-pressed { background: var(--color-chip); box-shadow: var(--shadow-segment); color: var(--color-fg); }
+
+.stop-button { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-small); height: var(--container-small); border-radius: var(--radius-lg); background: var(--color-chip); box-shadow: var(--shadow-chip);
+  --hover: var(--color-raised); --pressed: var(--color-surface); } /* steps on its chip fill */
+.stop-button span { width: var(--spacing-2); height: var(--spacing-2); border-radius: calc(var(--radius-xs) / 2); background: var(--color-fg); }

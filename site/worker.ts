@@ -1,7 +1,9 @@
+import { withAgentEdge, type AgentEdgeBinding } from './agent-edge.ts';
 // chort.design Worker: static assets for everything except /api/*, where POST /api/report files a GitHub issue in a private repo.
 import { validateReport } from '../src/shared/report.ts';
 
 export type Env = {
+  AGENT_EDGE?: AgentEdgeBinding;
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   REPORT_LIMIT: { limit: (options: { key: string }) => Promise<{ success: boolean }> };
   REPORT_GLOBAL_LIMIT?: { limit: (options: { key: string }) => Promise<{ success: boolean }> };
@@ -83,10 +85,14 @@ export async function handleReport(request: Request, env: Env) {
   return json({ ref });
 }
 
+async function handleSite(request: Request, env: Env) {
+  const { pathname } = new URL(request.url);
+  if (pathname === '/api/report') return handleReport(request, env);
+  return pathname.startsWith('/api/') ? json({ error: 'Not found' }, 404) : env.ASSETS.fetch(request);
+}
+
 export default {
   fetch(request: Request, env: Env) {
-    const { pathname } = new URL(request.url);
-    if (pathname === '/api/report') return handleReport(request, env);
-    return pathname.startsWith('/api/') ? json({ error: 'Not found' }, 404) : env.ASSETS.fetch(request);
+    return withAgentEdge(request, env, (request) => handleSite(request, env));
   },
 };

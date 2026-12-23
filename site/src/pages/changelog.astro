@@ -1,6 +1,7 @@
 ---
 // Paper L12. Each release is a board on a rail; its checkpoint is the glyph, and the latest release carries the landing's comet ring.
 import latest from '../../../src/shared/release.json';
+import { release } from '../fixtures.ts';
 import Doc from '../layouts/Doc.astro';
 import Crumbs from '../components/Crumbs.astro';
 import Glyph from '../components/Glyph.astro';
@@ -9,8 +10,55 @@ import Icon from '../components/Icon.astro';
 const LAPTOP = '<path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/>';
 const CHECK = '<path d="M20 6 9 17l-5-5"/>';
 const SPARK = '<path d="M12 3v18M3 12h18"/>';
+const V020_SECTIONS = [
+  {
+    heading: 'Review and Edit modes',
+    items: [
+      'Draft and Code open in Review mode with Select ready and C for comments, so you can inspect work without moving layers. Switch to Edit in the dock to unlock tools and inspectors.',
+      'Comment pins survive agent redraws and deletes by re-anchoring to the nearest remaining layer, stay per page, preview attached images, and restore via Undo.',
+    ],
+  },
+  {
+    heading: 'Linked workspaces and Astro 7',
+    items: [
+      'Linked Draft and Code views share one Home card, one tab, and one location switcher across pages, flows, and System, keeping their link when renamed or moved.',
+      'Convert Draft boards to Astro 7 pages with typed components, tokens, bundled fonts, and opt-in Project mode, or open React, Vite, and Astro 7 repos through a guided wizard that previews every file write before one trust step.',
+    ],
+  },
+  {
+    heading: 'Live agent presence, motion and performance',
+    items: [
+      'Target outlines, the jump pill, Thinking status, Source changed notices, and a five-second Done summary now cover Code boards and System cards alongside Draft.',
+      'Draft and Code pan and pinch-zoom now run directly on the GPU without mid-gesture React re-renders or layout passes, re-anchoring cleanly under the cursor on settle. WebGL shaders pause while moving, reuse cached contexts and packed color buffers, and skip redundant font writes across files.',
+      'Production builds parse CSS durations cleanly so camera glides and fades play at full speed, Code jumps glide instead of snapping, and dialogs and notices fade out.',
+    ],
+  },
+  {
+    heading: 'System view, tokens and offline export',
+    items: [
+      'Code adds one Play toggle, live Default, Hover, Focus, and Disabled previews on elements, grouped System variants, prop editing, impact diffs, and faster viewport-queued System loading with skeleton placeholders and async React specimens.',
+      'Edit tokens, themes, and notes on the right, connect agents in Settings, and export Draft boards as offline HTML.',
+    ],
+  },
+  {
+    heading: 'Unified MCP and reliability',
+    items: [
+      'The code_project tool brings Code workflows into the 44-tool core MCP profile at about 6k tokens, with multi-session isolation, overwrite guards for unseen human edits, compact checks, state and theme matrix contact sheets, and clearer error messages.',
+    ],
+  },
+];
 const RELEASES = [
-  { ...latest, id: 'v' + latest.version.replaceAll('.', '-'), status: 'Latest beta' },
+  { ...latest, id: 'v' + latest.version.replaceAll('.', '-'), status: latest.version === release.version ? 'Latest beta' : 'Preview', sections: latest.version === '0.2.0' ? V020_SECTIONS : undefined },
+  {
+    id: 'v0-1-22', version: '0.1.22', status: 'Beta', date: '2026-12-13',
+    title: 'What’s new in chort',
+    summary: 'After an update, chort shows the release notes once. Reopen them in Settings → General → What’s new. Future updates show the changes before you restart.',
+    items: [
+      'Export phone and desktop boards in one PDF. Each page keeps its board’s original size.',
+      'Add chort to Zed or Windsurf in Settings → Agents. Cline has its own setup button too.',
+      'The chort wait command stays open beyond five minutes and compares timestamps across time zones.',
+    ],
+  },
   {
     id: 'v0-1-21', version: '0.1.21', status: 'Beta', date: '2026-12-13',
     title: 'Canvas and Code Mode checks',
@@ -187,9 +235,22 @@ const jsonld = {
           <div class={idx === 0 ? 'comet' : 'plain-card'}><article class="card">
             <div class="card-head"><h2>{rel.title}</h2><span class="status"><span class="status-dot" aria-hidden="true"></span>{rel.status}</span></div>
             <p class="card-summary">{rel.summary}</p>
-            <ul class="icon-rows">
-              {rel.items.map((text) => <li class="icon-row"><span class="icon-slot"><Icon paths={idx === 0 ? SPARK : CHECK} /></span>{text}</li>)}
-            </ul>
+            {rel.sections ? (
+              <div class="release-sections">
+                {rel.sections.map((sec) => (
+                  <section class="release-section">
+                    <h3>{sec.heading}</h3>
+                    <ul class="icon-rows">
+                      {sec.items.map((text) => <li class="icon-row"><span class="icon-slot"><Icon paths={idx === 0 ? SPARK : CHECK} /></span>{text}</li>)}
+                    </ul>
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <ul class="icon-rows">
+                {rel.items.map((text) => <li class="icon-row"><span class="icon-slot"><Icon paths={idx === 0 ? SPARK : CHECK} /></span>{text}</li>)}
+              </ul>
+            )}
           </article></div>
         </div>
       </li>
@@ -215,6 +276,10 @@ const jsonld = {
   .card { display: flex; flex-direction: column; gap: 20px; padding: 28px 32px 32px; border-radius: 16px; background: var(--surface); }
   .card-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .card-summary { margin: 0; color: var(--fg-2); font-size: 15px; line-height: 23px; }
+  .release-sections { display: flex; flex-direction: column; gap: 20px; }
+  .release-section { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .release-section:first-child { padding-top: 4px; border-top: none; }
+  .release-section h3 { margin: 0; font-size: 15px; line-height: 22px; font-weight: 500; color: var(--fg); letter-spacing: -0.01em; }
   .card h2 { margin: 0; font-size: 24px; line-height: 30px; font-weight: 500; letter-spacing: -0.01em; }
   .status { display: flex; flex: none; align-items: center; gap: 8px; height: 28px; padding-inline: 12px; border-radius: 999px; background: #232323; font-size: 13px; line-height: 20px; }
   .status-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--mark); }

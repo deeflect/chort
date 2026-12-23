@@ -4,7 +4,7 @@ export const links = {
   download: '/download',
   changelog: '/changelog',
   guides: '/guides',
-  author: 'https://deeflect.com',
+  author: 'https://www.deeflect.com/?utm_source=chort&utm_medium=footer',
   deeGithub: 'https://github.com/deeflect',
   deeX: 'https://x.com/deeflectcom',
 };

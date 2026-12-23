@@ -31,7 +31,7 @@ Figma's MCP server works on designs stored in Figma's own proprietary format, wh
 
 The document is real HTML and CSS. An agent writes a board with `write_html`, the HTML it already knows, then changes it with tools such as `update_styles`, `set_text_content`, `duplicate_nodes`, `move_nodes` and `delete_nodes`. The full tool list costs about 6k tokens of the agent's context. The set was cut down from 75,953 agent calls in one person's design sessions with similar MCP tools.
 
-You review on the canvas. Leave comments there, and agents read the threads and mark them resolved. Every agent write is all-or-nothing and can be undone, and an agent's whole turn undoes in one step. Agents can list and restore checkpoints with `list_checkpoints` and `restore_checkpoint`. A `check_design` tool reports overflow, low contrast, misalignment and tiny text as text, so the agent needs fewer screenshots.
+You [leave comments on the canvas](/guides/design-feedback-ai-agent-comments), and agents read the threads and mark them resolved. Every agent write is all-or-nothing and can be undone, and an agent's whole turn undoes in one step. Agents can list and restore checkpoints with `list_checkpoints` and `restore_checkpoint`. A `check_design` tool reports overflow, low contrast, misalignment and tiny text as text, so the agent needs fewer screenshots.
 
 Components have one main component, and every instance follows it. Design tokens are CSS custom properties in the Tailwind v4 theme namespaces, so changing one token changes every use. `get_jsx` returns the JSX. Export covers PNG, JPG, WebP, SVG and PDF, plus a combined PDF and a handoff export.
 

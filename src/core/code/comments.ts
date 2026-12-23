@@ -1,7 +1,7 @@
 import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { id, sourcePath } from './manifest.ts';
+import { id, sourcePath, viewport } from './manifest.ts';
 import { parseAnchor, replaceFile } from './source.ts';
 
 export async function privateDir(dir: string, name: '.cache' | '.chort-port') {
@@ -11,12 +11,18 @@ export async function privateDir(dir: string, name: '.cache' | '.chort-port') {
   return path;
 }
 const anchor = z.string().max(1100).refine(s => {
-  try { return sourcePath.safeParse(parseAnchor(s).file).success; } catch { return false; }
+  try { return sourcePath.safeParse(parseAnchor(s, true).file).success; } catch { return false; }
 });
-export const selection = z.object({ boardId: id, source: anchor, instanceHint: z.int().nonnegative().optional() });
+const hash = z.string().regex(/^[a-f0-9]{64}$/);
+export const selection = z.object({ call: z.object({ source: anchor.refine(s => !s.includes('.astro:')), hash, count: z.int().positive() }).optional(), sourceHash: hash.optional(), boardId: id, source: anchor, instanceHint: z.int().nonnegative().optional() });
+const point = z.object({ x: z.number(), y: z.number() });
+export const area = point.extend({
+  width: z.number().positive().max(3840), height: z.number().positive().max(8000), page: point, viewport,
+  inside: z.array(z.object({ source: anchor, instanceHint: z.int().nonnegative() })).max(12),
+});
 const thread = selection.extend({
-  id: z.uuid(), offset: z.object({ x: z.number(), y: z.number() }), status: z.enum(['open','resolved']),
-  messages: z.array(z.object({ text: z.string().trim().min(1).max(16000), at: z.string() })).min(1),
+  id: z.uuid(), offset: point, area: area.optional(), status: z.enum(['open','resolved']),
+  messages: z.array(z.looseObject({ text: z.string().trim().min(1).max(16000), at: z.string() })).min(1),
   edit: z.object({ prop: z.string(), from: z.string(), to: z.string() }).optional(),
 });
 
@@ -25,7 +31,8 @@ export async function comments(dir: string, action: string, args: Record<string,
   const info = await lstat(path).catch(e => { if (e.code !== 'ENOENT') throw e; });
   if (info && (!info.isFile() || info.size > 8*1024*1024)) throw Error('Invalid comment storage');
   const previous = info ? await readFile(path,'utf8') : undefined;
-  const threads = z.array(thread).parse(previous ? JSON.parse(previous) : []);
+  // Stored threads keep fields this build does not know; new ones take only the known shape.
+  const threads = z.array(thread.loose()).parse(previous ? JSON.parse(previous) : []);
   if (action === 'comments') return threads.filter(t => !args.boardId || t.boardId === args.boardId);
   const message = () => ({ text: z.string().trim().min(1).max(16000).parse(args.text), at: new Date().toISOString() });
   let item;
@@ -37,6 +44,7 @@ export async function comments(dir: string, action: string, args: Record<string,
     if (index < 0) throw Error('Unknown comment thread');
     item = threads[index];
     if (action === 'resolve') {
+      if (args.boardId && item.boardId !== args.boardId) throw Error('Comment belongs to another board');
       item.status = args.resolved === false ? 'open' : 'resolved';
       if (typeof args.note === 'string' && args.note.trim()) item.messages.push({ text: z.string().trim().max(16000).parse(args.note), at: new Date().toISOString() });
     }

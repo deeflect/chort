@@ -28,15 +28,39 @@ const LABEL: Record<Kind, string> = { color: 'colour', spacing: 'spacing', radiu
 
 export const kindOf = (property: string) => KINDS.find(kind => GOVERNS[kind].test(property));
 
+const COLOR_VALUE = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(|transparent$|currentcolor$)/i;
+
+function resolveTokenValue(doc: Doc, name: string): string {
+  const seen = new Set<string>();
+  let current = name;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const value = doc.tokens[current]?.trim() ?? '';
+    const ref = /^var\(\s*(--[\w-]+)\s*\)$/.exec(value);
+    if (!ref || !Object.hasOwn(doc.tokens, ref[1])) return value;
+    current = ref[1];
+  }
+  return '';
+}
+
 export function tokenKind(doc: Doc, name: string): Kind | undefined {
   const type = doc.tokenMeta[name]?.type;
   if (type) return KINDS.includes(type as Kind) ? type as Kind : undefined;
-  const group = tokenGroup(name), value = doc.tokens[name]?.trim() ?? '';
+  const value = resolveTokenValue(doc, name);
+  if (name.startsWith('--font-weight-') || name.endsWith('--font-weight')) return 'fontWeight';
+  if (name.endsWith('--line-height')) return 'lineHeight';
+  if (name.endsWith('--letter-spacing')) return 'letterSpacing';
+  if (name.startsWith('--font-size-')) return 'fontSize';
+  if (name.startsWith('--text-')) return COLOR_VALUE.test(value) ? 'color' : 'fontSize';
+  if (name.startsWith('--leading-') || name.startsWith('--line-height-')) return 'lineHeight';
+  if (name.startsWith('--tracking-') || name.startsWith('--letter-spacing-')) return 'letterSpacing';
+  const group = tokenGroup(name);
   if (group === 'Colors') return 'color';
   if (group === 'Spacing') return 'spacing';
   if (group === 'Radius') return 'radius';
   // --font-* covers families, sizes and weights; the value tells them apart.
   if (group === 'Fonts') return /^[1-9]00$|^bold$/i.test(value) ? 'fontWeight' : /^[\d.]+(?:px|rem|em)$/.test(value) ? 'fontSize' : 'fontFamily';
+  if (COLOR_VALUE.test(value)) return 'color';
   return undefined;
 }
 
@@ -93,8 +117,8 @@ function tokensByKind(doc: Doc) {
 
 // off-token for every kind but colour (the browser check judges colours) and spread for kinds that have no tokens; authored styles only, no layout.
 export function systemIssues(doc: Doc, rootId: string, members: Node[]): DesignIssue[] {
-  const issues: DesignIssue[] = [], tokens = tokensByKind(doc), anyToken = Object.keys(doc.tokens).length > 0;
-  const declared = (kind: Kind) => kind === 'color' ? anyToken : (tokens.get(kind)?.length ?? 0) >= 2;
+  const issues: DesignIssue[] = [], tokens = tokensByKind(doc);
+  const declared = (kind: Kind) => kind === 'color' ? (tokens.get('color')?.length ?? 0) > 0 : (tokens.get(kind)?.length ?? 0) >= 2;
   const counts = new Map<Kind, Map<string, { shown: string; uses: number }>>();
   for (const node of members) {
     if (node.source && node.over?.length) {
@@ -110,9 +134,15 @@ export function systemIssues(doc: Doc, rootId: string, members: Node[]): DesignI
       }
     }
     const notes = new Map<Kind, Set<string>>();
-    for (const [property, value] of node.styles) {
+    const styleEntries: [string, string, string?][] = [
+      ...node.styles.map(([p, v]): [string, string, string?] => [p, v]),
+      ...Object.entries(node.states ?? {}).flatMap(([state, pairs]) =>
+        pairs.map(([p, v]): [string, string, string?] => [p, v, state])),
+    ];
+    for (const [property, value, state] of styleEntries) {
       const kind = kindOf(property);
       if (!kind) continue;
+      const label = state ? `${state}:${property}` : property;
       for (const part of partsOf(kind, value)) {
         if (exempt(kind, part)) continue;
         const ref = /^var\(\s*(--[\w-]+)/.exec(part);
@@ -123,11 +153,11 @@ export function systemIssues(doc: Doc, rootId: string, members: Node[]): DesignI
         }
         if (kind === 'color') continue;
         const list = tokens.get(kind)!, note = notes.get(kind) ?? notes.set(kind, new Set()).get(kind)!;
-        if (ref) { const other = Object.hasOwn(doc.tokens, ref[1]) ? tokenKind(doc, ref[1]) : undefined; if (other && other !== kind) note.add(`${property} ${part} is a ${LABEL[other]} token; use a ${LABEL[kind]} token`); continue; }
+        if (ref) { const other = Object.hasOwn(doc.tokens, ref[1]) ? tokenKind(doc, ref[1]) : undefined; if (other && other !== kind) note.add(`${label} ${part} is a ${LABEL[other]} token; use a ${LABEL[kind]} token`); continue; }
         const exact = list.find(([, token]) => key(kind, token) === key(kind, part));
-        if (exact) { note.add(`${property} ${part} → write var(${exact[0]})`); continue; }
+        if (exact) { note.add(`${label} ${part} → write var(${exact[0]})`); continue; }
         const at = px(part), nearest = at === null ? list[0] : list.filter(([, token]) => px(token) !== null).sort((x, y) => Math.abs(px(x[1])! - at) - Math.abs(px(y[1])! - at))[0] ?? list[0];
-        note.add(`${property} ${part} → no token; nearest var(${nearest[0]}) is ${nearest[1]}, use it or add a token`);
+        note.add(`${label} ${part} → no token; nearest var(${nearest[0]}) is ${nearest[1]}, use it or add a token`);
       }
     }
     for (const [kind, note] of notes) if (note.size) issues.push({ rule: 'off-token', nodeId: node.id, message: `${node.name} ${LABEL[kind]} off-token: ${[...note].join('; ')}` });

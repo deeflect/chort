@@ -54,9 +54,9 @@ export function Proof() {
         <div className="pf-inspector">
           <div className="pf-inspector-head">chort<span>v{release.version}</span></div>
           <div className="pf-group wide-only"><span className="pf-group-title">Cost</span><Row k="Price" v="$0" /><Row k="License" v="AGPL-3.0" /></div>
-          <div className="pf-group wide-only"><span className="pf-group-title">Agent</span><Row k="Calls per week" v="No cap" /><Row k="Core tools" v="41" /><Row k="Tool context" v="~6k tokens" /></div>
+          <div className="pf-group wide-only"><span className="pf-group-title">Agent</span><Row k="Calls per week" v="No cap" /><Row k="Core tools" v={String(release.coreTools)} /><Row k="Tool context" v="~6k tokens" /></div>
           <div className="pf-group wide-only"><span className="pf-group-title">Files</span><Row k="Account" v="None" /><Row k="Folder" v="~/Documents/chort" /><Row k="History" v="Git" /></div>
-          <div className="pf-group narrow-only"><Row k="Price" v="$0, AGPL-3.0" /><Row k="Calls per week" v="No cap" /><Row k="Core tools" v="41, ~6k tokens" /><Row k="Account" v="None" /><Row k="History" v="Git" /></div>
+          <div className="pf-group narrow-only"><Row k="Price" v="$0, AGPL-3.0" /><Row k="Calls per week" v="No cap" /><Row k="Core tools" v={String(release.coreTools)} /><Row k="Account" v="None" /><Row k="History" v="Git" /></div>
         </div>
       </div>
       <a className="pf-link" href={href('/compare')}>Compare chort with Paper, pen.dev and Figma<ArrowRight size={16} strokeWidth={1.5} aria-hidden /></a>

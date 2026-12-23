@@ -102,7 +102,7 @@ export const stateLabel = (name: string | null) => name === null ? 'Default' : B
 
 const plural = (n: number) => `${n} instance${n === 1 ? '' : 's'}`;
 export type Message = { text: string; ids: string[]; undo?: false };
-// The message for the person's own op, or null (instancesUpdated says nothing). `before` is the doc the op ran on:
+// The message for the person's own op, or null (instancesUpdated and commentsReanchored say nothing). `before` is the doc the op ran on:
 // ids are what Show selects (none for a detach); for a lost change the layer is the notice's one layer, else the first removed node inside the main.
 export function messageFor(before: Doc, operation: Operation, notice: Notice): Message | null {
   if (notice.kind === 'instancesDetached') return { text: `${notice.name} deleted, ${plural(notice.instances)} detached`, ids: [] }; // board 35: Undo only

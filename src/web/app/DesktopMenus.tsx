@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react';
-import { visibleFiles } from './logic.ts';
+import { projectTabs, visibleFiles } from './logic.ts';
 import { client, closeTab, getUi, openTab, setUi, useClient, useUi } from './store.ts';
-import { createFile } from './TabBar.tsx';
+import { createFile } from './NewFile.tsx';
 import { openSettings } from './ui/Settings.tsx';
 import { openReport } from './ui/report/ReportHost.tsx';
 import { getTextEdit } from './editor/state.ts';
@@ -35,6 +35,7 @@ export function DesktopMenus({ search }: { search: () => void }) {
   const desktop = window.chortDesktop!;
   const { active, tabs } = useUi();
   const { connected, files } = useClient();
+  const count = projectTabs(tabs, active, files).length;
   const recent = useMemo(() => visibleFiles(files, 'recents', '').slice(0, 10).map(({ file, name, parent }) => ({ file, name, parent })), [files]);
 
   useEffect(() => desktop.onMenuCommand((command, file) => {
@@ -51,7 +52,7 @@ export function DesktopMenus({ search }: { search: () => void }) {
       case 'workspace': commitActiveEdit(); setUi({ active: null }); break;
       case 'closeTab': if (current.active) { commitActiveEdit(); closeTab(current.active); } break;
       case 'nextTab': case 'previousTab': {
-        const { tabs, active } = current, index = active ? tabs.indexOf(active) : -1;
+        const { active } = current, tabs = projectTabs(current.tabs, active, client.files).map(tab => tab.file), index = active ? tabs.indexOf(active) : -1;
         const next = command === 'nextTab' ? (index + 1) % tabs.length : index < 0 ? tabs.length - 1 : (index - 1 + tabs.length) % tabs.length;
         if (tabs[next] && tabs[next] !== active) { commitActiveEdit(); setUi({ active: tabs[next] }); }
         break;
@@ -73,7 +74,7 @@ export function DesktopMenus({ search }: { search: () => void }) {
   useEffect(() => {
     if (!connected) return;
     let state = menuFocus();
-    const send = () => desktop.menuState({ mode: 'workspace', active, tabs: tabs.length, ...state, recent });
+    const send = () => desktop.menuState({ mode: 'workspace', active, tabs: count, ...state, recent });
     const focus = () => {
       const next = menuFocus();
       if (next.text !== state.text || next.modal !== state.modal) { state = next; send(); }
@@ -86,6 +87,6 @@ export function DesktopMenus({ search }: { search: () => void }) {
       document.removeEventListener('focusin', focus);
       document.removeEventListener('focusout', blur);
     };
-  }, [desktop, connected, active, tabs.length, recent]);
+  }, [desktop, connected, active, count, recent]);
   return null;
 }

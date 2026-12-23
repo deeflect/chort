@@ -38,6 +38,13 @@ describe('paste classification', () => {
     expect(classifyPaste(data({ text: 'a <svg> b' }), () => false)).toEqual({ kind: 'text', text: 'a <svg> b' });
     expect(classifyPaste(data({ text: '  ', files: [pdf] }), () => false)).toBeNull();
   });
+  it('reads each leading SVG comment once and stops on malformed markup', () => {
+    const svg = '<?xml version="1.0"?>\n<!----> <!-- logo -->\n<!DOCTYPE svg><SVG></SVG>';
+    expect(classifyPaste(data({ text: svg }), () => false)).toEqual({ kind: 'svg', svg });
+    for (const text of ['<!-- unclosed <svg></svg>', '<!-- a -->x<!-- b --><svg></svg>', '<!-- -->'.repeat(6250) + '!']) {
+      expect(classifyPaste(data({ text }), () => false)).toEqual({ kind: 'text', text });
+    }
+  });
   it('explains Figma layers instead of importing their private buffer', () => {
     expect(classifyPaste(data({ html: '<span data-metadata="<!--(figmeta)x(/figmeta)-->"></span><span data-buffer="<!--(figma)AAA(/figma)-->"></span>' }), () => false)).toMatchObject({ kind: 'unsupported' });
   });

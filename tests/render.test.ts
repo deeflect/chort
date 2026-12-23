@@ -235,6 +235,42 @@ describe('renderer patches', () => {
     });
   });
 
+  it('removes the old child DOM node when a nested frame moves onto the page as a top-level artboard, and lifts named <span style> into node.styles', async () => {
+    const result = await page.evaluate(async () => {
+      const { Renderer } = await (new Function('return import("/render/apply.ts")'))();
+      const { normalize } = await (new Function('return import("/worker/normalize.ts")'))();
+      const container = document.createElement('div'); document.body.append(container);
+      const renderer = new Renderer(container);
+      const doc = { schema: 2, nextId: 5, pages: { p: { id: 'p', name: 'P', order: 'a', background: '#fff' } }, dividers: {}, tokens: {}, tokenMeta: {}, comments: {}, nodes: {
+        board: { id: 'board', type: 'frame', name: 'Board', parent: 'p', order: 'a', styles: [['width', '400px'], ['height', '200px']] },
+        list: { id: 'list', type: 'frame', name: 'List', parent: 'board', order: 'a', styles: [['display', 'flex']] },
+        card: { id: 'card', type: 'frame', name: 'Card', parent: 'list', order: 'a', styles: [['width', '120px'], ['height', '60px']] },
+        other: { id: 'other', type: 'frame', name: 'Other', parent: 'list', order: 'b', styles: [['width', '120px'], ['height', '60px']] },
+      } };
+      try {
+        renderer.mount(doc as any, { editor: false });
+        renderer.apply([
+          { op: 'replace', path: ['nodes', 'card', 'parent'], value: 'p' },
+          { op: 'replace', path: ['nodes', 'card', 'order'], value: 'b' },
+        ]);
+        const listKids = Array.from(renderer.element('list')!.children).map(el => (el as HTMLElement).dataset.nodeId);
+        const cardHasHost = renderer.hosts.has('card') && renderer.hosts.get('card')!.isConnected;
+        const cardElConnected = !!renderer.element('card')?.isConnected;
+        const normalized = normalize('\n<span layer-name="Fare Subtitle" style="font-size: 13px; color: #555">Ages 6–18</span>', { parent: 'board', mode: 'insert-children' });
+        return { listKids, cardHasHost, cardElConnected, normalized: normalized.nodes };
+      } finally { renderer.clear(); container.remove(); }
+    });
+    expect(result.listKids).toEqual(['other']);
+    expect(result.cardHasHost).toBe(true);
+    expect(result.cardElConnected).toBe(true);
+    expect(result.normalized[0]).toMatchObject({
+      type: 'text',
+      name: 'Fare Subtitle',
+      text: 'Ages 6–18',
+      styles: expect.arrayContaining([['font-size', '13px'], ['color', '#555']]),
+    });
+  });
+
   it('cleans up visibilitychange listener and WebGL state on ShaderPainter.destroy()', async () => {
     const result = await page.evaluate(async () => {
       const { ShaderPainter } = await (new Function('return import("/render/shaders.ts")'))();
@@ -573,5 +609,18 @@ describe('render and check performance paths', () => {
     });
     console.info(`shader context reuse ${result.gl ? 'tested' : 'untested: no WebGL in this browser'}`);
     if (result.gl) expect(result).toEqual({ gl: true, program: 1, afterClear: { sameGl: true, programs: true, entries: 0 }, remounted: true, afterDispose: { gl: null, programs: 0, entries: 0 } });
+  });
+
+  it('preserves named inline spans inside block divs and rejects out-of-range CSS hex escapes safely', async () => {
+    const result = await page.evaluate(async () => {
+      const { normalize, safeCssValue } = await (new Function('return import("/worker/normalize.ts")'))();
+      const parsed = normalize('<div layer-name="Row"><span layer-name="Badge">NEW</span><span layer-name="Label">Pro</span></div>', { mode: 'insert-children' });
+      return {
+        rootType: parsed.nodes[0]?.type,
+        childNames: parsed.nodes[0]?.children?.map((c: { name: string }) => c.name),
+        badEscape: safeCssValue('\\ffffff'),
+      };
+    });
+    expect(result).toEqual({ rootType: 'frame', childNames: ['Badge', 'Label'], badEscape: false });
   });
 });

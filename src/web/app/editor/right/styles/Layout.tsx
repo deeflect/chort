@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { BoxSelect, AlignCenterHorizontal, AlignEndHorizontal, AlignStartHorizontal, SlidersHorizontal, UnfoldHorizontal, AlignHorizontalJustifyStart, AlignHorizontalSpaceAround, AlignHorizontalDistributeCenter, AlignVerticalJustifyStart, AlignVerticalSpaceAround, AlignVerticalDistributeCenter, AlignHorizontalJustifyCenter, AlignHorizontalSpaceBetween, AlignVerticalJustifyCenter, AlignVerticalSpaceBetween, ArrowDown, ArrowRight, Baseline, WrapText, RotateCw, SquareSquare, StretchHorizontal, UnfoldVertical } from 'lucide-react';
+import { BoxSelect, AlignCenterHorizontal, Scan, SlidersHorizontal, UnfoldHorizontal, AlignHorizontalSpaceAround, AlignHorizontalDistributeCenter, AlignVerticalSpaceAround, AlignVerticalDistributeCenter, AlignHorizontalJustifyCenter, AlignHorizontalSpaceBetween, AlignVerticalJustifyCenter, AlignVerticalSpaceBetween, ArrowDown, ArrowRight, Baseline, WrapText, RotateCw, SquareSquare, StretchHorizontal, UnfoldVertical } from 'lucide-react';
 import { LONGHANDS } from '../../../../inspect/box.ts';
 import { ALIGN_SELF, authored, bind, detach, isFlex, sections, shownExtras, write } from '../../../../inspect/model.ts';
 import { tokenLiteral, useTokenField } from './Tokens.tsx';
 import { pxOnly } from './rows.tsx';
-import { Checkbox, IconButton, Segmented, ToggleGroup } from '../../../ui/controls.tsx';
+import { Checkbox, IconButton, IconTile, Segmented, ToggleGroup } from '../../../ui/controls.tsx';
 import { Popover } from '../../../ui/Popover.tsx';
 import { Tooltip } from '../../../ui/Tooltip.tsx';
 import { Section } from './Section.tsx';
@@ -19,11 +19,7 @@ export function Layout(ctx: Ctx) {
   const artboard = !!single && !facts.parent;
   const position = field(ctx, 'position');
   const clip = field(ctx, 'clip');
-  // Offsets from the first node's parent box; several nodes that differ read Mixed.
-  const offsets = (axis: 'x' | 'y') => nodes.map(node => { const box = facts.boxes?.[node.id], parent = facts.parentBox; return box && parent ? `${Math.round(box[axis] - parent[axis])}px` : ''; });
-  const offset = (axis: 'x' | 'y') => offsets(axis)[0];
-  const offsetMixed = (axis: 'x' | 'y') => new Set(offsets(axis)).size > 1;
-  // The Position section owns offsets and rotation for one absolute node.
+  // The Position section owns offsets and rotation for one absolute node; layers in flow have no offsets to edit.
   const pinned = sections(nodes, facts).includes('position');
   // Padding lives here off a flex frame (text buttons, plain frames); the Flex section owns it on one.
   const padding = useSides(ctx, 'padding', SquareSquare, 'Padding');
@@ -32,16 +28,17 @@ export function Layout(ctx: Ctx) {
   // Margin shows only while a node authors one.
   const margin = useSides(ctx, 'margin', BoxSelect, 'Margin');
   const showMargin = nodes.some(node => node.styles.some(([name]) => LONGHANDS.margin.all.includes(name)));
+  const turn = <Num ctx={ctx} id="rotate" lead={RotateCw} property="rotate" label="Rotation" {...rotation} />;
   return <Section title="Layout">
-    {!pinned && <div className="ins-thirds">
-      {ctx.movable
-        ? <><Num ctx={ctx} id="x" lead="X" property="left" label="X" /><Num ctx={ctx} id="y" lead="Y" property="top" label="Y" /></>
-        : <><NumberField label="X" lead="X" value={offset('x')} mixed={offsetMixed('x')} disabled onCommit={() => {}} /><NumberField label="Y" lead="Y" value={offset('y')} mixed={offsetMixed('y')} disabled onCommit={() => {}} /></>}
-      <Num ctx={ctx} id="rotate" lead={RotateCw} property="rotate" label="Rotation" {...rotation} />
+    {!pinned && ctx.movable && <div className="ins-thirds">
+      <Num ctx={ctx} id="x" lead="X" property="left" label="X" />
+      <Num ctx={ctx} id="y" lead="Y" property="top" label="Y" />
+      {turn}
     </div>}
-    <div className="ins-thirds">
+    <div className={pinned || ctx.movable ? 'ins-thirds' : 'ins-grid'}>
       <Size ctx={ctx} axis="width" />
       <Size ctx={ctx} axis="height" />
+      {!pinned && !ctx.movable && turn}
       {!pinned && single && <Transform ctx={ctx} />}
     </div>
     {showPadding && padding.main}
@@ -70,42 +67,19 @@ const at = (value: string) => ALIGNS.indexOf(!value || value === 'normal' || val
 
 export const FLEX = ['display', 'flex-direction', 'flex-wrap', 'justify-content', 'align-items', 'gap', 'row-gap', 'column-gap'];
 
-// "More options": cross-axis align with baseline, wrap mode, row and column gap, reverse order.
+// "More options": only what the pad and the toggles beside it cannot say. Stretch and baseline, and the reversed order of layers and lines.
 function FlexMore({ ctx, anchor, onClose }: { ctx: Ctx; anchor: DOMRect; onClose: () => void }) {
   const direction = field(ctx, 'direction').value || 'row';
   const reverse = direction.endsWith('-reverse');
-  const items = field(ctx, 'items').value, justify = field(ctx, 'justify').value;
-  const wrap = field(ctx, 'wrap').value || 'nowrap';
-  const [row = '0', column = row] = (field(ctx, 'gap').computed ?? field(ctx, 'gap').value).trim().split(/\s+/).map(part => part === 'normal' ? '0' : part);
-  const gap = (next: { row?: string; column?: string }) => apply(() => {
-    const r = next.row ?? row, c = next.column ?? column;
-    return { ids: ctx.ids, set: r === c ? [['gap', r]] : [['row-gap', r], ['column-gap', c]], remove: ['gap', 'row-gap', 'column-gap'] };
-  });
-  const spread = direction.startsWith('column') ? [AlignVerticalJustifyStart, AlignVerticalSpaceBetween, AlignVerticalSpaceAround, AlignVerticalDistributeCenter] : [AlignHorizontalJustifyStart, AlignHorizontalSpaceBetween, AlignHorizontalSpaceAround, AlignHorizontalDistributeCenter];
-  const cross = (value: string) => value === 'start' ? 'flex-start' : value === 'end' ? 'flex-end' : value;
+  const items = field(ctx, 'items').value, wrap = field(ctx, 'wrap').value;
   return <Popover anchor={anchor} label="Flex options" onClose={onClose} className="ins-flex-more">
     <div className="ins-more-row">
       <span className="ins-more-label">Align</span>
-      <Segmented row label="Align items" value={cross(items)} onChange={value => apply(() => write('items', value, ctx.nodes, ctx.facts))}
-        options={[{ value: 'flex-start', icon: AlignStartHorizontal, label: 'Start' }, { value: 'center', icon: AlignCenterHorizontal, label: 'Centre' }, { value: 'flex-end', icon: AlignEndHorizontal, label: 'End' }, { value: 'stretch', icon: StretchHorizontal, label: 'Stretch' }, { value: 'baseline', icon: Baseline, label: 'Baseline' }]} />
+      <ToggleGroup label="Align items" items={([['stretch', StretchHorizontal, 'Stretch'], ['baseline', Baseline, 'Baseline']] as const).map(([value, icon, label]) =>
+        ({ icon, label, pressed: items === value, onClick: () => apply(() => write('items', items === value ? 'flex-start' : value, ctx.nodes, ctx.facts)) }))} />
     </div>
-    <div className="ins-more-row">
-      <span className="ins-more-label">Spread</span>
-      <Segmented row label="Distribute" value={justify.startsWith('space-') ? justify : ''} onChange={value => apply(() => write('justify', value || 'flex-start', ctx.nodes, ctx.facts))}
-        options={[{ value: '', icon: spread[0], label: 'Packed' }, { value: 'space-between', icon: spread[1], label: 'Space between' }, { value: 'space-around', icon: spread[2], label: 'Space around' }, { value: 'space-evenly', icon: spread[3], label: 'Space evenly' }]} />
-    </div>
-    <div className="ins-more-row">
-      <span className="ins-more-label">Wrap</span>
-      <Segmented row label="Wrap" value={wrap} onChange={value => apply(() => write('wrap', value === 'nowrap' ? '' : value, ctx.nodes, ctx.facts))}
-        options={[{ value: 'nowrap', label: 'None' }, { value: 'wrap', label: 'Wrap' }, { value: 'wrap-reverse', label: 'Reverse' }]} />
-    </div>
-    <div className="ins-more-row">
-      <span className="ins-more-label">Gap</span>
-      <NumberField label="Row gap" lead={UnfoldVertical} value={row} min={0} onCommit={css => gap({ row: css })} />
-      <NumberField label="Column gap" lead={UnfoldHorizontal} value={column} min={0} onCommit={css => gap({ column: css })} />
-    </div>
-    <div className="ins-more-divider" role="separator" />
     <Checkbox label="Reverse order" checked={reverse} onChange={on => apply(() => write('direction', `${direction.replace(/-reverse$/, '')}${on ? '-reverse' : ''}`, ctx.nodes, ctx.facts))} />
+    <Checkbox label="Reverse lines" checked={wrap === 'wrap-reverse'} disabled={!wrap.startsWith('wrap')} onChange={on => apply(() => write('wrap', on ? 'wrap-reverse' : 'wrap', ctx.nodes, ctx.facts))} />
   </Popover>;
 }
 
@@ -123,10 +97,16 @@ export function Flex(ctx: Ctx) {
   const gapToken = useTokenField(ctx.doc, 'spacing', { label: 'Gap', token: gap.token, literal: gapOwn || gap.value,
     onBind: name => apply(() => bind('gap', name, ctx.nodes)), onDetach: () => apply(() => gapOwn ? write('gap', gapOwn, ctx.nodes, ctx.facts) : detach('gap', ctx.nodes, ctx.facts)),
     parse: pxOnly, onUse: css => apply(() => write('gap', css, ctx.nodes, ctx.facts)) });
+  const [row = '0', col = row] = (gap.computed ?? gap.value).trim().split(/\s+/).map(part => part === 'normal' ? '0' : part);
+  // Rows and columns that differ open as two fields, like padding per side.
+  const [splitGap, setSplitGap] = useState<boolean | null>(null);
+  const split = splitGap ?? row !== col;
+  const setGap = (r: string, c: string) => apply(() => ({ ids: ctx.ids, set: r === c ? [['gap', r]] : [['row-gap', r], ['column-gap', c]], remove: ['gap', 'row-gap', 'column-gap'] }));
   const [more, setMore] = useState<DOMRect | null>(null);
   if (!flex) return <Section title="Flex" empty addLabel="Add flex" onAdd={() => apply(() => ({ ids: ctx.ids, set: [['display', 'flex']], remove: ['display'] }))} />;
   const set = (j: number, i: number) => apply(() => merge(write('justify', ALIGNS[j], ctx.nodes, ctx.facts), write('items', ALIGNS[i], ctx.nodes, ctx.facts)));
-  const [Packed, Between] = column ? [AlignVerticalJustifyCenter, AlignVerticalSpaceBetween] : [AlignHorizontalJustifyCenter, AlignHorizontalSpaceBetween];
+  const spread = column ? [AlignVerticalJustifyCenter, AlignVerticalSpaceBetween, AlignVerticalSpaceAround, AlignVerticalDistributeCenter] : [AlignHorizontalJustifyCenter, AlignHorizontalSpaceBetween, AlignHorizontalSpaceAround, AlignHorizontalDistributeCenter];
+  const gapSplit = <Tooltip label="Row and column gap"><IconTile icon={Scan} label="Row and column gap" pressed={split} onClick={() => setSplitGap(!split)} /></Tooltip>;
   const reverse = direction.endsWith('-reverse') ? '-reverse' : '';
   const actions = <Tooltip label="More options">
     <IconButton icon={SlidersHorizontal} label="More flex options" pressed={!!more} aria-expanded={!!more} onClick={event => setMore(more ? null : event.currentTarget.getBoundingClientRect())} />
@@ -156,11 +136,15 @@ export function Flex(ctx: Ctx) {
           }))}
       </div>
       {between
-        ? <NumberField label="Gap" lead={UnfoldVertical} value="Auto" format={css => css} disabled onCommit={() => {}} />
-        : <>{gapToken.popup}<Num ctx={ctx} id="gap" lead={UnfoldVertical} property="gap" label="Gap" min={0} token={gapToken.token} onToken={gapToken.onToken} tokenValue={gapToken.tokenValue} /></>}
-      <Segmented row label="Distribution" value={between ? 'between' : 'packed'} onChange={value => apply(() => write('justify', value === 'between' ? 'space-between' : 'flex-start', ctx.nodes, ctx.facts))}
-        options={[{ value: 'packed', icon: Packed, label: 'Packed' }, { value: 'between', icon: Between, label: 'Space between' }]} />
+        ? <NumberField label="Gap" lead={UnfoldVertical} value="Auto" format={css => css} disabled className="has-split" trailing={gapSplit} onCommit={() => {}} />
+        : <>{gapToken.popup}<Num ctx={ctx} id="gap" lead={UnfoldVertical} property="gap" label="Gap" min={0} className="has-split" trailing={gapSplit} token={gapToken.token} onToken={gapToken.onToken} tokenValue={gapToken.tokenValue} /></>}
+      <Segmented row label="Distribution" value={justifyValue.startsWith('space-') ? justifyValue : ''} onChange={value => apply(() => write('justify', value || 'flex-start', ctx.nodes, ctx.facts))}
+        options={[{ value: '', icon: spread[0], label: 'Packed' }, { value: 'space-between', icon: spread[1], label: 'Space between' }, { value: 'space-around', icon: spread[2], label: 'Space around' }, { value: 'space-evenly', icon: spread[3], label: 'Space evenly' }]} />
     </div>
+    {split && <div className="ins-grid">
+      <NumberField label="Row gap" lead={UnfoldVertical} value={row} min={0} onCommit={css => setGap(css, col)} />
+      <NumberField label="Column gap" lead={UnfoldHorizontal} value={col} min={0} onCommit={css => setGap(row, css)} />
+    </div>}
     {padding.main}
     {padding.fields && <div className="ins-quad">{padding.fields}</div>}
   </Section>;

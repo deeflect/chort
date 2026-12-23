@@ -11,7 +11,6 @@ const OPTIONS: Record<'x' | 'y', [Pin, string, LucideIcon][]> = {
   x: [['start', 'Left', ArrowLeftToLine], ['end', 'Right', ArrowRightToLine], ['both', 'Left and right', MoveHorizontal], ['center', 'Center', AlignHorizontalJustifyCenter]],
   y: [['start', 'Top', ArrowUpToLine], ['end', 'Bottom', ArrowDownToLine], ['both', 'Top and bottom', MoveVertical], ['center', 'Center', AlignVerticalJustifyCenter]],
 };
-const CELLS: Pin[] = ['start', 'center', 'end'];
 const px = (value: string) => Number.parseFloat(value) || 0;
 
 // The node's shown box relative to its containing block's padding edge, and that padding box.
@@ -40,19 +39,9 @@ export function Position(ctx: Ctx) {
   };
   return <Section title="Position">
     <div className="ins-grid">
-      <div className="ins-stack">
-        {(['x', 'y'] as const).map(axis => { const current = OPTIONS[axis].find(([mode]) => mode === pins[axis])!;
-          return <Select key={axis} label={axis === 'x' ? 'Horizontal pin' : 'Vertical pin'} lead={current[2]} value={current[1]}
-            items={() => OPTIONS[axis].map(([mode, label, icon]) => choice(label, mode === pins[axis], () => pin({ ...pins, [axis]: mode }), icon))} />; })}
-      </div>
-      <div className="ins-pins" role="grid" aria-label="Pin">
-        {CELLS.flatMap(row => CELLS.map(col => {
-          const active = pins.x === col && pins.y === row;
-          return <button key={`${row}${col}`} type="button" className={`ins-pin${active ? ' is-active' : ''}`} aria-pressed={active}
-            aria-label={`Pin ${OPTIONS.y.find(([mode]) => mode === row)![1].toLowerCase()} ${OPTIONS.x.find(([mode]) => mode === col)![1].toLowerCase()}`}
-            onClick={() => pin({ x: col, y: row })} />;
-        }))}
-      </div>
+      {(['x', 'y'] as const).map(axis => { const current = OPTIONS[axis].find(([mode]) => mode === pins[axis])!;
+        return <Select key={axis} label={axis === 'x' ? 'Horizontal pin' : 'Vertical pin'} lead={current[2]} value={current[1]}
+          items={() => OPTIONS[axis].map(([mode, label, icon]) => choice(label, mode === pins[axis], () => pin({ ...pins, [axis]: mode }), icon))} />; })}
       {offset('x')}
       {offset('y')}
       <NumberField label="Rotation" lead={RotateCw} value={authored(node, 'rotate')} {...rotation} dot={field(ctx, 'rotate').byAgent}

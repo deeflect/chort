@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { ChevronDown, Minus, Plus } from 'lucide-react';
-import { IconButton } from '../../../ui/controls.tsx';
+import { Minus, Plus } from 'lucide-react';
+import { Disclosure, IconButton } from '../../../ui/controls.tsx';
 import { Tooltip } from '../../../ui/Tooltip.tsx';
 import './styles.css';
 
@@ -22,11 +22,7 @@ export function Section({ title, onAdd, addLabel, addDisabled, onRemove, removeL
   return <section className={`ins-section${collapsible && !open ? ' is-closed' : ''}`} aria-label={title}>
     <div className={`ins-head${add ? ' has-add' : ''}`}>
       {collapsible
-        ? <button type="button" className="ins-toggle" aria-expanded={open} onClick={onToggle}>
-            <h3 className="ins-title">{title}</h3>
-            {count !== undefined && <span className="mono ins-count">{count}</span>}
-            <ChevronDown size={12} strokeWidth={2} className="ins-chevron" aria-hidden />
-          </button>
+        ? <Disclosure className="ins-toggle" chevron="end" open={!!open} onToggle={onToggle} label={<h3>{title}</h3>} count={count} />
         : <h3 className="ins-title">{title}</h3>}
       {actions}
       {add}

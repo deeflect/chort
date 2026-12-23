@@ -1,106 +1,126 @@
-// Developer notes: the inspector's Notes section (one node, or the page when nothing is selected) and the Notes tab,
-// which lists the current page's notes in canvas order and copies them as Markdown. Notes are plain text, never HTML.
+// Developer notes in the General tab: one selected layer's or board's note near the top, and Brief & notes when nothing is selected
+// (file brief, page note, then the page's noted boards and layers, which jump to the layer). Notes are plain text, never HTML.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, Code2, Ellipsis, MessageCircle, StickyNote } from 'lucide-react';
 import { NOTE_MAX } from '../../../../shared/config.ts';
+import type { Operation } from '../../../../shared/ops.ts';
 import type { Doc, Node } from '../../../../shared/types.ts';
+import { useLinkedProject } from '../../ProjectNav.tsx';
+import { Menu } from '../../ui/Menu.tsx';
 import { client, getUi } from '../../store.ts';
-import { useCopy } from '../../ui/Agents.tsx';
-import { Button, TextArea } from '../../ui/controls.tsx';
-import { notesMarkdown, pageNotes } from '../logic.ts';
-import { reveal, run, select, useEditor } from '../state.ts';
+import { Field, IconButton, ItemRow, PlainButton, Row, TextArea } from '../../ui/controls.tsx';
+import { Tooltip } from '../../ui/Tooltip.tsx';
+import { icon } from '../Layers.tsx';
+import { pageNotes } from '../logic.ts';
+import { jumpToNode, run } from '../state.ts';
 import { Section } from './styles/Section.tsx';
 
-// Blur, ⌘Enter and unmount (selection, tab or page change; the field is keyed by id) commit a changed note; Escape reverts the unsaved text.
-export function NoteField({ id, note = '' }: { id: string; note?: string }) {
+// Blur, ⌘Enter and unmount (callers key the field by file, page or node) commit a changed note; Escape reverts the unsaved text.
+function NoteText({ value = '', save, label, placeholder, className = '', autoFocus, onBlur }: {
+  value?: string; save: (text: string) => Operation; label: string; placeholder: string; className?: string; autoFocus?: boolean; onBlur?: (text: string) => void;
+}) {
   const [draft, setDraft] = useState<string | null>(null);
   const unsaved = useRef<string | null>(null);
   // The file this field was mounted for: an unmount caused by switching files still saves to it, never to the new one.
   const file = useRef(getUi().active);
   const commit = (text: string) => {
     unsaved.current = null;
-    if (text === note) return setDraft(null);
-    void run({ name: 'setNote', args: { id, note: text } }).then(() => setDraft(null));
+    if (text === value) return setDraft(null);
+    void run(save(text)).then(() => setDraft(null));
   };
   useEffect(() => () => {
     if (unsaved.current === null) return;
-    const operation = { name: 'setNote', args: { id, note: unsaved.current } } as const;
-    if (file.current === getUi().active) void run(operation);
-    else if (file.current) void client.op(file.current, operation).catch(() => {});
-  }, [id]);
-  return <Section title="Notes">
-    <TextArea className="ins-note" aria-label="Note" maxLength={NOTE_MAX} placeholder="Motion, states, anything the build should know"
-      value={draft ?? note} onChange={event => { unsaved.current = event.currentTarget.value; setDraft(unsaved.current); }}
-      onKeyDown={event => {
-        event.stopPropagation();
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); commit(event.currentTarget.value); }
-        else if (event.key === 'Escape') { event.preventDefault(); unsaved.current = null; setDraft(null); const el = event.currentTarget; requestAnimationFrame(() => el.blur()); }
-      }}
-      onBlur={event => commit(event.currentTarget.value)} />
-  </Section>;
-}
-
-export function BriefField({ brief = '' }: { brief?: string }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const unsaved = useRef<string | null>(null);
-  const file = useRef(getUi().active);
-  const commit = (text: string) => {
-    unsaved.current = null;
-    if (text === brief) return setDraft(null);
-    void run({ name: 'setBrief', args: { brief: text } }).then(() => setDraft(null));
-  };
-  useEffect(() => () => {
-    if (unsaved.current === null) return;
-    const operation = { name: 'setBrief', args: { brief: unsaved.current } } as const;
+    const operation = save(unsaved.current);
     if (file.current === getUi().active) void run(operation);
     else if (file.current) void client.op(file.current, operation).catch(() => {});
   }, []);
-  return <Section title="Brief">
-    <TextArea className="ins-note brief-note" aria-label="Brief" maxLength={NOTE_MAX}
-      placeholder="Goal, direction, tone"
-      value={draft ?? brief} onChange={event => { unsaved.current = event.currentTarget.value; setDraft(unsaved.current); }}
-      onKeyDown={event => {
-        event.stopPropagation();
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); commit(event.currentTarget.value); }
-        else if (event.key === 'Escape') { event.preventDefault(); unsaved.current = null; setDraft(null); const el = event.currentTarget; requestAnimationFrame(() => el.blur()); }
-      }}
-      onBlur={event => commit(event.currentTarget.value)} />
-  </Section>;
+  return <TextArea className={`ins-note ${className}`} aria-label={label} maxLength={NOTE_MAX} placeholder={placeholder} autoFocus={autoFocus}
+    value={draft ?? value} onChange={event => { unsaved.current = event.currentTarget.value; setDraft(unsaved.current); }}
+    onKeyDown={event => {
+      event.stopPropagation();
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); commit(event.currentTarget.value); }
+      else if (event.key === 'Escape') { event.preventDefault(); unsaved.current = null; setDraft(null); const el = event.currentTarget; requestAnimationFrame(() => el.blur()); }
+    }}
+    onBlur={event => { commit(event.currentTarget.value); onBlur?.(event.currentTarget.value); }} />;
 }
 
-function Entry({ node, label, text, kind, selected }: { node?: Node; label: string; text?: string; kind: 'page' | 'board' | 'layer'; selected: boolean }) {
-  return <button type="button" className={`note-entry interactive is-${kind}${selected ? ' is-selected' : ''}`}
-    onClick={() => { if (!node) return select([]); select([node.id]); reveal(node.id); }}>
-    <span className={kind === 'layer' ? 'mono note-label' : 'note-label'}>{label}</span>
-    {text && <span className="note-text">{text}</span>}
-  </button>;
+const NOTE_PLACEHOLDER = 'Motion, states, anything the build should know';
+const noteOf = (id: string) => (text: string): Operation => ({ name: 'setNote', args: { id, note: text } });
+
+// The selection's name: a click edits it in place; Enter or blur saves, Escape keeps the old name.
+function LayerName({ node }: { node: Node }) {
+  const [renaming, setRenaming] = useState(false);
+  if (!renaming) return <h3 className="ins-title"><Tooltip label="Rename" keys="F2">
+    <PlainButton className="ins-name interactive" aria-label={`Rename ${node.name}`} onClick={() => setRenaming(true)}>{node.name}</PlainButton>
+  </Tooltip></h3>;
+  return <Field className="field-inline ins-rename" aria-label="Name" defaultValue={node.name} autoFocus onFocus={event => event.currentTarget.select()}
+    onKeyDown={event => {
+      event.stopPropagation();
+      if (event.key === 'Enter') event.currentTarget.blur();
+      if (event.key === 'Escape') { event.currentTarget.value = node.name; event.currentTarget.blur(); }
+    }}
+    onBlur={event => {
+      const name = event.currentTarget.value.trim();
+      setRenaming(false);
+      if (name && name !== node.name) void run({ name: 'renameNodes', args: { ids: [node.id], name } });
+    }} />;
 }
 
-export function NotesView({ file, doc, rev, page, selection }: { file: string; doc: Doc | null; rev?: number; page: string | null; selection: string[] }) {
-  const [copied, copy] = useCopy();
-  const current = doc && page ? doc.pages[page] : undefined;
+// One selected layer or board: its name, then its note, or one quiet row that adds it.
+export function LayerNote({ doc, node }: { doc: Doc; node: Node }) {
+  const [adding, setAdding] = useState(false);
+  const Icon = icon(doc, node);
+  const kind = doc.pages[node.parent] ? 'Board note' : 'Layer note';
+  const project = useLinkedProject(client.current ?? '');
+  const [anchor, setAnchor] = useState<DOMRect>();
+  // A linked child can open its own implementation or the closest implemented ancestor.
+  let target: Node | undefined = node;
+  while (target && !project?.origins?.includes(target.id)) target = doc.nodes[target.parent];
+  const send = (intent: 'open' | 'implement' | 'suggest') => {
+    const ids = [target?.id ?? node.id];
+    window.dispatchEvent(new CustomEvent('chort:send-to-code', { detail: { ids, intent } }));
+  };
+  return <section className="ins-section" aria-label={doc.pages[node.parent] ? 'Board' : 'Layer'}>
+    <div className="ins-head">
+      <Icon size={14} strokeWidth={1.5} className="ins-note-icon" aria-hidden />
+      <LayerName node={node} />
+      {project && <Tooltip label="Code actions"><IconButton icon={Ellipsis} label="Code actions" aria-haspopup="menu" aria-expanded={!!anchor}
+        onClick={event => setAnchor(event.currentTarget.getBoundingClientRect())} /></Tooltip>}
+    </div>
+    {anchor && <Menu anchor={anchor} label="Code actions" align="end" onClose={() => setAnchor(undefined)} items={[
+      target ? { label: 'Open implementation', icon: ArrowUpRight, onSelect: () => send('open') }
+        : { label: 'Create from draft…', icon: Code2, onSelect: () => send('implement') },
+      { label: 'Comment on screen…', icon: MessageCircle, onSelect: () => send('suggest') },
+    ]} />}
+    <div className="ins-body">
+      {adding || node.note
+        ? <NoteText key={node.id} label={kind} placeholder={NOTE_PLACEHOLDER} value={node.note} save={noteOf(node.id)} autoFocus={adding}
+            onBlur={text => { if (!text) setAdding(false); }} />
+        : <Row size="small" className="ins-note-add" icon={StickyNote} label="Add note" aria-label={`Add ${kind.toLowerCase()}`} onClick={() => setAdding(true)} />}
+    </div>
+  </section>;
+}
+
+// Session-wide, so jumping to a noted layer and back keeps Brief & notes open.
+let briefOpen = false;
+
+// Nothing selected: the file brief, the page note and the page's noted boards and layers, folded under one row with their count.
+export function BriefNotes({ file, doc, page }: { file: string; doc: Doc; page: string }) {
+  const [open, setOpen] = useState(briefOpen);
+  const rev = client.documents.get(file)?.rev;
   // The client patches doc in place, so changes to notes or tree order invalidate by revision.
-  const boards = useMemo(() => doc && page ? pageNotes(doc, page) : [], [doc, page, rev]);
-  if (!doc || !current) return <div className="right-body" />;
-  return <div className="right-body">
-    <BriefField key={file} brief={doc.brief} />
-    {!current.note && !boards.length
-      ? <div className="notes-empty">
-          <p>No notes on this page</p>
-          <p className="notes-dim">Select a layer and write one in the inspector.</p>
-        </div>
-      : <>
-          <div className="notes-head"><Button icon={copied ? Check : Copy} onClick={() => copy(notesMarkdown(doc, current.id, boards))}>Copy as Markdown</Button></div>
-          {current.note && <div className="note-group"><Entry label={current.name} text={current.note} kind="page" selected={false} /></div>}
-          {boards.map(({ node, layers }) => <div key={node.id} className="note-group">
-            <Entry node={node} label={node.name} text={node.note} kind="board" selected={selection.includes(node.id)} />
-            {layers.map(layer => <Entry key={layer.id} node={layer} label={layer.name} text={layer.note} kind="layer" selected={selection.includes(layer.id)} />)}
-          </div>)}
-        </>}
-  </div>;
-}
-
-export function Notes() {
-  const { file, doc, page, selection } = useEditor();
-  return <NotesView file={file} doc={doc} rev={client.documents.get(file)?.rev} page={page} selection={selection} />;
+  const boards = useMemo(() => pageNotes(doc, page), [doc, page, rev]);
+  const noted = boards.flatMap(({ node, layers }) => node.note ? [node, ...layers] : layers);
+  const count = (doc.pages[page]?.note ? 1 : 0) + noted.length;
+  return <Section title="Brief & notes" count={count || undefined} open={open} onToggle={() => { briefOpen = !open; setOpen(briefOpen); }}>
+    <span className="ins-note-label" aria-hidden>File brief</span>
+    <NoteText key={file} className="brief-note" label="File brief" placeholder="Goal, direction, tone" value={doc.brief} save={brief => ({ name: 'setBrief', args: { brief } })} />
+    <span className="ins-note-label" aria-hidden>Page note</span>
+    <NoteText key={`${file}:${page}`} label="Page note" placeholder={NOTE_PLACEHOLDER} value={doc.pages[page]?.note} save={noteOf(page)} />
+    {noted.length > 0 && <div className="ins-note-rows">
+      {noted.map(node => <ItemRow key={node.id} className="ins-note-row" label={node.note!}
+        lead={<span className="ins-note-name">{node.name}</span>} trailing={<ChevronRight size={14} strokeWidth={1.5} aria-hidden />}
+        onClick={() => jumpToNode(node.id)} />)}
+    </div>}
+  </Section>;
 }

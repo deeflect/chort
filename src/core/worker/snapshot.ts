@@ -1,3 +1,5 @@
+import type { Steps } from '../../shared/code.ts';
+import { replayBoard } from './board-state.ts';
 import type { launchBrowser } from './browser.ts';
 import { assertPublicUrl, localOrigin } from '../network.ts';
 import { startSnapshotProxy } from './snapshot-proxy.ts';
@@ -6,6 +8,7 @@ type Browser = Awaited<ReturnType<typeof launchBrowser>>;
 type Page = Awaited<ReturnType<Browser['newPage']>>;
 
 export const SNAPSHOT_LIMIT = 3000;
+export type BoardSnapshot = { height: number; steps: Steps };
 export type Snapshot = { html: string; title: string; width: number; height: number; warnings: string[] };
 export type DigestEntry = { value: string; weight: number; sample?: string };
 export type HoverDiff = { label: string; tag: string; transition: string; changes: Record<string, [string, string]> };
@@ -115,10 +118,13 @@ async function prepareReferencePage(page: Page): Promise<string | undefined> {
 
 // A live page as one HTML string with inline styles from its computed styles, for the HTML importer (which sanitises it).
 // Opens in a fresh incognito context of the worker's browser, never the worker page, and closes it whatever happens.
-export async function snapshotPage(browser: Browser, url: string, width = 1440): Promise<Snapshot> {
-  return withVettedPage(browser, url, width, 900, async (page, state) => {
-    await prepareReferencePage(page);
-    const shot = await page.evaluate(serialize, SNAPSHOT_LIMIT);
+export async function snapshotPage(browser: Browser, url: string, width = 1440, board?: BoardSnapshot): Promise<Snapshot> {
+  return withVettedPage(browser, url, width, board?.height ?? 900, async (page, state) => {
+    if (board) {
+      await page.waitForSelector('html[data-chort-ready=true]', { timeout: 15000 });
+      await replayBoard(page, board.steps);
+    } else await prepareReferencePage(page);
+    const shot = await page.evaluate(serialize, SNAPSHOT_LIMIT, board?.height);
     return {
       html: shot.html, title: shot.title, height: shot.height, width,
       warnings: [
@@ -232,14 +238,14 @@ export async function captureUrl(browser: Browser, url: string, width: number, h
 }
 
 // Runs inside the page, so it is self-contained. Builds the copy with DOM calls in a detached document (no innerHTML).
-function serialize(limit: number) {
+function serialize(limit: number, viewportHeight?: number) {
   const LAYOUT = ['display', 'position', 'top', 'right', 'bottom', 'left', 'z-index', 'flex-direction', 'flex-wrap', 'justify-content', 'align-items', 'align-content', 'align-self', 'flex-grow', 'flex-shrink', 'flex-basis', 'order', 'row-gap', 'column-gap', 'grid-template-columns', 'grid-template-rows', 'grid-column', 'grid-row', 'overflow-x', 'overflow-y'];
   const BOX = ['box-sizing', 'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height', ...['top', 'right', 'bottom', 'left'].flatMap(side => [`margin-${side}`, `padding-${side}`, `border-${side}-width`, `border-${side}-style`, `border-${side}-color`]), 'border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius'];
   const TYPE = ['font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing', 'text-align', 'text-transform', 'text-decoration-line', 'white-space', 'color'];
   const PAINT = ['background-color', 'background-image', 'box-shadow', 'opacity', 'transform', 'object-fit'];
   const PROPS = [...LAYOUT, ...BOX, ...TYPE, ...PAINT];
   const INHERITED = new Set(TYPE.filter(name => name !== 'text-decoration-line'));
-  const SKIP = new Set(['script', 'style', 'iframe', 'video', 'canvas', 'noscript', 'template', 'link', 'meta', 'object', 'embed', 'audio', 'source', 'track', 'map', 'dialog']);
+  const SKIP = new Set(['script', 'style', 'iframe', 'video', 'canvas', 'noscript', 'template', 'link', 'meta', 'object', 'embed', 'audio', 'source', 'track', 'map']);
   const INLINE = new Set(['span', 'b', 'strong', 'i', 'em', 'u', 's', 'br']);
   const KEEP = new Set(['div', 'section', 'header', 'footer', 'nav', 'main', 'article', 'aside', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'a', 'button', 'figure', 'figcaption', 'blockquote', 'pre', 'label', 'form']);
   // Tag defaults from a blank same-origin frame, so the page's own CSS does not leak into them.
@@ -286,7 +292,7 @@ function serialize(limit: number) {
       if (child.nodeType === Node.TEXT_NODE) { target.append(out.createTextNode(child.textContent ?? '')); continue; }
       if (!(child instanceof Element) || child === frame) continue;
       const tag = child.tagName.toLowerCase();
-      if (SKIP.has(tag)) continue;
+      if (SKIP.has(tag) || (tag === 'dialog' && !child.hasAttribute('open'))) continue;
       const style = getComputedStyle(child);
       if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') continue;
       if (style.display === 'contents') { walk(child, target, parentStyle); continue; }
@@ -308,7 +314,7 @@ function serialize(limit: number) {
   };
   const html = getComputedStyle(document.documentElement), body = document.body ? getComputedStyle(document.body) : html;
   const transparent = (value: string) => value === 'rgba(0, 0, 0, 0)' || value === 'transparent';
-  const height = Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0);
+  const height = viewportHeight ?? Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0);
   const title = document.title.trim() || location.hostname || 'Snapshot';
   // The artboard: page background and inherited text styles; the body goes in as its one child.
   const root = out.createElement('div');

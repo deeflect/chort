@@ -1,6 +1,6 @@
 # chort
 
-> chort (chort.design) is a local HTML/CSS and live React Code (Beta) design canvas for AI coding agents on macOS (Apple silicon), built by Dmitry (Dee) Kargaev (https://www.deeflect.com). Claude Code, Codex, Antigravity, Grok Build, OpenCode, Gemini CLI and any MCP agent edit boards stored as plain folders in ~/Documents/chort. Free during beta, with no account or call limits. Open source under AGPL-3.0 (v0.1.22).
+> chort (chort.design) is a local HTML/CSS and live React Code (Beta) design canvas for AI coding agents on macOS (Apple silicon), built by Dmitry (Dee) Kargaev (https://www.deeflect.com). Claude Code, Codex, Antigravity, Grok Build, OpenCode, Gemini CLI and any MCP agent edit boards stored as plain folders in ~/Documents/chort. Free during beta, with no account or call limits. Open source under AGPL-3.0.
 
 Insilico’s crypto charting tool at chort.com, Chaport and the chort of Slavic folklore are separate entities.
 
@@ -9,14 +9,14 @@ Insilico’s crypto charting tool at chort.com, Chaport and the chort of Slavic 
 - Design mode: agents draw real HTML and CSS artboards rendered in Chromium over local MCP (write_html, update_styles, check_design). Export as JSX, Tailwind and shadcn.
 - Code (Beta) mode: open local .chort-code projects or linked React 19 + Tailwind v4 Vite repos with live boards, a Technical System view, inline edits and the chort code CLI.
 - Direct agents with comments: pin a comment or paste a screenshot on any element; the agent reads the thread, edits the design and resolves it.
-- Atomic one-step undo: one Cmd-Z undoes an agent's whole turn.
+- Pin a comment to the button you want changed. Check the result on narrow and wide boards. In History, choose Undo turn to reverse the latest grouped edit. A later resolution can be a separate turn.
 - Token themes & components: switch dark/light/custom themes live, export .dark / [data-theme] tokens to shadcn and Tailwind, and keep components in sync across instances.
 - Local files: every project lives in ~/Documents/chort so Git is your history.
 
 ## Numbers
 
 - Price: $0 (AGPL-3.0, open source).
-- About 6k tokens for the 41 tools in the core MCP profile (`?profile=core`).
+- About 6k tokens for the 44 tools in the core MCP profile (`?profile=core`). Check `tools/list` on the running app. Use plain `/mcp` for checkpoints and detaching instances.
 - Tools were cut from 75,953 real agent tool calls analyzed from the author's own design sessions.
 
 ## Why it exists
@@ -48,5 +48,7 @@ Insilico’s crypto charting tool at chort.com, Chaport and the chort of Slavic 
 - [Let a coding agent design UI on a chort canvas](https://chort.design/guides/let-ai-agent-design-ui-on-canvas): chort is a design canvas where Claude Code, Codex and other MCP agents draw real HTML and CSS. Six steps from prompt to JSX. macOS, $0.
 - [How to design a landing page with Codex and chort](https://chort.design/guides/design-landing-page-with-codex): Nine steps to have Codex design a landing page on the chort canvas, steer it with comments, and export JSX. chort costs $0 and runs on Apple silicon Macs.
 - [How to get better UI designs from Claude Code](https://chort.design/guides/better-ui-designs-from-claude-code): Steps for Claude Code to draw UI on chort, a free macOS canvas, with design checks, comments and undo. Also covers prompt tips and four other tools.
-- [Give design feedback to an AI agent with canvas comments](https://chort.design/guides/design-feedback-ai-agent-comments): Comment on the canvas, the agent reads the thread and makes the change, and a bad turn undoes in one step. chort 0.1 is $0 for Apple silicon Macs.
+- [React exercise](https://chort.design/guides/design-feedback-ai-agent-comments#try-a-broken-layout-at-two-widths) — reproduce a layout bug, pin a comment and verify the fix at two widths.
+- [Give design feedback to an AI agent with canvas comments](https://chort.design/guides/design-feedback-ai-agent-comments): Pin a comment for Claude Code or Codex, fix overflowing React buttons with flex-wrap and check the result at 415 and 416 pixels. Includes the source and fix.
 - [Agent design tools that export JSX and Tailwind](https://chort.design/guides/export-jsx-tailwind-from-ai-designs): Use chort's get_jsx to get JSX with inline styles or Tailwind classes from a board your coding agent drew over MCP. $0, macOS on Apple silicon.
+- [Check UI problems with chort before screenshots](https://chort.design/guides/check-design-overflow-contrast-without-screenshots): Use chort's check_design tool with your coding agent to find overflow and low contrast as text. The beta costs $0.

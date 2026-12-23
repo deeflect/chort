@@ -1,3 +1,4 @@
+import type { DesignIssue } from '../src/shared/worker.ts';
 import { afterEach, expect, test, vi } from 'vitest';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,6 +16,7 @@ import { createTurns } from '../src/core/turns.ts';
 import { createAgents } from '../src/core/agents.ts';
 import { createToolRegistry } from '../src/core/tools/registry.ts';
 import { createJsonPager } from '../src/core/tools/contract.ts';
+import { parseOperation } from '../src/core/doc/parse.ts';
 import { createMcp } from '../src/core/mcp.ts';
 import { createAssets } from '../src/core/assets.ts';
 import { createExporter } from '../src/core/export.ts';
@@ -35,8 +37,9 @@ async function setup() {
     measure: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { x: 0, y: 0, width: 200, height: 50 }]))),
     computed: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { styles: { color: 'red' } as Record<string, string>, box: { x: 0, y: 0, width: 200, height: 50 } }]))),
     fontFamilies: vi.fn(async () => ['Inter']), imageJpeg: vi.fn(async () => ({ data: 'AA==', width: 2, height: 1 })), combinedPdf: vi.fn(async () => Uint8Array.from([37,80,68,70])),
+    standaloneHtml: vi.fn(async () => ({ html: '<!doctype html>🍏', fonts:['Inter'] })),
     textValues: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, 'Red & Blue']))),
-    check: vi.fn(async (_id: string, _nodes?: string[]) => ({ issues: [] })), rect: vi.fn(async () => ({ x: 0, y: 0, width: 200, height: 50 })),
+    check: vi.fn(async (_id: string, _nodes?: string[], _widths?: number[]) => ({ issues: [] as DesignIssue[] })), rect: vi.fn(async () => ({ x: 0, y: 0, width: 200, height: 50 })),
     measureContent: vi.fn(async () => ({ width: 200, height: 50 })),
     capture: vi.fn(async (_nodeId: string, _format: string, _scale: number, _options?: unknown): Promise<{ bytes: Uint8Array; mime: string; box?: { x: number; y: number; width: number; height: number } }> => ({ bytes: Uint8Array.from([1, 2, 3]), mime: 'image/webp', box: { x: 0, y: 0, width: 200, height: 50 } })), record: vi.fn(async (_nodeId: string, format: string, _scale: number, _seconds: number) => ({ bytes: Uint8Array.from([0, 0, 0, 0]), mime: `video/${format}` })),
     close: vi.fn(async () => {}),
@@ -156,6 +159,9 @@ test('Paper-shaped tools execute against one workspace and writes publish throug
   await entry.store.commit(human, 'human', { name: 'addComment', args: { nodeId: board, offset: { x: 1, y: 2 }, author: human, text: 'Check', at: new Date().toISOString() } });
   const commentId = Object.keys(entry.store.snapshot().comments)[0];
   await call('list_comment_threads');
+  for (const arg of [{threadId:commentId}, {id:commentId}]) expect((await call('get_comment_thread',arg)).text).toContain('Check');
+  await expect(call('get_comment_thread',{threadId:commentId,commentThreadId:'other'})).rejects.toThrow(/unknown key/);
+  await expect(call('check_design',{nodeId:'p1'})).rejects.toThrow(new RegExp('board.*'+board));
   await call('set_comment_thread_status', { commentThreadId: commentId, status: 'resolved' });
   await call('get_tokens');
   await call('set_tokens', { tokens: [{ type: 'color', name: '--color-primary', value: 'red' }] });
@@ -185,13 +191,16 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
     return { status: response.status, result: JSON.parse(payload) as Record<string, any> };
   };
   try {
+    const initialized = await send({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Codex', version: '1' } } }, '2025-11-25');
+    expect(initialized.result.result.serverInfo.version).toBe('0.2.0');
     const legacy = await send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, '2025-11-25');
     expect(legacy.status).toBe(200);
     expect(legacy.result.result.tools).toHaveLength(50);
     const coreList = await send({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} }, '2025-11-25', '?profile=core');
     expect(coreList.status).toBe(200);
     const coreNames = coreList.result.result.tools.map((t: { name: string }) => t.name);
-    expect(coreNames).toHaveLength(41);
+    expect(coreNames).toHaveLength(43); // Draft-only registry, without code_project
+    expect(coreNames).toContain('export');
     // Tools named by truncation `next`, the skill or HANDOFF.md stay in the core profile.
     expect(coreNames).toEqual(expect.arrayContaining(['get_selection', 'get_children', 'archive_nodes', 'compare_url']));
     expect(coreNames).toEqual(expect.arrayContaining(['write_html', 'export_handoff', 'set_notes', 'import_tokens', 'list_comment_threads', 'get_comment_thread', 'set_comment_thread_status', 'create_component', 'create_instance', 'manage_states', 'get_tokens', 'create_page', 'update_pages', 'list_resources', 'manage_resources', 'search_icons']));
@@ -326,6 +335,7 @@ test('write_html rejects foreign identity before publish', async () => {
   h.stage.normalize.mockImplementationOnce(async () => ({ nodes: [{ id: 'fresh-html-id', type: 'text' as const, name: 'New', styles: [], text: 'x' }], ignoredStyles: {}, warnings: [] }));
   const added = await h.registry.call('write_html', { fileId: 'Identity.chort', targetNodeId: board, mode: 'replace', html: '<div id="fresh-html-id">x</div>' }, 'Codex');
   expect(added.text).toContain('created');
+  expect(added.text).toContain('"replaced":"children"');
   expect((await h.open.get('Identity.chort')).store.snapshot().nodes['fresh-html-id']).toBeUndefined();
   h.turns.close(); await h.open.close();
 });
@@ -447,6 +457,25 @@ test('an escaped brief stays pending until the last summary page is delivered', 
   } finally { h.turns.close(); await h.open.close(); }
 });
 
+test('spacing writes identify distributed layouts where CSS deltas differ from visible gaps', async () => {
+  const h = await setup();
+  try {
+    const call = async (tool: string, args: object) => {
+      const { text } = await h.registry.call(tool, { fileId: 'Spacing.chort', ...args }, 'Codex');
+      return JSON.parse(text.slice(text.indexOf('\n') + 1));
+    };
+    await h.files.create('Spacing');
+    const parent = (await call('create_artboard', { name: 'Card', styles: { width: '320px', height: '240px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' } })).created[0].id;
+    const child = (await call('write_html', { targetNodeId: parent, html: '<p>Fares</p>' })).created[0].id;
+    const update = (id: string, styles: object) => call('update_styles', { updates: [{ nodeIds: [id], styles }] });
+    expect((await update(child, { paddingTop: '12px' })).notes).toEqual([expect.stringContaining(parent + ' uses space-between')]);
+    expect((await update(parent, { rowGap: '12px' })).notes).toEqual([expect.stringContaining('get_computed_styles')]);
+    expect((await update(child, { color: '#fff' })).notes).toBeUndefined();
+    await update(parent, { justifyContent: 'start' });
+    expect((await update(child, { paddingTop: '16px' })).notes).toBeUndefined();
+  } finally { h.turns.close(); await h.open.close(); }
+});
+
 test('multi-commit fitToContent writes advance lastSeen without reporting self edits as humanChanges', async () => {
   const h = await setup();
   try {
@@ -462,7 +491,38 @@ test('multi-commit fitToContent writes advance lastSeen without reporting self e
     expect((await call('get_basic_info', { fileId })).humanChanges).toBeUndefined();
     const { store } = await h.open.get(fileId);
     await store.commit({ kind: 'human', id: 'local', name: 'You' }, 'edit', { name: 'setNote', args: { id: board, note: 'Tweak' } });
+    // open_file shows humanChanges without consuming it before a follow-up get_basic_info.
+    expect((await call('open_file', { fileId })).humanChanges?.changed).toContainEqual(expect.objectContaining({ id: board, fields: ['note'] }));
     expect((await call('get_basic_info', { fileId })).humanChanges?.changed).toContainEqual(expect.objectContaining({ id: board, fields: ['note'] }));
+    expect((await call('get_basic_info', { fileId })).humanChanges).toBeUndefined();
+
+    // fitToContent preserves fluid height: fit-content instead of locking to fixed pixels.
+    const fluid = (await call('create_artboard', { fileId, name: 'Fluid', styles: { width: '1280px', height: 'fit-content' } })).created[0].id;
+    h.stage.measureContent.mockResolvedValueOnce({ width: 1280, height: 900 });
+    await call('write_html', { fileId, targetNodeId: fluid, mode: 'insert-children', html: '<p>Fluid</p>', fitToContent: 'height' });
+    expect(store.snapshot().nodes[fluid].styles).toContainEqual(['height', 'fit-content']);
+
+    // export defaults scale to 1x so PDF exports need not pass scale.
+    const pdfTool = h.registry.tools.find(t => t.name === 'export')!;
+    expect(pdfTool.schema.parse({ fileId, nodes: { [fluid]: [{ format: 'pdf' }] } }).nodes).toEqual({ [fluid]: [{ format: 'pdf', scale: '1x' }] });
+
+    // set_tokens rejects non-zero unitless CSS length tokens (string or numeric) while allowing 0, px, and unitless non-length numbers.
+    await expect(call('set_tokens', { fileId, tokens: [{ name: '--spacing-1', type: 'spacing', value: '4' }] })).rejects.toThrow(/needs a CSS unit/i);
+    await expect(call('set_tokens', { fileId, tokens: [{ name: '--spacing-num', type: 'spacing', value: 16 }] })).rejects.toThrow(/needs a CSS unit/i);
+    await expect(call('set_tokens', { fileId, tokens: [
+      { name: '--spacing-0', type: 'spacing', value: '0' }, { name: '--spacing-1', type: 'spacing', value: '4px' }, { name: '--leading-body', type: 'lineHeight', value: '1.5' },
+      { name: '--weight-bold', type: 'fontWeight', value: 700 }, { name: '--opacity-half', type: 'opacity', value: 0.5 }, { name: '--spacing-zero-num', type: 'spacing', value: 0 },
+    ] })).resolves.toMatchObject({ created: ['--spacing-0', '--spacing-1', '--leading-body', '--weight-bold', '--opacity-half', '--spacing-zero-num'] });
+
+    // get_guide matches section names case-insensitively.
+    const guideRes = await h.registry.call('get_guide', { topic: 'guide', section: 'components' }, 'Codex', undefined, 's1');
+    expect(guideRes.text).toContain('## Components');
+
+    // set_text_content sends plain text in a <div> wrapper (no spurious <span> in stored text).
+    const txt = (await call('write_html', { fileId, targetNodeId: fluid, mode: 'insert-children', html: '<p>Old</p>' })).created[0].id;
+    h.stage.normalize.mockClear();
+    await call('set_text_content', { fileId, updates: [{ nodeId: txt, text: 'Youth' }] });
+    expect(h.stage.normalize).toHaveBeenCalledWith('<div>Youth</div>', expect.anything());
   } finally { h.turns.close(); await h.open.close(); }
 });
 
@@ -484,6 +544,26 @@ test('createJsonPager keeps UTF-16 surrogate pairs intact and rejects oversized 
   expect(joined).toBe(emoji);
   expect(() => pager('t', {}, 's', undefined, { ['k'.repeat(120)]: null }, 220)).toThrow(/read budget/i);
   expect(() => pager('t', {}, 's', undefined, { ['k'.repeat(120)]: 42 }, 220)).toThrow(/read budget/i);
+});
+
+test('an area comment hands agents its board region and a reproducible crop, never in lists', async () => {
+  const h = await setup();
+  try {
+    await h.registry.call('open_file', { name: 'Area' }, 'Codex');
+    const created = await h.registry.call('create_artboard', { fileId: 'Area.chort', styles: { width: '200px', height: '100px' } }, 'Codex');
+    const board = (JSON.parse(created.text.split('\n').slice(1).join('\n')) as { created: { id: string }[] }).created[0].id;
+    const entry = await h.open.get('Area.chort');
+    const human = { kind: 'human' as const, id: 'local', name: 'You' };
+    const region = { x: 20, y: 10, width: 60, height: 30 };
+    await entry.store.commit(human, crypto.randomUUID(), parseOperation('addComment', { nodeId: board, offset: { x: 80, y: 10 }, region, text: 'More room here' }, human, '2026-12-15T00:00:00.000Z'));
+    const body = (text: string) => JSON.parse(text.split('\n').slice(1).join('\n'));
+    const list = body((await h.registry.call('list_comment_threads', { fileId: 'Area.chort' }, 'Codex')).text) as { threads: { id: string }[] };
+    expect(JSON.stringify(list)).not.toContain('screenshot');
+    const thread = body((await h.registry.call('get_comment_thread', { fileId: 'Area.chort', commentThreadId: list.threads[0].id }, 'Codex')).text);
+    expect(thread).toMatchObject({ nodeId: board, region, screenshot: { tool: 'get_screenshot', args: { fileId: 'Area.chort', nodeId: board, region } } });
+    expect((await h.registry.call(thread.screenshot.tool, thread.screenshot.args, 'Codex')).text).toBe(`Area.chort: ${board} 60×30px`);
+    expect(() => parseOperation('addComment', { nodeId: board, offset: { x: 0, y: 0 }, region: { x: 0, y: 0, width: 0, height: 5 }, text: 'x' }, human)).toThrow();
+  } finally { h.turns.close(); await h.open.close(); }
 });
 
 test('screenshot reports the clipped region dimensions', async () => {
@@ -544,7 +624,8 @@ test('rendered JSX converted to HTML replaces a subtree without losing IDs or co
   new Function('require', 'module', 'exports', js)(createRequire(import.meta.url), mod, mod.exports);
   const html = renderToStaticMarkup(mod.exports as Parameters<typeof renderToStaticMarkup>[0]).replace('Old', 'New');
   h.stage.normalize.mockImplementationOnce(async () => ({ nodes: [{ id: board, type: 'frame' as const, name: 'Board', styles: [['width', '200px'], ['height', '100px']] as [string, string][], children: [{ id: child, type: 'text' as const, name: 'Label', styles: [], text: 'New' }] }], ignoredStyles: {}, warnings: [] }));
-  await h.registry.call('write_html', { fileId: file, targetNodeId: board, mode: 'replace', html }, 'Codex');
+  const replaced = await h.registry.call('write_html', { fileId: file, targetNodeId: board, mode: 'replace', html }, 'Codex');
+  expect(replaced.text).toContain('"replaced":"node"');
   const after = entry.store.snapshot();
   expect(after.nodes[board].id).toBe(board);
   expect(after.nodes[child].text).toBe('New');
@@ -675,6 +756,13 @@ test('export scale units and combined PDF order use node geometry', async () => 
     expect(video.text).toContain('"mime":"video/webm"');
     expect(h.stage.record.mock.calls.slice(-2).map(call => call.slice(1))).toEqual([['mp4', 1, 5], ['webm', 2, 12]]);
     await expect(h.registry.call('export', { fileId, nodes: { [board]: [{ format: 'mp4', scale: '1x', durationSeconds: 61 }] } }, 'Codex')).rejects.toThrow();
+    const single = await h.registry.call('export', { fileId, htmlBoard: board }, 'Codex');
+    const output = JSON.parse(single.text.split('\n').slice(1).join('\n'));
+    expect(output).toMatchObject({ nodeId: board, mime: 'text/html', fonts: ['Inter'], bytes: Buffer.byteLength('<!doctype html>🍏') });
+    expect(await readFile(output.path, 'utf8')).toBe('<!doctype html>🍏');
+    for (const args of [{ combinedPdf: [board] }, { nodes: { [board]: [] } }, { type: 'video' }])
+      await expect(h.registry.call('export', { fileId, htmlBoard: board, ...args }, 'Codex')).rejects.toThrow();
+    expect(h.stage.standaloneHtml).toHaveBeenCalledTimes(1);
     const pdf = await h.registry.call('export', { fileId, combinedPdf: [board] }, 'Codex');
     expect(pdf.text).toContain('"pages":1');
     await (await h.open.get(fileId)).store.commit({ kind: 'human', id: 'local', name: 'You' }, 'exports', { name: 'setExports', args: { id: board, exports: [{ format: 'webp', scale: '2x' }, { format: 'handoff', scale: '1x' }] } });
@@ -712,7 +800,7 @@ test('selection and fill-image message cases', async () => {
     await expect(h.registry.call('get_fill_image', { fileId, nodeId: 'missing' }, 'Codex')).rejects.toThrow(new Error(missing + '.'));
     const hint = ' (no fileId passed; pass fileId if targeting another file).';
     await expect(h.registry.call('get_fill_image', { nodeId: 'missing' }, 'Codex')).rejects.toThrow(new Error(missing + hint));
-    const missingComment = 'Unknown comment thread: c999. Comments on deleted or replaced nodes are removed automatically; call list_comment_threads to see open threads.\nSearched in "Reads.chort"';
+    const missingComment = 'Unknown comment thread: c999. A thread stays when its node is deleted or replaced, and goes only with its page or when it is deleted; call list_comment_threads to see open threads.\nSearched in "Reads.chort"';
     await expect(h.registry.call('set_comment_thread_status', { commentThreadId: 'c999', status: 'open' }, 'Codex')).rejects.toThrow(new Error(missingComment + hint));
     await expect(h.registry.call('set_text_content', { updates: [{ nodeId: board, html: 'Title' }] }, 'Codex')).rejects.toThrow(/Not a text node: .*Find a child text ID with get_children or get_tree_summary, or use write_html with mode: "replace"/);
     expect((await h.registry.call('get_fill_image', { fileId, nodeId: board }, 'Codex')).text).toContain('No image fill');
@@ -776,13 +864,15 @@ test.each([
     })).created;
     const sources = { board, child, unrelated };
     const ids = names.map(name => sources[name]);
+    const before = new Set(Object.keys(store.snapshot().nodes));
     const { text } = await h.registry.call('duplicate_nodes', { fileId: file, nodes: ids.map(id => ({ id })) }, 'Codex');
     const dup = JSON.parse(text.slice(text.indexOf('\n') + 1)) as {
-      created: string[]; roots: { from: string; to: string; name: string; map?: Record<string, string> }[]; map?: Record<string, string>;
+      roots: { from: string; to: string; name: string; map?: Record<string, string> }[]; map?: Record<string, string>;
     };
     const doc = store.snapshot();
-    const copied = new Set(dup.created);
-    const requestedRoots = dup.created.filter(id => !copied.has(doc.nodes[id].parent));
+    const created = Object.keys(doc.nodes).filter(id => !before.has(id));
+    const requestedRoots = created.filter(id => !created.includes(doc.nodes[id].parent));
+    expect(dup).not.toHaveProperty('created');
     expect(dup.roots.map(root => root.from)).toEqual(ids);
     expect(dup.roots.map(root => root.to)).toEqual(requestedRoots);
     expect(dup.roots.map(root => root.name)).toEqual(ids.map(id => doc.nodes[id].name));
@@ -791,7 +881,7 @@ test.each([
       for (const root of dup.roots) {
         const map = root.map!;
         expect(map[root.from]).toBe(root.to);
-        expect(Object.values(map)).toEqual([root.to, ...dup.created.filter(id => doc.nodes[id].parent === root.to)]);
+        expect(Object.values(map)).toEqual([root.to, ...created.filter(id => doc.nodes[id].parent === root.to)]);
         if (root.from === board) expect(doc.nodes[map[child]].parent).toBe(root.to);
       }
     } else {
@@ -813,8 +903,9 @@ test('duplicate_nodes keeps roots and truncates maps over 200 pairs', async () =
     })).created;
     const { text } = await h.registry.call('duplicate_nodes', { fileId: file, nodes: [{ id: board }, { id: board }] }, 'Codex');
     const dup = JSON.parse(text.slice(text.indexOf('\n') + 1));
-    expect(dup.created).toHaveLength(202);
-    expect(dup.roots).toEqual([0, 101].map(i => ({ from: board, to: dup.created[i], name: 'Board' })));
+    expect(Object.keys(store.snapshot().nodes)).toHaveLength(303);
+    expect(dup.roots).toEqual([0, 1].map(() => ({ from: board, to: expect.any(String), name: 'Board' })));
+    expect(new Set(dup.roots.map((root: { to: string }) => root.to)).size).toBe(2);
     expect(dup.mapTruncated).toBe(true);
     expect(dup.map).toBeUndefined();
   } finally { h.turns.close(); await h.open.close(); }
@@ -1059,6 +1150,7 @@ test('set_image and update_styles ingest external image URLs and support compone
     const inst = JSON.parse((await registry.call('create_instance', { fileId, componentId: card, parentId: 'p1' }, 'Codex')).text.split('\n').slice(1).join('\n')).instance as string;
     const instImg = Object.values(entry.store.snapshot().nodes).find(n => n.parent === inst && n.type === 'image')!.id;
 
+    await registry.call('get_node_info', { fileId, nodeIds: [imgId] }, 'Codex');
     // set_image on main ingests external URL and propagates to instance; override on instance sticks.
     await registry.call('set_image', { fileId, updates: [{ nodeId: imgId, src: 'https://example.com/a.png', alt: 'A' }] }, 'Codex');
     const mainSrcA = entry.store.snapshot().nodes[imgId].src!;
@@ -1165,7 +1257,7 @@ test('batch reads/writes, worker batch hooks, manage_states, manage_resources, e
     const t1 = writeRes.created[0].id as string;
     const dupRes = parse(await h.registry.call('duplicate_nodes', { nodes: [{ id: t1 }] }, 'Codex', undefined, 'sess-a'));
     expect(dupRes.rev).toBe(writeRes.rev + 1);
-    const t2 = dupRes.created[0] as string;
+    const t2 = dupRes.roots[0].to as string;
 
     // Batch get_node_info & worker batching
     const batchInfo = parse(await h.registry.call('get_node_info', { nodeIds: [t1, t2] }, 'Codex', undefined, 'sess-a'));
@@ -1345,18 +1437,17 @@ test('Wave 4 MCP tools: brief, humanChanges diff, import_tokens, import_paper, m
 
     // Duplicating a top-level board places the copy without stacking at the original's coordinates.
     await h.registry.call('write_html', { fileId, targetNodeId: board, html: '<div><span>A</span><span>B</span></div>' }, 'Codex');
-    const dup = JSON.parse((await h.registry.call('duplicate_nodes', { fileId, nodes: [{ id: board }] }, 'Codex')).text.split('\n').slice(1).join('\n')) as { created: string[]; roots: { from: string; to: string; name: string }[]; map: Record<string, string> };
-    expect(dup.roots).toEqual([{ from: board, to: dup.created[0], name: expect.any(String) }]);
-    expect(dup.map[board]).toBe(dup.created[0]);
-    expect(Object.values(dup.map).sort()).toEqual([...dup.created].sort());
+    const dup = JSON.parse((await h.registry.call('duplicate_nodes', { fileId, nodes: [{ id: board }] }, 'Codex')).text.split('\n').slice(1).join('\n')) as { roots: { from: string; to: string; name: string }[]; map: Record<string, string> };
+    const copy = dup.map[board];
+    expect(dup.roots).toEqual([{ from: board, to: copy, name: expect.any(String) }]);
     const snap = (await h.open.get(fileId)).store.snapshot();
     const pos = (id: string) => ({
       left: snap.nodes[id].styles.find(([k]) => k === 'left')?.[1] ?? '0px',
       top: snap.nodes[id].styles.find(([k]) => k === 'top')?.[1] ?? '0px',
     });
-    expect(pos(dup.created[0])).not.toEqual(pos(board));
+    expect(pos(copy)).not.toEqual(pos(board));
     expect(Object.keys(dup.map).length).toBeGreaterThan(1);
-    for (const [from, to] of Object.entries(dup.map)) expect([snap.nodes[to].name, snap.nodes[to].parent === dup.map[snap.nodes[from].parent] || to === dup.created[0]]).toEqual([snap.nodes[from].name, true]);
+    for (const [from, to] of Object.entries(dup.map)) expect([snap.nodes[to].name, snap.nodes[to].parent === dup.map[snap.nodes[from].parent] || to === copy]).toEqual([snap.nodes[from].name, true]);
 
     // Canvas-level comments (page-anchored) surface with nodeId: null, pageId, and offset.
     const pageId = snap.nodes[board].parent;
@@ -1403,5 +1494,82 @@ test('write_html fetches images outside the document queue and last-seen diffs c
     await reopened.store.commit(human, crypto.randomUUID(), { name: 'renameNodes', args: { ids: [board], name: 'Board Reopened' } });
     const info = JSON.parse((await h.registry.call('get_basic_info', { fileId }, 'Codex')).text.split('\n').slice(1).join('\n'));
     expect(info.humanChanges).toBeUndefined();
+  } finally { h.turns.close(); await h.open.close(); }
+});
+
+
+test('create_artboard keeps an explicit workflow group across rename without grouping regular boards', async () => {
+  const h = await setup();
+  try {
+    await h.registry.call('open_file', { name: 'Workflow' }, 'Codex');
+    const fileId = 'Workflow.chort', layoutSet = crypto.randomUUID();
+    const add = (group?: string) => h.registry.call('create_artboard', { fileId, name: 'Test', styles: { width: '400px', height: '300px' }, layoutSet: group }, 'Codex');
+    await add();
+    await add(layoutSet);
+    const { store } = await h.open.get(fileId);
+    const [ordinary, grouped] = Object.values(store.snapshot().nodes);
+    expect(ordinary.layoutSet).toBeUndefined();
+    expect(grouped.layoutSet).toBe(layoutSet);
+    await h.registry.call('rename_nodes', { fileId, updates: [{ nodeId: grouped.id, name: 'Revised' }] }, 'Codex');
+    expect(store.snapshot().nodes[grouped.id]).toMatchObject({ name: 'Revised', layoutSet });
+    await expect(add('bad group')).rejects.toThrow();
+  } finally { h.turns.close(); await h.open.close(); }
+});
+
+test('mobile failures are rechecked before closing feedback, confined to the affected board and reviewer', async () => {
+  const h = await setup();
+  try {
+    const fileId = 'Mobile.chort';
+    const call = async (tool: string, args: object) => {
+      const { text } = await h.registry.call(tool, {fileId,...args}, 'Codex', undefined, 'review');
+      return JSON.parse(text.slice(text.indexOf('\n') + 1));
+    };
+    await h.registry.call('open_file',{name:'Mobile'},'Codex');
+    const board = async () => (await call('create_artboard',{styles:{width:'720px',height:'480px'}})).created[0].id;
+    const a = await board(), b = await board();
+    const entry = await h.open.get(fileId);
+    const human = {kind:'human' as const,id:'local',name:'You'};
+    for (const nodeId of [a,b,'p1']) await entry.store.commit(human,crypto.randomUUID(),parseOperation('addComment',{nodeId,offset:{x:0,y:0},text:'Review'},human));
+    const [one,two,page] = Object.keys(entry.store.snapshot().comments);
+    const resolve = (...commentThreadIds: string[]) => call('set_comment_thread_status',{commentThreadIds,status:'resolved'});
+    const fail = {issues:[{rule:'overflow' as const,nodeId:a,message:'[390px] content clipped',width:390}]};
+    h.stage.check.mockResolvedValueOnce(fail);
+    const checked = await call('check_design',{nodeId:a,widths:[390,720]});
+    expect(checked.screenshots).toEqual([{tool:'get_screenshot',args:{fileId,nodeId:a,width:390}}]);
+    await call('check_design',{nodeId:a,widths:[720]});
+    h.stage.check.mockResolvedValueOnce(fail).mockResolvedValueOnce(fail);
+    await expect(resolve(one,two)).rejects.toThrow(/390px/);
+    expect(entry.store.snapshot().comments[two].status).toBe('open');
+    await resolve(two);
+    await expect(resolve(page)).rejects.toThrow(/390px/);
+    expect(h.stage.check).toHaveBeenLastCalledWith(a,undefined,[390]);
+    await resolve(one,page);
+    expect(entry.store.snapshot().comments[page].status).toBe('resolved');
+  } finally { h.turns.close(); await h.open.close(); }
+});
+
+test('read shortcuts preserve strictness, and guides can be loaded by section or in full', async () => {
+  const h = await setup();
+  try {
+    const call = (tool:string,args:object) => h.registry.call(tool,args,'Codex');
+    await call('open_file',{name:'Read'});
+    const created = await call('create_artboard',{styles:{width:'720px',height:'480px'}});
+    const nodeId = JSON.parse(created.text.split('\n').slice(1).join('\n')).created[0].id;
+    for (const [tool,short,normal] of [
+      ['get_computed_styles',{nodeId},{nodeIds:[nodeId]}],
+      ['get_font_family_info',{family:'Inter'},{familyNames:['Inter']}],
+      ['get_screenshot',{nodeId,maxEdge:450},{nodeId,maxLongEdge:450}],
+      ['find_nodes',{text:'Red*'},{textValue:'Red*'}],
+    ] as const) {
+      expect((await call(tool,short)).text).toEqual((await call(tool,normal)).text);
+      await expect(call(tool,{...short,...normal})).rejects.toThrow(/unknown key/);
+    }
+    const guide = (section?:string) => call('get_guide',{topic:'guide',section}).then(r=>r.text);
+    const full = await guide('all'), intro = await guide();
+    expect(intro.length).toBeLessThan(full.length / 2);
+    expect(intro).toContain('code_project');
+    expect(intro).toContain('Components');
+    expect(full).toContain(await guide('Components'));
+    await expect(guide('invalid')).rejects.toThrow(/Components/);
   } finally { h.turns.close(); await h.open.close(); }
 });

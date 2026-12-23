@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { createCode } from './code/service.ts';
 import { readFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
+import { localIconLibrary } from './icon-library.ts';
 import { createAgents } from './agents.ts';
 import { createAssets } from './assets.ts';
 import { applyOperation, unknownNode } from './doc/ops.ts';
@@ -31,7 +32,7 @@ import { isCodePath } from '../shared/document-path.ts';
 import { stripDocumentSuffix } from '../shared/document-path.ts';
 const humanActor: Actor = { kind: 'human', id: 'local', name: 'You' };
 type Sanitizer = (file: string, items: { id: string; text?: string; svg?: string }[]) => Promise<Record<string, { text?: string; svg?: string }>>;
-type Deps = { code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: { list: () => Promise<unknown>; info: (family: string) => Promise<unknown> }; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets>; turns?: Pick<ReturnType<typeof createTurns>, 'noteCommit'> };
+type Deps = { workers?: Pick<ReturnType<typeof import('./worker/bridge.ts').createWorkerManager>, 'get'>; code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: Pick<ReturnType<typeof import('./fonts.ts').createFonts>, 'list' | 'info'>; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets>; turns?: Pick<ReturnType<typeof createTurns>, 'noteCommit'> };
 
 export function createApi(deps: Deps) {
   const mcpUrl = `http://127.0.0.1:${deps.port}/mcp`;
@@ -139,6 +140,12 @@ export function createApi(deps: Deps) {
         const targetEntry = await deps.open.get(file);
         const sourceEntry = await deps.open.get(sourceFile);
         const sourceDoc = sourceEntry.store.snapshot();
+        if (a.preview === true) {
+          const doc = targetEntry.store.snapshot();
+          const { tokensImported, tokensSkipped, componentsImported } = importFromDoc(doc, sourceDoc, { tokens, components });
+          const conflicts = tokens ? Object.keys(sourceDoc.tokens).filter(name => Object.hasOwn(doc.tokens, name)) : [];
+          return { body: { tokensImported, tokensSkipped, componentsImported, conflicts } };
+        }
         if (tokens || components) {
           // Media is content-addressed: copy each verified source asset referenced by imported tokens or components before they land in the target.
           const planned = importFromDoc(targetEntry.store.snapshot(), sourceDoc, { tokens, components });
@@ -224,8 +231,18 @@ export function createApi(deps: Deps) {
         return { body: (await deps.open.get(file)).store.snapshot() };
       }
       case 'files.export': return { body: (await deps.open.get(str('file'))).store.snapshot() };
+      case 'icons.list': {
+        const body = [...new Set(localIconLibrary().byId.values())].filter(icon => icon.pack === 'lucide').map(({ name, width, height, body }) => ({
+          name, svg: `<svg xmlns="http://www.w3.org/2000/svg" data-icon="${name}" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">${body}</svg>`,
+        }));
+        return { body };
+      }
       case 'fonts.list': if (!deps.fonts) throw Error('Fonts unavailable'); return { body: await deps.fonts.list() };
-      case 'fonts.info': if (!deps.fonts) throw Error('Fonts unavailable'); return { body: await deps.fonts.info(str('family')) };
+      case 'fonts.info': {
+        if (!deps.fonts) throw Error('Fonts unavailable');
+        const weights = z.array(z.number().int().min(1).max(1000)).max(1000).optional().parse(a.weights);
+        return { body: await deps.fonts.info(str('family'), weights, signal) };
+      }
       case 'export': {
         if (!deps.exporter) throw Error('Export unavailable');
         const format = str('format'); const scale = Number(a.scale ?? 1); const seconds = Number(a.seconds ?? 5);
@@ -371,6 +388,20 @@ export function createApi(deps: Deps) {
         });
         const folder = await writeHandoff(assets, fileDir, node.name, rev, built.files);
         return { body: { path: folder, files: Object.keys(built.files).sort(), rev, notes: built.notes, assets: built.assets, warnings: built.warnings } };
+      }
+      case 'nodes.check': {
+        const file = str('file'), id = str('nodeId');
+        const entry = await deps.open.get(file);
+        return entry.store.run(async doc => {
+          const board = doc.nodes[id], page = board && doc.pages[board.parent];
+          if (board?.type !== 'frame' || !page || page.archive) throw Error('Select a board on a live page');
+          const worker = deps.workers?.get(file);
+          if (!worker) throw Error('Board checks unavailable');
+          const report = await worker.check(id);
+          if (a.mobile !== true) return { body: report };
+          const mobile = await worker.check(id, undefined, [390]);
+          return { body: { issues: [...report.issues, ...mobile.issues] } };
+        }, signal);
       }
       case 'nodes.import': if (!deps.importer) throw Error('Import unavailable'); return { body: await deps.importer.html(str('file'), str('html'), str('parent')) };
       case 'nodes.snapshot': {

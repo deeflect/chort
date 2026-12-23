@@ -28,15 +28,15 @@ async function addFile(name: string) {
 type File = Awaited<ReturnType<typeof addFile>>;
 const styleOf = (file: File, id: string, name: string) => file.store.snapshot().nodes[id]?.styles.find(([key]) => key === name)?.[1];
 
-async function open(tabs: string[], active: string) {
+async function open(tabs: string[], active: string, mode: 'edit' | 'review' = 'edit') {
   page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 900 });
-  await page.evaluateOnNewDocument((tabs, active) => {
+  await page.evaluateOnNewDocument((tabs, active, mode) => {
     if (!sessionStorage.getItem('audit.seeded')) {
-      localStorage.setItem('chort.ui', JSON.stringify({ tabs, active }));
+      localStorage.setItem('chort.ui', JSON.stringify({ tabs, active, ...(mode === 'edit' && { manualEditing: true }) }));
       sessionStorage.setItem('audit.seeded', '1');
     }
-  }, tabs, active);
+  }, tabs, active, mode);
   await gotoWorker(page, `http://127.0.0.1:${app.port}/`);
   await page.waitForSelector('.artboard-label');
 }
@@ -149,22 +149,13 @@ it('cancelling a pan on tab close does not overwrite the next file\'s camera', a
   expect(await cam()).toBe(bCam);
 }, 20_000);
 
-it('#5 #15 leaves Cut in Preview to the preview (input or non-input), and cut-paste keeps input type and placeholder', async () => {
+it('#5 #15 leaves Cut in a board field to the field, and cut-paste keeps input type and placeholder', async () => {
   const file = await addFile('Form');
   const { created: [input] } = await file.commit({ name: 'insertNodes', args: { parent: file.board, nodes: [
     { type: 'text', name: 'Email', tag: 'input', inputType: 'search', placeholder: 'you@example.com', styles: [['width', '200px']] },
   ] } });
   await open([file.file], file.file);
   await page.click('.artboard-label[title="Form"]');
-  await page.click('button[aria-label="Preview"]');
-  // Pressing Cut in Interactive Preview even when focus is not inside an input must not delete the board.
-  const nonInputCut = await page.evaluate(() => {
-    const data = new DataTransfer(), event = new ClipboardEvent('cut', { bubbles: true, cancelable: true, clipboardData: data });
-    document.dispatchEvent(event);
-    return { prevented: event.defaultPrevented, html: data.getData('text/html') };
-  });
-  expect(nonInputCut).toEqual({ prevented: false, html: '' });
-  expect(file.store.snapshot().nodes[file.board]).toBeDefined();
   const field = `[data-artboard-id="${file.board}"] >>> [data-node-id="${input}"]`;
   await (await page.waitForSelector(field))!.evaluate(el => {
     const input = el as HTMLInputElement;
@@ -177,7 +168,6 @@ it('#5 #15 leaves Cut in Preview to the preview (input or non-input), and cut-pa
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
   expect(file.store.snapshot().nodes[file.board]).toBeDefined();
 
-  await page.keyboard.press('Escape');
   await page.click('.artboard-label[title="Form"]');
   await page.evaluate(() => {
     const data = new DataTransfer(), target = document.querySelector<HTMLElement>('.viewport')!;
@@ -243,3 +233,222 @@ it('#8 commits the active text edit when the page closes', async () => {
   await page.close({ runBeforeUnload: true });
   await expect.poll(() => file.store.snapshot().nodes[id].text).toBe('Typed before close');
 }, 20_000);
+
+const switchEditing = (manualEditing: boolean) => page.evaluate(`import('/app/store.ts').then(store => store.setUi({ manualEditing: ${manualEditing} }))`);
+
+it('defaults to Review, selects boards by label and blocks manual canvas writes', async () => {
+  const file = await addFile('Review');
+  await open([file.file], file.file, 'review');
+  expect(await page.$$eval('.dock button', buttons => buttons.map(button => button.ariaLabel ?? button.textContent).sort())).toEqual(['Comment', 'Edit', 'Hand', 'Review', 'Select']);
+  const writes: string[] = [];
+  const cdp = await page.createCDPSession();
+  cdp.on('Network.webSocketFrameSent', ({ response }) => {
+    const message = JSON.parse(response.payloadData);
+    if (['op', 'undo', 'redo'].includes(message.type)) writes.push(message.name ?? message.type);
+  });
+  await cdp.send('Network.enable');
+  const label = (await (await page.waitForSelector('.artboard-label'))!.boundingBox())!;
+  const drag = async () => {
+    const label = (await (await page.waitForSelector('.artboard-label'))!.boundingBox())!;
+    await page.mouse.move(label.x + 5, label.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(label.x + 55, label.y + 38, { steps: 3 });
+  };
+  await drag();
+  await page.mouse.up();
+  await expect.poll(() => app.focus.getSelection(file.file)).toEqual([file.board]);
+  expect(await page.$('.handle, .ruler, .box-handles')).toBeNull();
+  await page.focus('.viewport');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('5');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.down(MOD);
+  await page.keyboard.press('d');
+  await page.keyboard.press('z');
+  await page.keyboard.up(MOD);
+  await page.keyboard.press('r');
+  await page.mouse.click(label.x + 50, label.y + 60, { button: 'right' });
+  // Right-click opens a menu that only takes the layer out: nothing in it edits.
+  expect(await (await page.waitForSelector('[role="menu"][aria-label="Layer"]'))!.$$eval(':scope > .menu-row .menu-label', rows => rows.map(row => row.textContent))).toEqual(['Copy as', 'Export', 'Code']);
+  await page.keyboard.press('Escape');
+  expect(await page.$('.menu, .tool-rect')).toBeNull();
+  const copied = await page.evaluate(() => {
+    const view = document.querySelector('.viewport')!, data = new DataTransfer();
+    const send = (type: string) => view.dispatchEvent(new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: data }));
+    send('copy');
+    const html = data.getData('text/html');
+    send('cut');
+    send('paste');
+    data.items.add(new File(['<svg/>'], 'art.svg', { type: 'image/svg+xml' }));
+    view.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+    return html;
+  });
+  expect(copied).toContain(file.board);
+  await page.click('.dock [aria-label="Hand"]');
+  const camera = () => page.$eval('.editor-canvas', el => (el as HTMLElement).style.transform);
+  const before = await camera();
+  await page.mouse.move(label.x + 60, label.y + 60);
+  await page.mouse.down();
+  await page.mouse.move(label.x + 120, label.y + 90, { steps: 3 });
+  await page.mouse.up();
+  await expect.poll(camera).not.toBe(before);
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('Digit1');
+  await page.keyboard.up('Shift');
+  await switchEditing(true);
+  await page.waitForSelector('.handle');
+  await drag();
+  await switchEditing(false);
+  await page.waitForSelector('.tool-select');
+  await page.mouse.up();
+  await file.commit({ name: 'setStyles', args: { ids: [file.board], set: [['width', '400px']] } }, agent);
+  await page.waitForFunction(() => document.querySelector('.artboard-size')?.textContent?.includes('400'));
+  expect(writes).toEqual([]);
+  expect(styleOf(file, file.board, 'left')).toBe('30px');
+}, 20_000);
+
+it('selects a nested Draft layer in Review without moving it or starting a comment or edit', async () => {
+  const file = await addFile('Pointer');
+  const { created: [frame] } = await file.commit({ name: 'insertNodes', args: { parent: file.board, nodes: [{ type: 'frame', name: 'Row', styles: [] }] } });
+  const { created: [text] } = await file.commit({ name: 'insertNodes', args: { parent: frame, nodes: [{ type: 'text', name: 'Title', text: 'Select me', styles: [] }] } });
+  const before = file.store.snapshot();
+  await open([file.file], file.file, 'review');
+  const layer = `[data-artboard-id="${file.board}"] >>> [data-node-id="${text}"]`;
+  expect(await page.$('.dock [aria-label="Select"]')).not.toBeNull();
+  await page.click('.dock [aria-label="Select"]');
+  await page.click(layer, {count: 2});
+  await expect.poll(() => app.focus.getSelection(file.file)).toEqual([text]);
+  expect(await page.$eval(layer, el => (el as HTMLElement).isContentEditable)).toBe(false);
+  const box = (await (await page.waitForSelector(layer))!.boundingBox())!;
+  await page.mouse.move(box.x + 4, box.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 50, box.y + 80, {steps:4});
+  await page.mouse.up();
+  await page.mouse.click(box.x + 4, box.y + 5, {button:'right'});
+  // Right-click opens a menu that only takes the layer out: nothing in it edits.
+  expect(await (await page.waitForSelector('[role="menu"][aria-label="Layer"]'))!.$$eval(':scope > .menu-row .menu-label', rows => rows.map(row => row.textContent))).toEqual(['Copy as', 'Export', 'Code']);
+  // Its Code choices open their dialog in Review too.
+  await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.menu-row')].find(row => row.textContent?.trim().startsWith('Code'))!.click());
+  await page.waitForFunction(() => [...document.querySelectorAll('.menu-row')].some(row => row.textContent?.includes('Create from draft')));
+  await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.menu-row')].find(row => row.textContent?.includes('Create from draft'))!.click());
+  await page.waitForSelector('[role="dialog"][aria-label="Create from draft"]');
+  await page.click('[role="dialog"][aria-label="Create from draft"] [aria-label="Close"]');
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  await page.keyboard.press('Backspace');
+  expect(await page.$('.menu, .pin-shell textarea, .handle, .box-handles')).toBeNull();
+  await page.keyboard.press('h');
+  await page.waitForSelector('.tool-hand');
+  await page.keyboard.press('v');
+  await page.waitForSelector('.tool-select');
+  await page.mouse.click(120, 160);
+  await expect.poll(() => app.focus.getSelection(file.file)).toEqual([]);
+  expect(file.store.snapshot()).toEqual(before);
+  await page.keyboard.press('c');
+  await page.click(layer);
+  await page.waitForSelector('.pin-shell textarea[aria-label="Comment"]');
+}, 20_000);
+
+it('keeps Review comments active across posting, replying, resolving, cancellation and mode switches', async () => {
+  const file = await addFile('Feedback');
+  const { created: [text] } = await file.commit({ name: 'insertNodes', args: { parent: file.board, nodes: [
+    { type: 'text', name: 'Heading', text: 'Heading', styles: [['font-size', '24px']] },
+  ] } });
+  await open([file.file], file.file, 'review');
+  await page.keyboard.press('c');
+  await page.waitForSelector('.tool-comment');
+  const field = '.pin-shell textarea[aria-label="Comment"]';
+  const layer = `[data-artboard-id="${file.board}"] >>> [data-node-id="${text}"]`;
+  await page.click(layer, { count: 2 });
+  await page.waitForSelector(field);
+  expect(await page.$eval(layer, el => (el as HTMLElement).isContentEditable)).toBe(false);
+  await page.type(field, 'Move heading!');
+  await page.keyboard.press('Backspace');
+  await switchEditing(true);
+  await page.waitForSelector('.dock [aria-label="Move"]');
+  await switchEditing(false);
+  await page.waitForSelector('.tool-comment');
+  expect(await page.$eval(field, el => (el as HTMLTextAreaElement).value)).toBe('Move heading');
+  await page.focus(field);
+  await page.keyboard.press('Enter');
+  const threads = () => Object.values(file.store.snapshot().comments);
+  await expect.poll(() => threads()[0]).toMatchObject({ nodeId: text, messages: [{ text: 'Move heading' }] });
+  // Posting collapses to the new pin: the comment tool stays, no thread pops open and the drawer stays shut.
+  const pin = `.pin[data-thread="${threads()[0].id}"]`;
+  await page.waitForSelector(field, { hidden: true });
+  await page.waitForSelector(pin);
+  expect(await page.$('.pin-thread, aside[aria-label="Comments"]')).toBeNull();
+  expect(await page.$('.tool-comment')).toBeTruthy();
+  await page.click(pin);
+  const reply = '.pin-thread textarea[aria-label="Reply"]';
+  await page.waitForSelector(reply);
+  await page.focus(reply);
+  await page.keyboard.down(MOD);
+  await page.keyboard.press('z');
+  await page.keyboard.up(MOD);
+  await page.type(reply, 'Confirmed');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => threads()[0]?.messages[1]?.text).toBe('Confirmed');
+  await page.click('.pin-thread [aria-label="Resolve"]');
+  await expect.poll(() => threads()[0]?.status).toBe('resolved');
+  const view = (await (await page.waitForSelector('.viewport'))!.boundingBox())!;
+  const blank = () => page.mouse.click(view.x + 35, view.y + view.height - 70);
+  await blank();
+  await page.waitForSelector(field);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(field, { hidden: true });
+  await blank();
+  await page.waitForSelector(field);
+  await page.type(field, 'Page comment');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => threads().find(thread => thread.nodeId === file.first)?.messages[0].text).toBe('Page comment');
+  expect(await page.$('.tool-comment')).toBeTruthy();
+}, 20_000);
+
+it('hides a board label that would sit on the artwork of the board above it', async () => {
+  const file = await addFile('Upper');
+  const { created: [lowerId] } = await file.commit({ name: 'insertNodes', args: { parent: file.first, nodes: [
+    { type: 'frame', name: 'Lower', styles: [['left', '30px'], ['top', '330px'], ['width', '300px'], ['height', '300px']] },
+  ] } });
+  await open([file.file], file.file, 'review');
+  await page.waitForSelector('.artboard-label[title="Lower"]');
+  const hit = await page.evaluate(id => {
+    const [upper, lower] = ['Upper', 'Lower'].map(name => document.querySelector(`.artboard-label[title="${name}"]`)!);
+    const top = document.querySelector(`[data-artboard-id="${id}"]`)!.getBoundingClientRect().top;
+    const at = document.elementFromPoint(lower.getBoundingClientRect().left + 10, top - 8);
+    return { upper: upper.className, lower: lower.className, label: !!at?.closest('.artboard-label') };
+  }, lowerId);
+  expect(hit).toEqual({ upper: 'artboard-label', lower: 'artboard-label is-covered', label: false });
+}, 20_000);
+
+it('anchors a point and a framed comment to the intended Draft at 2× device scale', async () => {
+  const file = await addFile('Retina');
+  const { created: [gate] } = await file.commit({ name: 'insertNodes', args: { parent: file.board, nodes: [
+    { type: 'text', name: 'Gate', text: 'Gate 6', styles: [['font-size', '24px']] },
+  ] } });
+  await open([file.file], file.file, 'review');
+  await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 2 });
+  await page.keyboard.press('c');
+  await page.waitForSelector('.tool-comment');
+  expect(await page.evaluate(() => window.devicePixelRatio)).toBe(2);
+  const board = `[data-artboard-id="${file.board}"]`;
+  const field = '.pin-shell textarea[aria-label="Comment"]';
+  const post = async (text: string, count: number) => {
+    await page.waitForSelector(field);
+    await page.type(field, text);
+    await page.keyboard.press('Enter');
+    await expect.poll(() => Object.keys(file.store.snapshot().comments).length).toBe(count);
+    await page.waitForSelector(field, { hidden: true });
+  };
+  await page.click(board + ` >>> [data-node-id="${gate}"]`);
+  await post('Change the gate', 1);
+  const box = (await (await page.waitForSelector(board))!.boundingBox())!;
+  const zoom = box.width / 300;
+  await page.mouse.move(box.x + 40 * zoom, box.y + 100 * zoom);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 160 * zoom, box.y + 180 * zoom, { steps: 4 });
+  await page.mouse.up();
+  await post('Loosen the spacing', 2);
+  const comments = Object.values(file.store.snapshot().comments);
+  expect(comments.map(c => c.nodeId)).toEqual([gate, file.board]);
+  expect(comments[1].region).toEqual({ x: 40, y: 100, width: 120, height: 80 });
+});

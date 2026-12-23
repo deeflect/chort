@@ -10,6 +10,8 @@ const notices = [
   ['lucide-react', 'LICENSE', 'lucide-react-LICENSE.txt'],
   ['dompurify', 'LICENSE', 'dompurify-LICENSE.txt'],
   ['dompurify', 'LICENSE-MPL', 'dompurify-LICENSE-MPL.txt'],
+  ['fontkitten', 'LICENSE', 'fontkitten-LICENSE.txt'],
+  ['tiny-inflate', 'LICENSE', 'tiny-inflate-LICENSE.txt'],
   ['fractional-indexing', 'LICENSE', 'fractional-indexing-LICENSE.txt'],
   ['mutative', 'LICENSE', 'mutative-LICENSE.txt'],
 ];

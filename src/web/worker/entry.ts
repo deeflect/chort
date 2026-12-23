@@ -1,9 +1,11 @@
 import type { WorkerBridge } from '../../shared/worker.ts';
+import { standaloneHtml } from '../client/standalone.ts';
 import { Renderer } from '../render/apply.ts';
 import { normalize, safeInline, safeSvg } from './normalize.ts';
 import { measure, measureContent, computed, rect } from './measure.ts';
-import { check } from './check.ts';
+import { check, previewWidth } from './check.ts';
 
+let restoreWidth: (() => void) | undefined;
 const renderer = new Renderer(document.getElementById('world')!);
 
 // Video frames for an export clock: seek and wait for the frame, capped at 2 s so a broken file is left as is.
@@ -45,10 +47,15 @@ const bridge: WorkerBridge = {
     try { return measure(renderer, ids); }
     finally { style.cssText = previous; }
   },
+  standaloneHtml: (file, id) => standaloneHtml(renderer, file, id),
   computed: ids => computed(renderer, ids),
   check: (id, fonts, widths, only) => check(renderer, id, fonts, widths, only),
   rect: id => rect(renderer, id),
   measureContent: (id, axes) => measureContent(renderer, id, axes),
+  previewWidth: (id, width) => {
+    restoreWidth?.();
+    restoreWidth = width === undefined ? undefined : previewWidth(renderer,id,width);
+  },
   previewState: (mainId, state) => renderer.previewState(mainId, state),
   previewTheme: (rootId, theme) => renderer.previewTheme(rootId, theme),
   setTime: async seconds => {

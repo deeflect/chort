@@ -1,14 +1,18 @@
+import { boardLabel, liveTurns } from '../logic.ts';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Columns3, Component, Diamond, Eye, EyeOff, Frame, Image, Lock, LockOpen, Rows3, Shapes, Square, StickyNote, Type, Video } from 'lucide-react';
+import { ChevronDown, Columns3, Component, Diamond, Eye, EyeOff, Frame, Image, Lock, LockOpen, Rows3, Shapes, Square, StickyNote, Type, Video } from 'lucide-react';
 import type { Doc, Node, Turn } from '../../../shared/types.ts';
 import { Field, IconButton, ResetRing } from '../ui/controls.tsx';
-import { LiveGlyph } from '../ui/glyph/Glyph.tsx';
+import { Glyph } from '../ui/glyph/Glyph.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { isInstance } from './components.ts';
-import { childMap, dotRows, dropTarget, flattenLayers, isHidden, layerRange, type Drop } from './logic.ts';
+import { childMap, dotRows, dropTarget, flattenLayers, inLayerOrder, isHidden, layerRange, tokenPrefix, tokenType, touchedWithin, type Drop } from './logic.ts';
 import { NodeMenu, toggleHidden, toggleLocked } from './NodeMenu.tsx';
-import { useDots } from './live.ts';
-import { run, select } from './state.ts';
+import { useDots, useTurnMarks } from './live.ts';
+import { reveal, run, select } from './state.ts';
+import { LayerFilter, LayerFilterEmpty } from './LayerFilter.tsx';
+import { filterLayers, setTokenFilter, tokenUses, useTokenFilter } from './layerFilter.ts';
+import { TokenPreview } from './TokenEditor.tsx';
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const VIRTUAL_THRESHOLD = 150, ROW_HEIGHT = 28, OVERSCAN = 20;
@@ -35,19 +39,20 @@ type Actions = {
   rename: (id: string | null) => void;
 };
 type RowProps = {
-  doc: Doc; rev: number; node: Node; index: number; depth: number; hasChildren: boolean; expanded: boolean; selected: boolean; focusable: boolean;
-  status: Turn['status'] | null; actor?: string; touched: boolean; drop: string; renaming: boolean; on: { current: Actions };
+  project?: string; doc: Doc; rev: number; node: Node; index: number; depth: number; hasChildren: boolean; expanded: boolean; selected: boolean; focusable: boolean;
+  status?: Turn['status']; leaving: boolean; actor?: string; touched: boolean; drop: string; renaming: boolean; match: boolean; on: { current: Actions };
 };
 
 // rev is a prop because nodes are patched in place: a node edit leaves every other prop equal.
-const Row = memo(function Row({ doc, node, index, depth, hasChildren, expanded, selected, focusable, status, actor, touched, drop, renaming, on }: RowProps) {
+const Row = memo(function Row({ project, doc, node, index, depth, hasChildren, expanded, selected, focusable, status, leaving, actor, touched, drop, renaming, match, on }: RowProps) {
   const Icon = icon(doc, node);
   const artboard = !!doc.pages[node.parent];
+  const width = project && artboard && style(node, 'width')?.match(/^([0-9.]+)px$/)?.[1];
   const hidden = isHidden(node), locked = !!node.locked;
   return <div data-row={index} role="treeitem" aria-level={depth + 1} aria-selected={selected} aria-expanded={hasChildren ? expanded : undefined}
     tabIndex={focusable ? 0 : -1}
-    className={`layer interactive${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}${artboard ? ' is-artboard' : ''}${drop}`}
-    style={{ paddingLeft: 8 + depth * 16 }}
+    className={`layer interactive${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}${artboard ? ' is-artboard' : ''}${match ? ' is-match' : ''}${drop}`}
+    style={{ paddingLeft: `calc(var(--spacing-2) + ${depth} * var(--spacing-4))` }}
     onPointerDown={event => on.current.down(event, node.id)}
     // A clipped name slides to its tail on hover (CSS); measured here because names and widths change.
     onPointerEnter={event => { const el = event.currentTarget.querySelector('.layer-name'); el?.classList.toggle('is-long', el.scrollWidth > el.clientWidth); }}
@@ -55,9 +60,9 @@ const Row = memo(function Row({ doc, node, index, depth, hasChildren, expanded, 
     onClick={event => on.current.click(event, node.id, selected)}
     onKeyDown={event => on.current.key(event, index)}>
     <span className="layer-chevron" onClick={event => { event.stopPropagation(); if (hasChildren) on.current.toggle(node.id); }} onPointerDown={event => event.stopPropagation()} aria-hidden>
-      {hasChildren && (expanded ? <ChevronDown size={12} strokeWidth={2.5} /> : <ChevronRight size={12} strokeWidth={2.5} />)}
+      {hasChildren && <ChevronDown size={12} strokeWidth={2.5} />}
     </span>
-    <Icon size={16} strokeWidth={1.5} className="layer-icon" aria-hidden />
+    <Icon size={14} strokeWidth={1.5} className="layer-icon" aria-hidden />
     {renaming
       ? <Field className="field-inline layer-rename" aria-label="Name" defaultValue={node.name} autoFocus onFocus={event => event.currentTarget.select()}
           onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}
@@ -71,7 +76,8 @@ const Row = memo(function Row({ doc, node, index, depth, hasChildren, expanded, 
             const name = event.currentTarget.value.trim();
             if (name && name !== node.name) void run({ name: 'renameNodes', args: { ids: [node.id], name } });
           }} />
-      : <span className="layer-name" title={node.name} onDoubleClick={() => on.current.rename(node.id)}><span>{node.name}</span></span>}
+      : <span className="layer-name" title={node.name} onDoubleClick={() => on.current.rename(node.id)}><span>{artboard ? boardLabel(node.name, project) : node.name}</span></span>}
+    {width && !renaming && <span className="project-width">{width}</span>}
     <span className="layer-actions" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
       <IconButton tabIndex={-1} className={`layer-action${hidden ? ' is-set' : ''}`} icon={hidden ? EyeOff : Eye} label={hidden ? 'Show' : 'Hide'} aria-pressed={hidden} onClick={() => toggleHidden([node.id])} />
       <IconButton tabIndex={-1} className={`layer-action${locked ? ' is-set' : ''}`} icon={locked ? Lock : LockOpen} label={locked ? 'Unlock' : 'Lock'} aria-pressed={locked} onClick={() => toggleLocked([node.id])} />
@@ -80,14 +86,17 @@ const Row = memo(function Row({ doc, node, index, depth, hasChildren, expanded, 
     <span className="layer-trailing">
       {!!node.over?.length && <ResetRing tabIndex={-1} label="Reset changes" onPointerDown={event => event.stopPropagation()}
         onClick={event => { event.stopPropagation(); void run({ name: 'resetOverrides', args: { id: node.id } }); }} />}
-      <LiveGlyph state={status} size={16} label={actor} fallback={touched && <span className="mark-dot" role="img" aria-label="Changed" />} />
+      {status ? <Glyph state={status} size={16} label={actor} enter leaving={leaving} /> : touched && <span className="mark-dot" role="img" aria-label="Changed" />}
     </span>
   </div>;
 });
 
 export type RenameRequest = { id: string; consume: () => void };
-export function Layers({ doc, rev, page, selection, turn, rename }: { doc: Doc; rev: number; page: string; selection: string[]; turn: Turn | null; rename?: RenameRequest }) {
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+export function Layers({ project, doc, rev, page, selection, turn, turns = liveTurns(turn), rename }: { project?: string; doc: Doc; rev: number; page: string; selection: string[]; turn: Turn | null; turns?: Turn[]; rename?: RenameRequest }) {
+  const [expanded, setExpanded] = useState(() => {
+    const roots = project && childMap(doc, rev).get(page);
+    return new Set<string>(roots && roots.length === 1 ? [roots[0].id] : []);
+  });
   const [renaming, setRenaming] = useState<string | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
   const [menu, setMenu] = useState<DOMRect | null>(null);
@@ -98,13 +107,30 @@ export function Layers({ doc, rev, page, selection, turn, rename }: { doc: Doc; 
   const list = useRef<HTMLDivElement>(null);
   // doc is patched in place (client/state.ts), so rev is what marks a change to it.
   const kids = useMemo(() => childMap(doc), [doc, rev]);
-  const rows = useMemo(() => flattenLayers(doc, page, expanded, kids), [doc, page, expanded, kids]);
+  const [query, setQuery] = useState('');
+  // A token's uses (from the token editor) replace the name filter while they are for this document and page.
+  const tokenFilter = useTokenFilter();
+  const token = tokenFilter?.doc === doc && tokenFilter.page === page ? tokenFilter.token : null;
+  useEffect(() => {
+    if (!token) return;
+    if (list.current) list.current.scrollTop = 0;
+    setScrollTop(0);
+  }, [token]);
+  const filtered = !!token || !!query.trim();
+  const found = useMemo(() => token ? tokenUses(doc, page, token, kids) : filterLayers(doc, page, query, kids), [doc, page, query, kids, token]);
+  const matches = useMemo(() => new Set(found.matches), [found]);
+  const tree = useMemo(() => flattenLayers(doc, page, expanded, kids), [doc, page, expanded, kids]);
+  // While filtering, rows are the matches under their ancestors; the tree's own expansion is left as it was.
+  const rows = filtered ? found.rows : tree;
   const virtual = rows.length > VIRTUAL_THRESHOLD;
   const start = virtual ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN) : 0;
   const end = virtual ? Math.min(rows.length, Math.ceil((scrollTop + viewHeight) / ROW_HEIGHT) + OVERSCAN) : rows.length;
   const visible = virtual ? rows.slice(start, end) : rows;
   const anySelected = visible.some(row => selection.includes(row.node.id));
-  const touched = useDots(turn);
+  const own = useDots(turn), touched = turns.length > 1 ? Object.assign({}, ...turns.map(({ touched }) => touched), own) as Turn['touched'] : own;
+  // What a call names glows at least 600 ms (stepMarks), on the row that is open to show it, as the dots do.
+  const calls = useTurnMarks(turns, 'targets');
+  const named = Object.fromEntries(calls.shown.map(id => [id, '*' as const])), glows = dotRows(doc, page, named, expanded, kids);
   const dots = useMemo(() => dotRows(doc, page, touched, expanded, kids), [doc, page, touched, expanded, kids]);
 
   useEffect(() => {
@@ -149,11 +175,10 @@ export function Layers({ doc, rev, page, selection, turn, rename }: { doc: Doc; 
     return () => window.removeEventListener('chort:collapse-layers', collapse);
   }, []);
 
-  const toggle = (id: string) => { const next = new Set(expanded); if (!next.delete(id)) next.add(id); setExpanded(next); };
-  const live = turn?.state === 'running' ? turn : null;
+  const toggle = (id: string) => { if (filtered) return; const next = new Set(expanded); if (!next.delete(id)) next.add(id); setExpanded(next); };
 
   function down(event: React.PointerEvent, id: string) {
-    if (event.button !== 0 || renaming) return;
+    if (event.button !== 0 || renaming || filtered) return; // filtered rows are not siblings, so no drag reorder
     const ids = selection.includes(id) ? selection : [id];
     const startY = event.clientY;
     let target: Drop | null = null, dragging = false;
@@ -175,7 +200,7 @@ export function Layers({ doc, rev, page, selection, turn, rename }: { doc: Doc; 
     };
     const up = () => {
       stop();
-      if (dragging && target) void run({ name: 'moveNodes', args: { ids, parent: target.parent, before: target.before } });
+      if (dragging && target) void run({ name: 'moveNodes', args: { ids: inLayerOrder(doc, page, ids), parent: target.parent, before: target.before } });
     };
     const cancel = () => { target = null; stop(); };
     window.addEventListener('pointermove', move);
@@ -227,22 +252,42 @@ export function Layers({ doc, rev, page, selection, turn, rename }: { doc: Doc; 
     },
   };
 
-  return <div ref={list} className="layers" role="tree" aria-label="Layers"
+  const filter = (value: string) => {
+    setQuery(value);
+    if (list.current) list.current.scrollTop = 0;
+    setScrollTop(0);
+  };
+  // Enter: the first match, or the one after the selected match.
+  const revealMatch = () => {
+    const at = found.matches.indexOf(selection.at(-1) ?? '');
+    const id = found.matches[(at + 1) % found.matches.length];
+    select([id]);
+    reveal(id);
+  };
+
+  return <>
+  <LayerFilter value={query} count={found.matches.length} onChange={filter} onReveal={revealMatch}
+    onFocusResults={() => list.current?.querySelector<HTMLElement>('[data-row]')?.focus()}
+    token={token ? { name: token, short: token.slice(tokenPrefix(doc, token).length), lead: <TokenPreview type={tokenType(doc, token)} value={doc.tokens[token] ?? ''} tokens={doc.tokens} />, onClear: () => setTokenFilter(null) } : undefined} />
+  <div ref={list} className={`layers${filtered ? ' is-filtered' : ''}`} role="tree" aria-label="Layers"
     onScroll={virtual ? event => setScrollTop(event.currentTarget.scrollTop) : undefined}>
+    {filtered && !rows.length && <LayerFilterEmpty query={token ?? query} />}
     {virtual && start > 0 && <div style={{ height: start * ROW_HEIGHT }} aria-hidden />}
     {visible.map((row, offset) => {
       const index = start + offset;
       const { node } = row;
-      const writing = !doc.pages[node.parent] && !!live?.targets.includes(node.id);
+      const writing = glows.has(node.id) ? touchedWithin(doc, named, [node.id]) : [];
+      const caller = calls.by.get(writing.find(id => !calls.leaving.includes(id)) ?? writing[0]);
       const indicator = drop && drop.index === index && !drop.inside ? ' drop-before' : drop && drop.index === index + 1 && !drop.inside && !(rows[index + 1]) ? ' drop-after' : '';
       const selected = selection.includes(node.id);
       // Tab must always enter the tree: when no rendered row is selected the first rendered one takes the stop.
       const focusable = selected || (!anySelected && offset === 0);
-      return <Row key={node.id} doc={doc} rev={rev} node={node} index={index} depth={row.depth} hasChildren={row.hasChildren} expanded={row.expanded}
-        selected={selected} focusable={focusable} status={writing ? live!.status : null} actor={live?.actor.name}
-        touched={!writing && dots.has(node.id)} drop={`${drop?.inside && drop.parent === node.id ? ' drop-inside' : ''}${indicator}`} renaming={renaming === node.id} on={actions} />;
+      return <Row key={node.id} project={project} doc={doc} rev={rev} node={node} index={index} depth={row.depth} hasChildren={row.hasChildren} expanded={row.expanded}
+        selected={selected} focusable={focusable} status={caller?.status} leaving={writing.every(id => calls.leaving.includes(id))} actor={caller?.actor.name}
+        touched={dots.has(node.id)} drop={`${drop?.inside && drop.parent === node.id ? ' drop-inside' : ''}${indicator}`} renaming={renaming === node.id} match={filtered && matches.has(node.id)} on={actions} />;
     })}
     {virtual && end < rows.length && <div style={{ height: (rows.length - end) * ROW_HEIGHT }} aria-hidden />}
     {menu && selection.length > 0 && <NodeMenu anchor={menu} ids={selection} onClose={() => setMenu(null)} />}
-  </div>;
+  </div>
+  </>;
 }

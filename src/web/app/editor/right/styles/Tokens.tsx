@@ -11,7 +11,7 @@ export const tokensOf = (doc: Doc, kind: TokenType | `--${string}`) =>
 export const resolved = (doc: Doc, value: string) => { const alias = /^var\((--[\w-]+)\)$/.exec(value.trim())?.[1]; return formatNumber(alias && doc.tokens[alias] ? doc.tokens[alias] : value); };
 // What a bound field detaches to: the token's own value through one alias hop, '' when that is still a var().
 export const tokenLiteral = (doc: Doc, token: string) => { const value = doc.tokens[token] ?? '', alias = /^var\((--[\w-]+)\)$/.exec(value.trim())?.[1], own = alias ? doc.tokens[alias] ?? '' : value; return own.includes('var(') ? '' : own.trim(); };
-// The name as the Theme tab lists it: without the type's prefix (or the list's own prefix).
+// The name as the inspector lists it: without the type's prefix (or the list's own prefix).
 const chip = (doc: Doc, kind: string, token: string) => token.slice((kind.startsWith('--') && token.startsWith(kind) ? kind : tokenPrefix(doc, token)).length);
 
 // The token dropdown behind a number field: NumberField props to open it, and the popup to render next to the field.

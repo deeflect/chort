@@ -5,11 +5,14 @@
     "moduleResolution": "NodeNext",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "noEmit": true,
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
+    "resolveJsonModule": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["src", "tests", "site", "site/.astro/types.d.ts", "vite.config.ts"]
+  "include": ["src", "tests", "design/system", "site", "site/.astro/types.d.ts", "vite.config.ts"]
 }

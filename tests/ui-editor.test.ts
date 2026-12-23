@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Doc, Node, Turn } from '../src/shared/types.ts';
-import { changedDots, childMap, childrenOf, createdRoots, dotRows, touchedWithin, footerState, pageColor, copyableStyles, DEFAULT_PREFS, dropTarget, filterShortcuts, fit, flattenLayers, groupPlan, hitPath, isLocked, landCamera, layerRange, nudgeStep, nudgeValue, opacityDigit, opacityKey, readPrefs, setDocRev, SHORTCUTS, pasteStylesUpdate, pasteTarget, replaceOps, resize, roundPlacement, shouldFollow, single, sizeStep, stepMarks, styleObject, textStyleOf, ungroupPlan, wheelZooms, zKey, zOrder, zoomAt } from '../src/web/app/editor/logic.ts';
+import { stepIssue, type CheckRun } from '../src/web/app/editor/boardChecks.ts';
+import { changedDots, childMap, childrenOf, createdRoots, dotRows, touchedWithin, footerState, pageColor, copyableStyles, DEFAULT_PREFS, dropTarget, filterShortcuts, fit, flattenLayers, groupPlan, hitPath, inLayerOrder, isLocked, landCamera, layerRange, nudgeStep, nudgeValue, opacityDigit, opacityKey, readPrefs, setDocRev, SHORTCUTS, pasteStylesUpdate, pasteTarget, replaceOps, resize, roundPlacement, shouldFollow, single, sizeStep, stepMarks, styleObject, textStyleOf, ungroupPlan, wheelZooms, zKey, zOrder, zoomAt } from '../src/web/app/editor/logic.ts';
 import { placeNextBoard, tidyBoards } from '../src/shared/layout.ts';
 import { penBack, penDown, penMove, penNode } from '../src/web/app/editor/pen.tsx';
 import { holdStatus } from '../src/web/app/ui/glyph/hold.ts';
@@ -181,6 +182,8 @@ describe('layers', () => {
     expect(layerRange(rows, 'mobile', 'hero')).toEqual(['hero', 'footer', 'mobile']);
     expect(layerRange(rows, 'title', 'hero')).toEqual(['hero']);
     expect(layerRange(rows, null, 'nav')).toEqual(['nav']);
+    // A drag moves layers in list order, whatever order they were picked in.
+    expect(inLayerOrder(doc, 'p', ['footer', 'title', 'nav'])).toEqual(['nav', 'title', 'footer']);
   });
 
   it('computes drop targets and refuses drops into the dragged subtree', () => {
@@ -451,7 +454,7 @@ describe('live state', () => {
   it('says the held status while running and shows the end for 5 s, never for an old turn', () => {
     const base = { turn: turn(), status: 'drawing' as const, noAgent: false, now: at };
     expect(footerState(base)).toEqual({ glyph: 'drawing', word: 'Drawing' });
-    expect(footerState({ ...base, status: 'waiting' })).toEqual({ glyph: 'waiting', word: 'Waiting' });
+    expect(footerState({ ...base, status: 'waiting' })).toEqual({ glyph: 'waiting', word: 'Thinking' });
     // Done's ended.at is the last call, ~30 s before idle: shown from when the end was seen.
     expect(footerState({ ...base, turn: done, now: at + 31_000, endSeenAt: at + 30_000 })).toEqual({ glyph: 'done', word: 'Done · 2 changed' });
     expect(footerState({ ...base, turn: done, now: at + 36_000, endSeenAt: at + 30_000 })).toEqual({ glyph: 'idle', word: 'Idle' });
@@ -587,4 +590,65 @@ describe('editor state isolation and sidebar agent controls', () => {
     expect(layersHtml).toContain('aria-expanded="false"');
     expect(layersHtml).not.toContain('>hero<');
   });
+
+  it('drops what does not apply from the layer menu, with the submenus and separators it leaves empty', async () => {
+    stubBrowserGlobals();
+    const { applicable } = await import('../src/web/app/editor/NodeMenu.tsx');
+    const off = { label: 'Off', disabled: true };
+    expect(applicable(['separator', off, 'separator', { label: 'Copy' }, 'separator', off, 'separator', { label: 'Arrange', submenu: [off] },
+      { label: 'Group', submenu: [off, 'separator', { label: 'Ungroup' }] }, 'separator', off]))
+      .toEqual([{ label: 'Copy' }, 'separator', { label: 'Group', submenu: [{ label: 'Ungroup' }] }]);
+  });
+
+  it('lists the pages, then the linked Code flows and System, in the location menu, and shows the live pill only while an agent runs', async () => {
+    stubBrowserGlobals();
+    const { LiveStatusView } = await import('../src/web/app/editor/Review.tsx');
+    const { projectLocationItems } = await import('../src/web/app/LocationPill.tsx');
+    type Items = ReturnType<typeof projectLocationItems>;
+    const labels = (items: Items) => items.map(item => item === 'separator' ? '—' : item.label);
+    const checked = (items: Items) => items.flatMap(item => item !== 'separator' && 'checked' in item && item.checked ? [item.label] : []);
+    expect(labels(projectLocationItems({ draftDoc: doc, activeDraftPage: 'p' }))).toEqual(['Pages', 'Page']);
+    const twoPages = { ...doc, pages: { ...doc.pages, q: { id: 'q', name: 'Second', order: 'b', background: '' } } } as Doc;
+    const picked: string[] = [];
+    const items = projectLocationItems({ draftDoc: twoPages, activeDraftPage: 'p', onSelectDraftPage: id => picked.push(id) });
+    expect(labels(items)).toEqual(['Pages', 'Page', 'Second']);
+    expect(checked(items)).toEqual(['Page']);
+    const second = items[2];
+    if (second === 'separator' || 'content' in second) throw new Error('expected a page row');
+    second.onSelect?.();
+    expect(picked).toEqual(['q']);
+
+    const flows: [string, number][] = [['Checkout', 3], ['Account', 1]];
+    const code = projectLocationItems({ codeFlows: flows, activeCodeFlow: 'Account' });
+    expect(labels(code)).toEqual(['Code', 'All flows', 'Checkout', 'Account', 'System']);
+    expect(checked(code)).toEqual(['Account']);
+    expect(checked(projectLocationItems({ codeFlows: flows, activeCodeFlow: 'system' }))).toEqual(['System']);
+    expect(labels(projectLocationItems({ codeFlows: [['Checkout', 3]] }))).toEqual(['Code', 'Checkout', 'System']);
+
+    const marked = (turn: Turn) => projectLocationItems({ draftDoc: twoPages, activeDraftPage: 'p', turn }).flatMap(item => item !== 'separator' && 'preview' in item && item.preview ? [item.label] : []);
+    const onQ = { id: 't', file: 'f', actor: { kind: 'agent', id: 'a', name: 'Agent' }, startedAt: '', state: 'running', status: 'drawing', artboards: [], targets: ['q'], touched: {} } as Turn;
+    expect(marked(onQ)).toEqual(['Second']);
+    expect(marked({ ...onQ, state: 'idle' })).toEqual([]);
+
+    const turn: Turn = {
+      id: 't2', file: 'demo.chort', state: 'running', status: 'checking', actor: { kind: 'agent', id: 'claude-code', name: 'Claude' },
+      startedAt: new Date(Date.now() - 8000).toISOString(), artboards: ['home'], targets: ['hero'], touched: {},
+    };
+    const live = renderToStaticMarkup(createElement(LiveStatusView, { file: 'demo.chort', doc, turn }));
+    expect(live).toContain('Checking · hero');
+    expect(live).toContain('aria-label="Checking: hero"');
+    expect(live).toMatch(/live-timer">0:0[89]</);
+    expect(live).toContain('aria-label="Stop Claude"');
+    expect(renderToStaticMarkup(createElement(LiveStatusView, { file: 'demo.chort', doc, turn: null }))).toBe('');
+    const ended: Turn = { ...turn, state: 'idle', ended: { at: new Date().toISOString(), by: 'done' } };
+    expect(renderToStaticMarkup(createElement(LiveStatusView, { file: 'demo.chort', doc, turn: ended }))).toBe('');
+  });
+});
+
+it('steps through check findings past layers that were deleted since', () => {
+  const run = { issues: ['a', 'gone', 'c'].map(nodeId => ({ nodeId })), current: 0, last: 0 } as CheckRun, exists = (id: string) => id !== 'gone';
+  expect(stepIssue(run, 1, exists)).toBe(2);
+  expect(stepIssue({ ...run, current: 2 }, -1, exists)).toBe(0);
+  expect(stepIssue({ ...run, current: 2 }, 1, exists)).toBe(0);
+  expect(stepIssue(run, 1, () => false)).toBe(0);
 });

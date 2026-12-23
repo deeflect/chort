@@ -323,3 +323,80 @@ it('relays DOM outlines, literal vs dynamic double-clicks and repeated-instance 
     await new Promise<void>((r) => server.close(() => r()));
   }
 }, 30000);
+
+it('stays quiet on an idle selection, reports a page that never rests, holds h-screen elements and lands a state sent before the first render', async () => {
+  const pages: Record<string, string> = {
+    '/__board/token': '<style>:root{--ink:#123456}body{color:var(--ink)}</style><body><p data-chort-src="T.tsx:1:1">Text</p>',
+    '/__element/tall': '<style>html,body{margin:0}#root{min-height:100vh;display:grid;padding:20px;box-sizing:border-box}</style><body><div id="root"></div>',
+  };
+  const server = createServer((req, res) => {
+    const base = 'http://' + req.headers.host, url = new URL(req.url!, base), path = url.pathname;
+    res.setHeader('content-type', 'text/html');
+    if (path === '/code-frame') res.end('<body style="margin:0"><script>(' + mountFrame.toString() + ')()</script>');
+    else if (pages[path]) res.end(pages[path] + '<script>(' + boardBridge.toString() + ')(' + JSON.stringify(base) + ',' + JSON.stringify(url.searchParams.get('mountId') || 'board') + ')</script>');
+    else res.end('<body><script>window.messages=[];addEventListener("message",e=>messages.push(e.data))</script><iframe style="border:0;width:400px;height:200px" src="/code-frame?file=T.chort-code&mountId=board&url=' +
+      encodeURIComponent(base + '/' + path.slice(1).replace('-', '/')) + '"></iframe>');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const browser = await launchBrowser();
+  type Sent = { type: string; scrollHeight?: number; frame?: number };
+  const open = async (kind: string) => {
+    const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port, page = await browser.newPage();
+    await page.goto(base + '/__' + kind);
+    await page.waitForFunction(() => Reflect.get(window, 'messages').some((m: { type: string }) => m.type === 'outline'));
+    const frame = await page.waitForFrame((f) => f.url().startsWith(base + '/__' + kind.replace('-', '/')));
+    return { page, frame, count: (type: string) => page.evaluate((t) => Reflect.get(window, 'messages').filter((m: { type: string }) => m.type === t).length, type),
+      messages: () => page.evaluate(() => Reflect.get(window, 'messages') as Sent[]),
+      post: (m: object) => page.evaluate((m) => document.querySelector('iframe')!.contentWindow!.postMessage({ mountId: 'board', ...m }, location.origin), m) };
+  };
+  const rest = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const board = await open('board-token');
+    await board.post({ type: 'anchors', nodes: [{ source: 'T.tsx:1:1', instanceHint: 0 }] });
+    await board.post({ type: 'select', source: 'T.tsx:1:1', instanceHint: 0 });
+    await rest(300);
+    const before = [await board.count('inspect'), await board.count('positions')];
+    await rest(600);
+    expect([await board.count('inspect'), await board.count('positions')]).toEqual(before); // the token probe no longer triggers the next inspect
+    // Class changes every 30 ms never leave 80 quiet ms; the outline still arrives.
+    await board.frame.evaluate(() => {
+      let n = 0;
+      setInterval(() => { document.body.className = 'n' + n++; }, 30);
+      document.body.insertAdjacentHTML('beforeend', '<b data-chort-src="T.tsx:2:1">New</b>');
+    });
+    await board.page.waitForFunction(() => Reflect.get(window, 'messages').some((m: { type: string; nodes?: unknown[] }) => m.type === 'outline' && m.nodes?.length === 2), { timeout: 3000 });
+
+    const element = await open('element-tall');
+    await element.post({ type: 'state', state: 'hover', scope: 'stage' });
+    await rest(50);
+    await element.frame.evaluate(() => { document.getElementById('root')!.innerHTML = '<button data-chort-src="E.tsx:1:1" style="height:100vh">Go</button>'; });
+    await element.frame.waitForFunction(() => document.querySelector('button')?.getAttribute('data-chort-state') === 'hover');
+    // The host gives the frame every height it reports, as the card does.
+    for (let i = 0; i < 6; i++) {
+      await rest(150);
+      const last = (await element.messages()).filter((m) => m.type === 'metrics').at(-1)!;
+      await element.page.evaluate((h) => { document.querySelector('iframe')!.style.height = h + 'px'; }, last.scrollHeight!);
+    }
+    expect((await element.messages()).filter((m) => m.type === 'metrics').at(-1)).toMatchObject({ scrollHeight: 240, frame: 240 });
+
+    // A specimen requested before a React board mounts into #root waits for the instance instead of showing "No rendered instance".
+    const asyncPage = await browser.newPage();
+    const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+    await asyncPage.goto(base + '/__board-token');
+    await asyncPage.evaluate((src: string) => {
+      const f = document.createElement('iframe');
+      f.id = 'spec';
+      f.src = src;
+      document.body.append(f);
+    }, '/code-frame?file=T.chort-code&mountId=spec&url=' + encodeURIComponent(base + '/__element/tall') + '&specimen=' + encodeURIComponent('E.tsx:1:1') + '&instance=0');
+    const asyncFrame = await asyncPage.waitForFrame((f) => f.url().startsWith(base + '/__element/tall'));
+    await rest(100);
+    await asyncFrame.evaluate(() => { document.getElementById('root')!.innerHTML = '<button data-chort-src="E.tsx:1:1">Async button</button>'; });
+    await asyncFrame.waitForSelector('[data-chort-specimen]');
+    await asyncPage.waitForFunction(() => Reflect.get(window, 'messages').some((m: { type: string; mountId?: string }) => m.mountId === 'spec' && m.type === 'inspect'));
+    expect(await asyncFrame.$eval('[data-chort-specimen]', (el) => el.textContent)).toBe('Async button');
+  } finally {
+    await browser.close();
+    await new Promise((r) => server.close(r));
+  }
+}, 30_000);

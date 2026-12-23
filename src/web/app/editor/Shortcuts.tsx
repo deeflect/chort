@@ -3,6 +3,7 @@ import { Search, X } from 'lucide-react';
 import { Field, IconButton, Keycap } from '../ui/controls.tsx';
 import { Dialog } from '../ui/Dialog.tsx';
 import { filterShortcuts, SHORTCUTS, type ShortcutGroup } from './logic.ts';
+import './Shortcuts.css';
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const keyLabel = (keys: string) => MAC ? keys : keys.replace('⌘', 'Ctrl ');
@@ -12,7 +13,7 @@ export function Shortcuts({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const groups = filterShortcuts(SHORTCUTS, query);
   const filtered = !!query.trim();
-  return <Dialog label="Keyboard shortcuts" className={`shortcuts${filtered ? ' is-filtered' : ''}`} onClose={onClose}>
+  return <Dialog label="Keyboard shortcuts" size="md" className={`shortcuts${filtered ? ' is-filtered' : ''}`} onClose={onClose}>
     <div className="shortcuts-head">
       {!filtered && <h2 className="shortcuts-title">Keyboard shortcuts</h2>}
       <Field icon={Search} className="shortcuts-search" type="search" placeholder="Search" aria-label="Search shortcuts" autoFocus value={query} onChange={event => setQuery(event.target.value)} />

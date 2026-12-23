@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { FileInfo } from '../src/shared/types.ts';
-import { closeTabsPlan, relativeTime, tabScrollMetrics, visibleFiles } from '../src/web/app/logic.ts';
+import { closeTabsPlan, projectTabs, relativeTime, tabScrollMetrics, visibleFiles } from '../src/web/app/logic.ts';
 
 const now = new Date(2026, 10, 14, 15, 0);
 const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
@@ -32,6 +32,13 @@ describe('visibleFiles', () => {
     expect(visibleFiles(files, 'archive', '').map(f => f.name)).toEqual(['Old']);
     expect(visibleFiles(files, 'recents', 'zzz')).toEqual([]);
   });
+  it('shows a linked Draft and Code as one item that sorts and searches by either side', () => {
+    const draft = file('Layout', ago(100)), code: FileInfo = { ...file('App', ago(9e6)), kind: 'code', file: 'App.chort-code', draftFile: draft.file };
+    const items = visibleFiles([...files, code, draft], 'recents', '');
+    expect(items.map(f => f.name)).toEqual(['App', 'alpha', 'Charlie', 'Bravo']);
+    expect(items[0].draft).toEqual(draft);
+    expect(visibleFiles([...files, code, draft], 'all', 'layout').map(f => f.file)).toEqual([code.file]);
+  });
 });
 
 describe('tabScrollMetrics', () => {
@@ -42,6 +49,26 @@ describe('tabScrollMetrics', () => {
     expect(tabScrollMetrics(0, 500, 1000)).toEqual({ overflow: true, canLeft: false, canRight: true, thumbWidth: 50, thumbLeft: 0 });
     expect(tabScrollMetrics(250, 500, 1000)).toEqual({ overflow: true, canLeft: true, canRight: true, thumbWidth: 50, thumbLeft: 25 });
     expect(tabScrollMetrics(500, 500, 1000)).toEqual({ overflow: true, canLeft: true, canRight: false, thumbWidth: 50, thumbLeft: 50 });
+  });
+});
+
+describe('linked project tabs', () => {
+  const draft = file('Layout', ago(0));
+  const code: FileInfo = { ...file('App', ago(0)), kind: 'code', file: 'App.chort-code', draftFile: draft.file };
+  const other = { ...code, file: 'Other.chort-code', draftFile: undefined };
+  const tabs = [draft.file, other.file, code.file];
+
+  it('preserves the first slot, the active editor and the separate standalone project', () => {
+    const groups = projectTabs(tabs, code.file, [draft, code, other]);
+    expect(groups.map(t => t.file)).toEqual([code.file, other.file]);
+    expect(groups[0].members).toEqual([draft.file, code.file]);
+    expect(projectTabs([code.file], null, [draft, code])[0].link).toEqual({ draft: draft.file, code: code.file });
+  });
+
+  it('never guesses a link from matching names, a missing source or competing projects', () => {
+    for (const files of [[code, other], [{ ...draft, archived: true }, code, other], [draft, code, { ...other, draftFile: draft.file }]]) {
+      expect(projectTabs(tabs, null, files).map(t => t.file)).toEqual(tabs);
+    }
   });
 });
 
@@ -178,7 +205,7 @@ describe('General updates, Onboarding inline errors, agent status & Home folders
 
   it('derives folders from file parent paths and exposes Export JSON in file menu', async () => {
     stubDom();
-    const { foldersOf, menuItems } = await import('../src/web/app/home/Home.tsx');
+    const { emptyHome, foldersOf, menuItems } = await import('../src/web/app/home/Home.tsx');
     const items: FileInfo[] = [
       { ...file('One', ago(1000)), parent: 'Marketing/Q4' },
       { ...file('Two', ago(1000)), parent: 'Product' },
@@ -188,6 +215,20 @@ describe('General updates, Onboarding inline errors, agent status & Home folders
     const menu = menuItems(items[0], () => {});
     const exportItem = menu.find(item => item !== 'separator' && item.label === 'Export JSON');
     expect(exportItem && exportItem !== 'separator' && !('content' in exportItem) && !exportItem.disabled).toBe(true);
+    const none = { query: '', folder: false, archive: false, agents: true };
+    expect([{ query: 'x', folder: true }, { folder: true }, { archive: true, agents: false }, {}, { agents: false }].map(state => emptyHome({ ...none, ...state }).title))
+      .toEqual(['No matches', 'Folder is empty', 'Archive is empty', 'No files yet', 'No agent connected']);
+    const move = menuItems(items[0], () => {}, undefined, ['Marketing/Q4', 'Product']).find(item => item !== 'separator' && item.label === 'Move to folder');
+    if (!move || move === 'separator' || 'content' in move) throw Error('Expected the folder submenu');
+    expect(move.submenu?.flatMap(item => item === 'separator' || 'content' in item ? [] : [[item.label, item.checked]])).toEqual([['No folder', false], ['Marketing/Q4', true], ['Product', false]]);
+    expect(menu.some(item => item !== 'separator' && item.label === 'Move to folder')).toBe(false);
+    // The file menu offers the three named handoffs and carries the chosen one; nothing sends a whole page from here.
+    const chosen: string[] = [];
+    const code = menuItems(items[0], () => {}, (picked, intent) => chosen.push(`${picked.name}:${intent}`)).find(item => item !== 'separator' && item.label === 'Code');
+    if (!code || code === 'separator' || 'content' in code) throw Error('Expected the Code submenu');
+    expect(code.submenu?.map(item => item !== 'separator' && item.label)).toEqual(['Create from draft…', 'Comment on existing screen…', 'Open implementation']);
+    for (const item of code.submenu ?? []) if (item !== 'separator' && !('content' in item)) item.onSelect?.();
+    expect(chosen).toEqual(['One:implement', 'One:suggest', 'One:open']);
   });
 
   it('gates the one-time star prompt on onboarding + usage and exposes maker/GitHub links in About', async () => {

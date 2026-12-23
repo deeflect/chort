@@ -7,7 +7,9 @@
 // Structure inside an instance is fixed: edit the main or detach the instance. Copying a main makes an instance (cloneTree).
 // syncComponents runs once per commit on the same draft, after the operation: guard, mark overrides, strip invalid links,
 // mirror the affected instances (cascading through nested mains), then report touched nodes and notices.
-import type { DisabledStyle, Doc, Node, NodeId, Notice, Style } from '../../shared/types.ts';
+import type { ComponentNotice, DisabledStyle, Doc, Node, NodeId, Style } from '../../shared/types.ts';
+import type { Box } from '../../shared/worker.ts';
+import { authoredPx } from '../../shared/layout.ts';
 import type { NewNode, Operation } from '../../shared/ops.ts';
 import type { OpResult } from './ops.ts';
 import { mainOf, shownState, stateStyles } from '../../shared/states.ts';
@@ -16,6 +18,7 @@ import { childrenIndex } from './order.ts';
 export const ROOT_LOCAL = new Set(['position', 'left', 'top', 'right', 'bottom', 'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height', 'flex', 'flex-grow', 'flex-shrink', 'flex-basis', 'align-self', 'justify-self', 'grid-column', 'grid-row', 'grid-area', 'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'z-index', 'rotate', 'translate']);
 const FIELDS = ['tag', 'text', 'svg', 'src', 'alt', 'inputType', 'placeholder', 'video', 'shader', 'off', 'theme'] as const;
 const MAX_ROUNDS = 64;
+export type Boxes = Record<NodeId, Box | null>;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const field = (value: unknown) => Array.isArray(value) && !value.length ? undefined : value; // an empty off list is no off list
 const plain = <T>(value: T): T => value === undefined ? value : JSON.parse(JSON.stringify(value));
@@ -57,8 +60,35 @@ export function cloneTree(doc: Doc, id: NodeId, meta = false, ofMain = false, in
     children: [...(index.get(id) ?? [])].sort(byOrder).map(child => cloneTree(doc, child.id, meta, main, index, sources)) };
 }
 
+// Moves the threads of nodes about to be removed to the nearest layer that stays (or `to`), or to the page, so a redraw never drops them.
+// Call it before the nodes are deleted. Measured boxes keep the pin where it was drawn; without them the authored left / top have to do.
+export function reanchor(doc: Doc, removed: ReadonlySet<NodeId>, result: OpResult, measured?: Boxes, to?: NodeId): void {
+  for (const comment of Object.values(doc.comments)) {
+    if (!removed.has(comment.nodeId)) continue;
+    let at = comment.nodeId, x = 0, y = 0;
+    while (to === undefined ? removed.has(at) : at !== to) {
+      const { styles, parent } = doc.nodes[at];
+      x += authoredPx(styles, 'left') ?? 0; y += authoredPx(styles, 'top') ?? 0;
+      at = parent;
+    }
+    const from = measured?.[comment.nodeId], box = Object.hasOwn(doc.pages, at) ? { x: 0, y: 0 } : measured?.[at];
+    if (from && box) { x = from.x - box.x; y = from.y - box.y; }
+    const shift = <T extends { x: number; y: number }>(point: T): T => ({ ...point, x: Math.round(point.x + x), y: Math.round(point.y + y) });
+    comment.nodeId = at;
+    comment.offset = shift(comment.offset);
+    if (comment.region) comment.region = shift(comment.region);
+    noteReanchored(result, comment.id, at);
+  }
+}
+export function noteReanchored(result: OpResult, id: string, nodeId: NodeId): void {
+  let notice = result.notices?.find(item => item.kind === 'commentsReanchored');
+  if (!notice) (result.notices ??= []).push(notice = { kind: 'commentsReanchored', comments: [] });
+  const known = notice.comments.find(item => item.id === id);
+  if (known) known.nodeId = nodeId; else notice.comments.push({ id, nodeId });
+}
+
 // Makes the instance under rootId match its main. Idempotent; writes only what differs. Returns the removed instance layers whose removal deleted overrides.
-export function mirror(doc: Doc, rootId: NodeId, kids: Map<string, Set<string>>, changed: Set<string>, overridden = new Set<string>()): NodeId[] {
+export function mirror(doc: Doc, rootId: NodeId, kids: Map<string, Set<string>>, changed: Set<string>, overridden = new Set<string>(), result: OpResult = { touched: {}, created: [] }, measured?: Boxes): NodeId[] {
   const root = doc.nodes[rootId], main = doc.nodes[root.source!];
   const instance = subtree(kids, rootId);
   const bySource = new Map<string, string>();
@@ -84,13 +114,14 @@ export function mirror(doc: Doc, rootId: NodeId, kids: Map<string, Set<string>>,
   const lost: NodeId[] = [];
   for (const id of instance) if (!keep.has(id) && doc.nodes[id]) {
     changed.add(doc.nodes[id].parent);
-    for (const gone of subtree(kids, id)) {
+    const removed = subtree(kids, id);
+    reanchor(doc, new Set(removed), result, measured);
+    for (const gone of removed) {
       if ((doc.nodes[gone].over?.length || overridden.has(gone)) && !lost.includes(id)) lost.push(id);
       kids.get(doc.nodes[gone].parent)?.delete(gone); kids.delete(gone);
       delete doc.nodes[gone]; changed.add(gone);
     }
   }
-  if (instance.some(id => !doc.nodes[id])) for (const [id, comment] of Object.entries(doc.comments)) if (!doc.nodes[comment.nodeId] && !doc.pages[comment.nodeId]) delete doc.comments[id];
   return lost;
 
   function sync(node: Node, from: Node, top: boolean) {
@@ -116,8 +147,8 @@ export function mirror(doc: Doc, rootId: NodeId, kids: Map<string, Set<string>>,
   }
 }
 
-export function syncComponents(base: Doc, draft: Doc, op: Operation, result: OpResult): void {
-  const linkedAt = (node?: Node) => !!node && (node.component === true || node.source !== undefined || node.states !== undefined || node.state !== undefined);
+export function syncComponents(base: Doc, draft: Doc, op: Operation, result: OpResult, measured?: Boxes): void {
+  const linkedAt = (node?: Node) => !!node && (node.component === true || node.source !== undefined || node.states !== undefined || node.state !== undefined || node.propertyName !== undefined);
   const ids = [...new Set([...Object.keys(result.touched), ...result.created])];
   if (!Object.values(base.nodes).some(linkedAt) && !ids.some(id => linkedAt(draft.nodes[id]))) return;
   const restore = op.name === 'restoreCheckpoint';
@@ -171,14 +202,14 @@ export function syncComponents(base: Doc, draft: Doc, op: Operation, result: OpR
 
   // 3. Normalise: strip links that no longer hold, top-down (a stripped parent strips its children), baking the state each layer showed.
   // Then drop a pick on a node that is no longer an instance, and states outside any main or copy. One walk over the nodes; each stray state adds an ancestor and a source-chain walk.
-  const notices: Notice[] = [];
-  const count = (kind: Notice['kind'], main: string, roots: string[], layers?: string[]) => { if (roots.length) notices.push({ kind, component: main, name: name(main), instances: roots.length, roots, ...(layers ? { layers } : {}) }); };
+  const notices: ComponentNotice[] = [];
+  const count = (kind: ComponentNotice['kind'], main: string, roots: string[], layers?: string[]) => { if (roots.length) notices.push({ kind, component: main, name: name(main), instances: roots.length, roots, ...(layers ? { layers } : {}) }); };
   const memo = new Map<string, boolean>(), detached = new Map<string, string[]>();
   const all = Object.values(draft.nodes);
   const overridden = new Set(all.filter(node => node.over?.length).map(node => node.id)); // before normalising strips the copies of deleted main layers
   const strip: Node[] = [], stray: Node[] = [];
   for (const node of all) {
-    if (node.state !== undefined || node.states !== undefined) stray.push(node);
+    if (node.state !== undefined || node.states !== undefined || node.propertyName !== undefined) stray.push(node);
     if (node.source !== undefined || node.over !== undefined) if (!linked(draft, node, memo)) strip.push(node);
   }
   const shown = new Map(strip.map(node => [node.id, shownState(base.nodes[node.id] ? base.nodes : draft.nodes, node.id)])); // the main may be gone from the draft
@@ -187,10 +218,23 @@ export function syncComponents(base: Doc, draft: Doc, op: Operation, result: OpR
     if (before && isRoot(base, before) && !draft.nodes[before.source!]?.component) (detached.get(before.source!) ?? detached.set(before.source!, []).get(before.source!)!).push(node.id);
     unlink(node, shown.get(node.id)); mark(node.id);
   }
+  // A layer that arrives in a main already using its property name takes the next free one; the layer that was there keeps it.
+  const named: { node: Node; main: string; stays: boolean }[] = [];
+  const stayed = (node: Node, main: string) => { let at: Node | undefined = base.nodes[node.id]; if (at?.propertyName !== node.propertyName) return false; while (at && !at.component) at = base.nodes[at.parent]; return at?.id === main; };
   for (const node of stray) {
     if (node.state !== undefined && !mainOf(draft.nodes, node)) { delete node.state; const over = node.over?.filter(key => key !== '@state'); if (over?.length) node.over = over; else delete node.over; mark(node.id); }
     let main: Node | undefined = node; while (main && !main.component) main = draft.nodes[main.parent];
+    if (node.propertyName && (!main || node.source || (node.type !== 'text' && node.type !== 'svg'))) { delete node.propertyName; mark(node.id); }
+    else if (node.propertyName) named.push({ node, main: main!.id, stays: stayed(node, main!.id) });
     if (node.states !== undefined && node.source === undefined && !main) { delete node.states; mark(node.id); }
+  }
+  const taken = new Map<string, Set<string>>();
+  for (const { node, main } of named.sort((a, b) => Number(b.stays) - Number(a.stays))) {
+    const names = taken.get(main) ?? taken.set(main, new Set()).get(main)!;
+    let name = node.propertyName!;
+    for (let n = 2; names.has(name.toLowerCase()); n++) name = `${node.propertyName!.slice(0, 90)} ${n}`;
+    if (name !== node.propertyName) { node.propertyName = name; mark(node.id); }
+    names.add(name.toLowerCase());
   }
   for (const [main, roots] of detached) count('instancesDetached', main, roots);
 
@@ -221,7 +265,7 @@ export function syncComponents(base: Doc, draft: Doc, op: Operation, result: OpR
       const node = draft.nodes[root];
       if (!node || !isRoot(draft, node)) continue;
       const before = step.size, main = node.source!;
-      const gone = mirror(draft, root, kids, step, overridden);
+      const gone = mirror(draft, root, kids, step, overridden, result, measured);
       if (gone.length) { (lost.get(main) ?? lost.set(main, new Set()).get(main)!).add(root); for (const copy of gone) (layers.get(main) ?? layers.set(main, new Set()).get(main)!).add(name(base.nodes[copy]?.source ?? copy)); } // normalising stripped the copy's source
       if (step.size > before && base.nodes[root]) (updated.get(main) ?? updated.set(main, new Set()).get(main)!).add(root);
     }

@@ -27,8 +27,13 @@ function parts(input: string, separator: string): string[] {
 const CSS_URL = /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi;
 
 export function safeCssValue(value: string, allowFragment = false, allowDataImage = false): boolean {
-  const decoded = value.replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16))).replace(/\\([^\n])/g, '$1');
-  if (/expression\s*\(|@import|javascript\s*:/i.test(decoded)) return false;
+  let badEscape = false;
+  const decoded = value.replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex: string) => {
+    const code = parseInt(hex, 16);
+    if (!Number.isFinite(code) || code > 0x10FFFF) { badEscape = true; return ''; }
+    return String.fromCodePoint(code);
+  }).replace(/\\([^\n])/g, '$1');
+  if (badEscape || /expression\s*\(|@import|javascript\s*:/i.test(decoded)) return false;
   const urls = [...decoded.matchAll(CSS_URL)];
   if ((decoded.match(/url\s*\(/gi)?.length ?? 0) !== urls.length) return false;
   return urls.every((m) => {
@@ -142,7 +147,7 @@ export function normalize(html: string, target: NormalizeTarget): Normalized {
     }
     if (tag === 'input') return { id, type: 'text', name: named || 'Input', tag, styles, inputType: element.getAttribute('type') || 'text', ...(element.hasAttribute('placeholder') ? { placeholder: element.getAttribute('placeholder') ?? '' } : {}) };
     const layoutItems = /^(?:inline-)?(?:flex|grid)$/.test((element as HTMLElement).style.display);
-    const hasBlock = layoutItems || Array.from(element.children).some(child => !INLINE.has(child.tagName.toLowerCase()));
+    const hasBlock = layoutItems || Array.from(element.children).some(child => !INLINE.has(child.tagName.toLowerCase()) || child.hasAttribute('layer-name') || child.hasAttribute('data-name'));
     // An element with nothing in it is a shape (dot, divider, spacer), not a text: it falls through to an empty frame.
     const shaderAttr = element.getAttribute('data-shader');
     const shader = shaderAttr === null ? null : parseShader(shaderAttr);
@@ -158,7 +163,7 @@ export function normalize(html: string, target: NormalizeTarget): Normalized {
     for (const child of Array.from(parent.childNodes)) {
       if (child.nodeType === Node.TEXT_NODE) { inline += (child.textContent ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); continue; }
       if (!(child instanceof Element)) continue;
-      if (INLINE.has(child.tagName.toLowerCase()) && !inlineItems) { inline += child.outerHTML; continue; }
+      if (INLINE.has(child.tagName.toLowerCase()) && !inlineItems && !child.hasAttribute('layer-name') && !child.hasAttribute('data-name')) { inline += child.outerHTML; continue; }
       flush();
       const converted = convert(child);
       if (converted) result.push(converted);
@@ -167,6 +172,5 @@ export function normalize(html: string, target: NormalizeTarget): Normalized {
     return result;
   };
   const nodes = convertChildren(template.content);
-  if (target.mode === 'replace' && nodes.length !== 1) warnings.push('replace expects exactly one root element');
   return { nodes, ignoredStyles, warnings };
 }

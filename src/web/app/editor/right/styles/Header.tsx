@@ -18,7 +18,7 @@ const ALIGN = [
 
 export function Align(ctx: Ctx) {
   return <section className="ins-section" aria-label="Align">
-    <div className="ins-body ins-align-row" style={{ paddingTop: 12, justifyContent: 'space-between' }}>
+    <div className="ins-body ins-align-row" style={{ paddingTop: 'var(--spacing-3)', justifyContent: 'space-between' }}>
       {ALIGN.map(item => <Tooltip key={item.dir} label={item.label}>
         <IconButton icon={item.icon} label={item.label} onClick={() => apply(() => align(item.dir, ctx.nodes, ctx.facts))} />
       </Tooltip>)}

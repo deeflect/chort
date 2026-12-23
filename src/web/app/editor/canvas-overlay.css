@@ -1,0 +1,109 @@
+/* Screen-space canvas marks: labels, outlines, handles, measures, guides (canvas geometry, not UI steps). */
+.underlay, .overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.pan-layer { position: absolute; inset: 0; will-change: transform; }
+.underlay > *, .overlay > *, .pan-layer > *, .pan-layer > * > * { position: absolute; }
+.pan-layer > div:not([class]) { inset: 0; }
+
+/* Screen-space wireframe hairline behind each board, outside its box, so dark boards separate without casting shadows over overflowing content. */
+.underlay .board-edge { box-shadow: var(--shadow-board); }
+.is-light .board-edge { box-shadow: var(--shadow-board-light); }
+.artboard-label { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-tile); overflow: hidden; white-space: nowrap; pointer-events: auto; color: var(--color-fg-2); transition: color var(--duration-fade) var(--ease); }
+.artboard-label.is-live { color: var(--color-fg); }
+.artboard-label.is-covered { visibility: hidden; }
+/* The glyph on a board in a running turn is always the mark colour, also between calls, so the board is easy to find.
+   At the end it takes its own tone for 'done', then its slot closes with the fade so the name slides, never jumps. */
+.artboard-label .glyph { max-width: var(--container-icon); }
+.artboard-label .glyph:not(.is-leaving) { color: var(--color-mark); }
+.artboard-label .glyph.is-leaving { max-width: 0; margin-right: calc(-1 * var(--spacing-2)); transition: color var(--duration-swirl) var(--ease), opacity var(--duration-fade) var(--ease) var(--duration-swirl), max-width var(--duration-slow) var(--ease) var(--duration-swirl), margin-right var(--duration-slow) var(--ease) var(--duration-swirl); }
+.is-light .artboard-label .glyph-fg { color: inherit; }
+/* Name, note and size wrap as one row: a narrow board drops the size to the hidden second line before the name ellipsises. */
+.artboard-text { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; column-gap: var(--spacing-2); min-width: 0; height: 100%; overflow: hidden; }
+.artboard-text > * { line-height: var(--container-tile); }
+.artboard-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.artboard-size { flex: none; color: var(--color-fg-3); font-size: var(--text-mono); font-variant-numeric: tabular-nums; }
+/* The board's size shows only on hover or while it is selected; at rest the label is the name alone. */
+.artboard-label:not(:hover, .has-size) .artboard-size:not(.is-count) { display: none; }
+/* A light page colour: canvas text turns dark. */
+.is-light .artboard-label { color: var(--color-on-light); } /* dark ink on the light canvas */
+.is-light .artboard-label.is-live { color: var(--color-bg); } /* dark ink on the light canvas */
+.is-light .artboard-size { color: var(--color-on-light-muted); } /* dark ink on the light canvas */
+.overlay .working-outline { inset: auto; }
+
+.hover-outline, .selection, .agent-outline, .draft, .pin-area { box-sizing: content-box; margin: -1px 0 0 -1px; }
+.hover-outline, .selection, .pin-area { border: var(--line-width) solid var(--color-mark); }
+/* Live state: a call's targets fade in, hold at least 600ms (stepMarks in logic.ts) and fade out. */
+.agent-outline { border: var(--line-width) solid var(--color-mark-strong-tint); animation: fade-in var(--duration-fade) var(--ease); transition: opacity var(--duration-fade) var(--ease); }
+.agent-outline.is-leaving { opacity: 0; }
+@keyframes fade-in { from { opacity: 0; } }
+.draft { border: var(--line-width) solid var(--color-mark); background: var(--color-mark-subtle); }
+.overlay .pen-marks { inset: 0; width: 100%; height: 100%; overflow: visible; fill: none; stroke: var(--color-mark); stroke-width: var(--line-width); }
+.pen-marks rect, .pen-marks circle { fill: var(--color-on-mark); } /* canvas marks are white on any page */
+.pen-marks rect.is-selected { fill: var(--color-mark); }
+.agent-tag { position: absolute; left: -1px; top: -20px; display: flex; align-items: center; justify-content: center; width: var(--container-tile); height: var(--container-tile); border-radius: var(--radius-xs) var(--radius-xs) var(--radius-xs) 0; background: var(--color-mark); } /* canvas tag geometry */
+.agent-tag .glyph { color: var(--color-on-mark); }
+
+.handle { position: absolute; pointer-events: auto; }
+.handle-n, .handle-s { left: 4px; right: 4px; height: 8px; cursor: ns-resize; } /* canvas handle geometry */
+.handle-e, .handle-w { top: 4px; bottom: 4px; width: 8px; cursor: ew-resize; } /* canvas handle geometry */
+.handle-n { top: -5px; } .handle-s { bottom: -5px; } .handle-e { right: -5px; } .handle-w { left: -5px; }
+.handle-nw, .handle-ne, .handle-sw, .handle-se { width: 7px; height: 7px; background: var(--color-on-mark); border: var(--line-width) solid var(--color-mark); box-sizing: border-box; } /* canvas handle geometry, white on any page */
+.handle-nw { left: -4px; top: -4px; cursor: nwse-resize; } .handle-se { right: -4px; bottom: -4px; cursor: nwse-resize; }
+.handle-ne { right: -4px; top: -4px; cursor: nesw-resize; } .handle-sw { left: -4px; bottom: -4px; cursor: nesw-resize; }
+.size-pill {
+  position: absolute; top: calc(100% + 5px); left: 50%; transform: translateX(-50%); display: flex; align-items: center; /* canvas pill offset below the box */
+  height: 18px; padding: 0 var(--space-compact); border-radius: var(--radius-xs); background: var(--color-mark-strong); color: var(--color-on-mark); font-weight: 500; white-space: nowrap; /* canvas pill geometry */
+}
+/* Canvas readouts in the UI font with even figures, mono stays for code. */
+.size-pill, .overlay .mark-pill { font-size: var(--text-mono); line-height: var(--leading-mono); font-variant-numeric: tabular-nums; }
+.member-outline, .lock-outline, .parent-outline, .drop-box, .marquee { box-sizing: border-box; }
+.member-outline, .drop-box { border: var(--line-width) solid var(--color-mark); }
+.lock-outline { border: var(--line-width) solid var(--color-fg-3); }
+.parent-outline { border: var(--line-width) dashed var(--color-mark-strong-tint); }
+.marquee { border: var(--line-width) solid var(--color-mark); background: var(--color-mark-subtle); }
+.guide, .drop-line { background: var(--color-mark); }
+.overlay .measure, .overlay .ghost-slot { inset: 0; }
+.lock-chip {
+  position: absolute; left: -10px; top: -10px; display: flex; align-items: center; justify-content: center; width: var(--container-tile); height: var(--container-tile);
+  border-radius: var(--radius-xs); background: var(--color-canvas); color: var(--color-on-mark); box-shadow: 0 0 0 1px var(--color-on-mark); /* canvas chip geometry, white ring on any page */
+}
+.box-handles span { position: absolute; }
+.pad-band { background: var(--color-mark-soft); }
+.gap-band { background: var(--color-mark-subtle); }
+.box-handles .pad-handle, .box-handles .gap-handle {
+  display: flex; align-items: center; justify-content: center; width: 12px; height: 24px; transform: translate(-50%, -50%); pointer-events: auto; cursor: ew-resize; /* canvas handle geometry */
+}
+.box-handles .is-x { width: 24px; height: 12px; cursor: ns-resize; } /* canvas handle geometry */
+/* Shown only while the pointer is in the padding or gap zone: a slim bar, a little longer while dragged. */
+.pad-handle::after, .gap-handle::after { content: ''; flex: none; width: 3px; height: 14px; border-radius: var(--radius-pill); background: var(--color-mark); box-shadow: 0 0 0 1px var(--color-on-mark); } /* canvas handle geometry, white ring on any page */
+.gap-handle::after { background: var(--color-on-mark); box-shadow: 0 0 0 1px var(--color-mark); } /* canvas handle, white on any page */
+.box-handles .is-x::after { width: 14px; height: 3px; } /* canvas handle geometry */
+.box-handles .is-active::after { width: 4px; height: 20px; } /* canvas handle geometry */
+.box-handles .is-x.is-active::after { width: 20px; height: 4px; } /* canvas handle geometry */
+.overlay .mark-pill {
+  display: flex; align-items: center; height: 18px; padding: 0 var(--space-compact); border-radius: var(--radius-xs); background: var(--color-mark-strong); color: var(--color-on-mark); /* canvas pill geometry */
+  font-weight: 500; white-space: nowrap; transform: translate(-50%, -50%);
+}
+.overlay .mark-pill.is-dark { background: var(--color-canvas); }
+.overlay .pill-top { transform: translate(-50%, -100%); } .overlay .pill-bottom { transform: translate(-50%, 0); }
+.overlay .pill-left { transform: translate(-100%, -50%); } .overlay .pill-right { transform: translate(0, -50%); }
+.ghost { transform-origin: 0 0; opacity: 0.6; pointer-events: none; }
+
+/* Rulers, ruler guides and layout grids */
+/* Ruler numbers: Inter 11 in the secondary ink, read by Rulers.tsx for the canvas text. */
+.overlay .ruler { pointer-events: auto; background: var(--color-surface); color: var(--color-fg-2); font: var(--font-weight-regular) var(--text-ruler)/var(--leading-meta) var(--font-ui); }
+.overlay .ruler.is-top { top: 0; left: 0; width: 100%; height: var(--rail-ruler); box-shadow: 0 var(--line-width) 0 var(--color-line); cursor: row-resize; }
+.overlay .ruler.is-left { top: 0; left: 0; width: var(--rail-ruler); height: 100%; box-shadow: var(--line-width) 0 0 var(--color-line); cursor: col-resize; }
+.overlay .ruler.is-corner { top: 0; left: 0; width: var(--rail-ruler); height: var(--rail-ruler); pointer-events: none; }
+.overlay .ruler-guide { background: var(--color-mark); }
+.overlay .ruler-guide.guide-hit { pointer-events: auto; }
+.overlay .ruler-guide.is-x { cursor: col-resize; } .overlay .ruler-guide.is-y { cursor: row-resize; }
+.overlay .ruler-guide.guide-hit::after { content: ''; position: absolute; inset: 0 -3px; } /* 7px hit zone on a 1px line */
+.overlay .ruler-guide.is-y.guide-hit::after { inset: -3px 0; } /* same hit zone, turned */
+.overlay .ruler-guide.is-picked { box-shadow: 0 0 0 var(--line-width) var(--color-mark); }
+.overlay .ruler-guide.is-removing { opacity: 0.4; }
+.overlay .layout-grid { overflow: hidden; }
+.overlay .layout-band { background: var(--color-mark-subtle); }
+.overlay .layout-cells { inset: 0; background-image: linear-gradient(to right, var(--color-mark-soft) 1px, transparent 1px), linear-gradient(to bottom, var(--color-mark-soft) 1px, transparent 1px); } /* 1px cell lines */
+.overlay .pixel-grid { inset: 0;
+  background-image: linear-gradient(to right, color-mix(in srgb, var(--color-fg-3) 30%, transparent) 1px, transparent 1px), /* canvas pixel grid hairlines */
+    linear-gradient(to bottom, color-mix(in srgb, var(--color-fg-3) 30%, transparent) 1px, transparent 1px); } /* canvas pixel grid hairlines */

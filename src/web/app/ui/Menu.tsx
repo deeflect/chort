@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, ChevronRight } from 'lucide-react';
 import { beside, place } from './float.ts';
 import { Keycap } from './controls.tsx';
+import './Menu.css';
 
 // checked: a check row (role menuitemcheckbox); the check shows in the trailing slot when there is no keycap.
 // submenu: opens to the right on hover, click, Enter or →; ← and Escape close it. content: a custom row (controls), not navigable.
@@ -15,7 +16,8 @@ const row = (item: MenuItem | undefined): item is Row => !!item && item !== 'sep
 
 // The one popover recipe: anchored to a rect, Escape and outside click close, arrows move, Enter picks.
 // A submenu is a nested Menu (onBack set): it lives inside the parent's element, so outside clicks and keys stay with the root.
-export function Menu({ anchor, items, align = 'start', onClose, onBack, label, className = '' }: { anchor: DOMRect; items: MenuItem[]; align?: 'start' | 'end'; onClose: () => void; onBack?: () => void; label: string; className?: string }) {
+// minWidth: a select's menu is as wide as its trigger instead of the 180 default.
+export function Menu({ anchor, items, align = 'start', onClose, onBack, label, className = '', minWidth }: { anchor: DOMRect; items: MenuItem[]; align?: 'start' | 'end'; onClose: () => void; onBack?: () => void; label: string; className?: string; minWidth?: number }) {
   const root = useRef<HTMLDivElement>(null);
   const id = useId();
   const enabled = items.flatMap((item, index) => row(item) && !item.disabled ? [index] : []);
@@ -65,7 +67,8 @@ export function Menu({ anchor, items, align = 'start', onClose, onBack, label, c
     event.preventDefault();
   };
   const sub = row(items[open]) ? items[open] as Row : null;
-  const menu = <div ref={root} className={`menu ${className}`} role="menu" aria-label={label} tabIndex={-1} onKeyDown={key}
+  const icons = items.some(item => row(item) && item.icon); // rows without one keep the slot, so labels line up
+  const menu = <div ref={root} className={`menu ${className}`} style={minWidth === undefined ? undefined : { minWidth }} role="menu" aria-label={label} tabIndex={-1} onKeyDown={key}
     onPointerLeave={() => { if (open < 0) setActive(-1); }}
     onBlur={onBack ? undefined : event => { if (custom && !root.current!.contains(event.relatedTarget as Node | null)) onClose(); }}
     aria-activedescendant={active >= 0 ? `${id}-${active}` : undefined}>
@@ -77,7 +80,8 @@ export function Menu({ anchor, items, align = 'start', onClose, onBack, label, c
             aria-disabled={item.disabled || undefined} aria-haspopup={item.submenu ? 'menu' : undefined} aria-expanded={item.submenu ? open === index : undefined}
             className={`menu-row interactive${index === active ? ' is-active' : ''}`}
             onPointerEnter={() => { setActive(item.disabled ? -1 : index); setOpen(item.submenu && !item.disabled ? index : -1); }} onClick={() => pick(index)}>
-            {item.icon && <span className="menu-icon"><item.icon size={16} strokeWidth={1.5} /></span>}
+            {item.icon && <span className="menu-icon"><item.icon size={14} strokeWidth={1.5} /></span>}
+            {!item.icon && !item.preview && icons && <span className="menu-icon" aria-hidden />}
             {item.preview && <span className="menu-icon menu-preview" aria-hidden>{item.preview}</span>}
             <span className="menu-label" style={item.style}>{item.label}</span>
             {item.keycap && <Keycap>{item.keycap}</Keycap>}

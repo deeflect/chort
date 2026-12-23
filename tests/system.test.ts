@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import { emptyDoc } from '../src/core/doc/migrate.ts';
-import { bindTokens, systemIssues } from '../src/shared/system.ts';
+import { bindTokens, systemIssues, tokenKind } from '../src/shared/system.ts';
+import { tokenGroup } from '../src/shared/tokens.ts';
 import { check, createColorNormalizer } from '../src/web/worker/check.ts';
 import type { Doc, Node, Style } from '../src/shared/types.ts';
 
@@ -68,7 +69,8 @@ test('spread fires once per kind on the checked root above its limit, never belo
   const colourSpread = rules(board({}, colours), 'spread');
   expect(colourSpread).toHaveLength(1);
   expect(colourSpread[0].message).toMatch(/^Board uses 13 colours \(rgb\(0, 0, 0\) ×14, rgb\(1, 0, 0\) ×1, .*, …\)/);
-  expect(rules(board({ '--x': ['4px', 'spacing'] }, colours), 'spread')).toEqual([]); // any token turns colours over to off-token
+  expect(rules(board({ '--x': ['4px', 'spacing'] }, colours), 'spread')).toHaveLength(1); // non-color tokens do not suppress colour spread
+  expect(rules(board({ '--brand': ['#000', 'color'] }, colours), 'spread')).toEqual([]); // any colour token turns colours over to off-token
 });
 
 test('bind rewrites equal raw values, shorthand parts and colour notations, and skips shared values', () => {
@@ -133,7 +135,8 @@ test('check() catches raw oklch off-token, skips intentional media crop inside o
     frameOverflow: { id: 'frameOverflow', type: 'frame', name: 'Box', parent: 'crop', order: 'f', styles: [] },
     imgEscape: { id: 'imgEscape', type: 'image', name: 'Escape', parent: 'board', order: 'g', src: 'assets/b.png', styles: [] },
     oklchBad: { id: 'oklchBad', type: 'frame', name: 'BadColor', parent: 'board', order: 'h', styles: [['background-color', 'oklch(0.5 0.1 120)']] },
-    oklchGood: { id: 'oklchGood', type: 'frame', name: 'GoodColor', parent: 'board', order: 'i', styles: [['background-color', 'oklch(0.6 0.2 240)']] },
+    oklchRawMatch: { id: 'oklchRawMatch', type: 'frame', name: 'RawMatchColor', parent: 'board', order: 'i', styles: [['background-color', 'oklch(0.6 0.2 240)']] },
+    oklchVar: { id: 'oklchVar', type: 'frame', name: 'VarColor', parent: 'board', order: 'i2', styles: [['background-color', 'var(--accent)']] },
     inViewText: { id: 'inViewText', type: 'text', name: 'InView', parent: 'board', order: 'j', text: 'Hi', styles: [] },
     offViewText: { id: 'offViewText', type: 'text', name: 'OffView', parent: 'board', order: 'k', text: 'Far', styles: [] },
   };
@@ -146,7 +149,8 @@ test('check() catches raw oklch off-token, skips intentional media crop inside o
     frameOverflow: { x: 10, y: 10, width: 150, height: 100 },
     imgEscape: { x: 350, y: 10, width: 120, height: 80 },
     oklchBad: { x: 10, y: 200, width: 40, height: 40 },
-    oklchGood: { x: 60, y: 200, width: 40, height: 40 },
+    oklchRawMatch: { x: 60, y: 200, width: 40, height: 40 },
+    oklchVar: { x: 110, y: 200, width: 40, height: 40 },
     inViewText: { x: 10, y: 250, width: 80, height: 20 },
     offViewText: { x: 10, y: 900, width: 80, height: 20 },
   };
@@ -158,6 +162,8 @@ test('check() catches raw oklch off-token, skips intentional media crop inside o
     const b = boxes[id];
     elements.set(id, {
       id,
+      childNodes: doc.nodes[id].type === 'text' ? [{ nodeType: 3, textContent: doc.nodes[id].text }] : [],
+      children: [],
       scrollWidth: b.width,
       clientWidth: b.width,
       scrollHeight: b.height,
@@ -182,7 +188,7 @@ test('check() catches raw oklch off-token, skips intentional media crop inside o
     color: 'rgb(0, 0, 0)',
     backgroundColor: 'rgb(255, 255, 255)',
     backgroundImage: 'none',
-    getPropertyValue: () => '',
+    getPropertyValue: (prop: string) => prop === '--accent' ? 'oklch(0.6 0.2 240)' : '',
   });
   try {
     const renderer = { doc, element: (id: string) => elements.get(id) ?? null } as unknown as Parameters<typeof check>[0];
@@ -194,7 +200,9 @@ test('check() catches raw oklch off-token, skips intentional media crop inside o
     expect(overflowIds).toContain('frameOverflow');
     expect(overflowIds).toContain('imgEscape');
     expect(offTokenIds).toContain('oklchBad');
-    expect(offTokenIds).not.toContain('oklchGood');
+    expect(offTokenIds).toContain('oklchRawMatch');
+    expect(report.issues.find(i => i.nodeId === 'oklchRawMatch' && i.rule === 'off-token')?.message).toContain('var(--accent)');
+    expect(offTokenIds).not.toContain('oklchVar');
     expect(scrolled).toEqual(['offViewText']);
     expect(scrollTo).toHaveBeenCalledWith(0, 0);
   } finally {
@@ -270,4 +278,100 @@ test('check() catches off-token raw colors inside border shorthands and skips ur
     (globalThis as any).getComputedStyle = origGcs;
     (globalThis as any).ShadowRoot = origShadow;
   }
+});
+
+test('check() flags raw colors matching default or theme tokens, ignores raw colors when only non-color tokens exist, and checks node.states', () => {
+  const runCheck = (doc: Doc) => {
+    const fakeRoot = { elementsFromPoint: () => [] };
+    const elements = new Map(Object.keys(doc.nodes).map(id => [id, {
+      id, scrollWidth: 100, clientWidth: 100, scrollHeight: 40, clientHeight: 40, parentElement: null,
+      getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 40, width: 100, height: 40 }),
+      scrollIntoView: () => {}, getRootNode: () => fakeRoot, querySelector: () => null,
+    } as unknown as HTMLElement]));
+    const origWindow = globalThis.window, origDoc = globalThis.document, origGcs = globalThis.getComputedStyle, origShadow = globalThis.ShadowRoot;
+    (globalThis as any).window = { innerWidth: 800, innerHeight: 600, scrollTo: () => {} };
+    (globalThis as any).document = fakeRoot;
+    (globalThis as any).ShadowRoot = class FakeShadowRoot {};
+    (globalThis as any).getComputedStyle = () => ({
+      overflow: 'visible', fontSize: '16px', fontWeight: '400', fontFamily: 'system-ui',
+      color: 'rgb(0, 0, 0)', backgroundColor: 'rgb(255, 255, 255)', backgroundImage: 'none',
+      getPropertyValue: (prop: string) => doc.tokens[prop] ?? '',
+    });
+    try {
+      return check({ doc, element: (id: string) => elements.get(id) ?? null } as unknown as Parameters<typeof check>[0], 'board');
+    } finally {
+      (globalThis as any).window = origWindow;
+      (globalThis as any).document = origDoc;
+      (globalThis as any).getComputedStyle = origGcs;
+      (globalThis as any).ShadowRoot = origShadow;
+    }
+  };
+
+  // Non-color-only tokens never flag raw colors as off-token.
+  const spacingOnly = emptyDoc();
+  spacingOnly.tokens = { '--space-2': '8px', '--space-4': '16px' };
+  spacingOnly.nodes = {
+    board: { id: 'board', type: 'frame', name: 'Board', parent: 'p1', order: 'a', styles: [] },
+    box: { id: 'box', type: 'frame', name: 'Box', parent: 'board', order: 'b', styles: [['background-color', '#123456'], ['padding', 'var(--space-2)']] },
+  };
+  expect(runCheck(spacingOnly).issues.filter(i => i.rule === 'off-token')).toEqual([]);
+
+  // Raw colors match against the node's active theme (never recommending a dark-only value on a light board), and node.states deltas are checked.
+  const themed = emptyDoc();
+  themed.tokens = { '--color-bg': '#ffffff', '--color-ink': '#111111', '--space-2': '8px', '--space-4': '16px' };
+  themed.themes = { dark: { '--color-bg': '#0a0a0a' } };
+  themed.nodes = {
+    board: { id: 'board', type: 'frame', name: 'Board', parent: 'p1', order: 'a', styles: [] },
+    rawDefault: { id: 'rawDefault', type: 'frame', name: 'RawDefault', parent: 'board', order: 'b', styles: [['background-color', '#ffffff']] },
+    rawDarkOnLight: { id: 'rawDarkOnLight', type: 'frame', name: 'RawDarkOnLight', parent: 'board', order: 'c', styles: [['background-color', '#0a0a0a']] },
+    darkWrap: { id: 'darkWrap', type: 'frame', name: 'DarkWrap', parent: 'board', order: 'd', theme: 'dark', styles: [] },
+    rawDarkOnDark: { id: 'rawDarkOnDark', type: 'frame', name: 'RawDarkOnDark', parent: 'darkWrap', order: 'a', styles: [['background-color', '#0a0a0a']] },
+    stateNode: {
+      id: 'stateNode', type: 'frame', name: 'StateNode', parent: 'board', order: 'e',
+      styles: [['background-color', 'var(--color-bg)'], ['padding', 'var(--space-2)']],
+      states: { hover: [['background-color', '#111111'], ['padding', '10px'], ['color', 'var(--missing)']] },
+    },
+  };
+  const off = runCheck(themed).issues.filter(i => i.rule === 'off-token');
+  expect(off.find(i => i.nodeId === 'rawDefault')?.message).toBe('background-color #ffffff → write var(--color-bg)');
+  expect(off.find(i => i.nodeId === 'rawDarkOnLight')?.message).toContain('matches no token');
+  expect(off.find(i => i.nodeId === 'rawDarkOnDark')?.message).toBe('background-color #0a0a0a → write var(--color-bg)');
+  const stateMsgs = off.filter(i => i.nodeId === 'stateNode').map(i => i.message);
+  expect(stateMsgs).toContain('hover:background-color #111111 → write var(--color-ink)');
+  expect(stateMsgs).toContain('hover:color references undefined --missing');
+  expect(stateMsgs.some(m => m.includes('hover:padding 10px'))).toBe(true);
+});
+
+test('tokenKind and tokenGroup classify --text-*, --leading-*, --tracking-* without tokenMeta', () => {
+  const doc = emptyDoc();
+  doc.tokens = {
+    '--text-sm': '14px',
+    '--text-sm--line-height': '1.25rem',
+    '--text-sm--letter-spacing': '0.01em',
+    '--text-sm--font-weight': '600',
+    '--text-lg': '18px',
+    '--text-primary': '#111111',
+    '--leading-tight': '1.25',
+    '--leading-loose': '1.75',
+    '--tracking-tight': '-0.02em',
+    '--tracking-wide': '0.04em',
+  };
+  expect(tokenGroup('--text-sm')).toBe('Fonts');
+  expect(tokenGroup('--leading-tight')).toBe('Fonts');
+  expect(tokenGroup('--tracking-wide')).toBe('Fonts');
+  expect(tokenKind(doc, '--text-sm')).toBe('fontSize');
+  expect(tokenKind(doc, '--text-sm--line-height')).toBe('lineHeight');
+  expect(tokenKind(doc, '--text-sm--letter-spacing')).toBe('letterSpacing');
+  expect(tokenKind(doc, '--text-sm--font-weight')).toBe('fontWeight');
+  expect(tokenKind(doc, '--text-primary')).toBe('color');
+  expect(tokenKind(doc, '--leading-tight')).toBe('lineHeight');
+  expect(tokenKind(doc, '--tracking-wide')).toBe('letterSpacing');
+  doc.nodes.b = { id: 'b', type: 'frame', name: 'Board', parent: 'p1', order: 'a', styles: [] };
+  doc.nodes.t = { id: 't', type: 'text', name: 'T', parent: 'b', order: 'b', styles: [['font-size', '14px'], ['line-height', '1.25'], ['letter-spacing', '0.04em']] };
+  const msgs = systemIssues(doc, 'b', Object.values(doc.nodes)).map(i => i.message);
+  expect(msgs).toEqual([
+    'T font size off-token: font-size 14px → write var(--text-sm)',
+    'T line height off-token: line-height 1.25 → write var(--leading-tight)',
+    'T letter spacing off-token: letter-spacing 0.04em → write var(--tracking-wide)',
+  ]);
 });

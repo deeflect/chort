@@ -59,9 +59,9 @@ export function FlowWires({
       {lanes.map((lane) => (
         <div key={lane.name} className="code-lane" style={{ left: lane.x, top: lane.y, width: Math.max(120, lane.width) }}>
           <PlainButton className="code-lane-head interactive" onClick={() => onSelectLane(lane.name)} title={`Open ${lane.name} flow`}>
-            <GitFork size={13} strokeWidth={1.5} aria-hidden />
+            <GitFork size={14} strokeWidth={1.5} aria-hidden />
             <span>{lane.name}</span>
-            <small className="mono">{lane.count}</small>
+            <small>{lane.count}</small>
           </PlainButton>
           <span className="code-lane-rule" aria-hidden />
         </div>
@@ -95,7 +95,7 @@ export function FlowWires({
           <span
             key={e.id + ':label'}
             title={e.label}
-            className={'code-wire-label mono' + (e.kind === 'link' ? ' is-link' : '') + (active ? ' is-active' : '')}
+            className={'code-wire-label' + (e.kind === 'link' ? ' is-link' : '') + (active ? ' is-active' : '')}
             style={{ left: box.x, top: box.y, maxWidth: box.maxWidth }}
           >
             {e.label}
