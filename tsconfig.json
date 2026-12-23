@@ -14,5 +14,6 @@
     "resolveJsonModule": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["src", "tests", "design/system", "site", "site/.astro/types.d.ts", "vite.config.ts"]
+  "include": ["src", "tests", "design/system", "site", "site/.astro/types.d.ts", "vite.config.ts"],
+  "exclude": ["site/cloudflare.config.ts", "site/wrangler.config.ts"]
 }

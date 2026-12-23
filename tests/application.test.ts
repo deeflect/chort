@@ -176,7 +176,7 @@ describe('running application', () => {
       const coldImage = PNG.sync.read(Buffer.from((await app.exporter.render(file, id, 'png', 1)).bytes));
       expect(coldImage.width).toBe(300);
     } finally { await app?.close(); await rm(workspace, { recursive: true, force: true }); }
-  }, 30000);
+  }, 90000);
   it('uploads a video, places it with write_html, and exports its first frame', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'chort-video-'));
     let app: Awaited<ReturnType<typeof createApplication>> | undefined;

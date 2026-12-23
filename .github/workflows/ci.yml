@@ -7,43 +7,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test-macos:
-    runs-on: macos-15
+  test:
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22.23.4'
           cache: npm
       - name: Install media tools
-        run: brew install ffmpeg poppler
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg poppler-utils
       - run: pdfinfo -v
+      - name: Check runner Chrome
+        run: |
+          CHROME="$(readlink -f /usr/bin/google-chrome)"
+          test -x "$CHROME"
+          if [ -d /etc/apparmor.d ]; then
+            cat <<EOF | sudo tee /etc/apparmor.d/chort-ci-chrome >/dev/null
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile chort-ci-chrome "$CHROME" flags=(unconfined) {
+            userns,
+          }
+          EOF
+            sudo apparmor_parser -r /etc/apparmor.d/chort-ci-chrome
+          fi
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
       - run: npm run build:core
       - run: node -e "import('./dist-core/core.mjs')"
-      - name: Check runner Chrome
-        run: test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      - run: npm run site:build
       - run: npm test
         env:
-          CHORT_CHROME: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+          CHORT_CHROME: /usr/bin/google-chrome
       - run: npm test -- tests/production.test.ts
         env:
-          CHORT_CHROME: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+          CHORT_CHROME: /usr/bin/google-chrome
           CHORT_PRODUCTION_SMOKE: '1'
-
-  build-linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.23.4'
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run build
