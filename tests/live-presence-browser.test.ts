@@ -150,7 +150,8 @@ it('fades a closed dialog out as an inert copy', async () => {
   const page = await open(draft);
   try {
     await page.waitForSelector('.artboard-label');
-    await page.keyboard.down('Meta'); await page.keyboard.press('Comma'); await page.keyboard.up('Meta');
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+    await page.keyboard.down(mod); await page.keyboard.press('Comma'); await page.keyboard.up(mod);
     await page.waitForSelector('.dialog-scrim [role="dialog"]');
     await new Promise(resolve => setTimeout(resolve, 300));
     const copy = page.evaluate(() => new Promise<{ inert: boolean; hidden: string | null; seen: number[] }>(resolve => {

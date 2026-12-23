@@ -33,12 +33,12 @@ export const findChrome = (candidates: string[], exists: (path: string) => boole
 // Stat only, never launches; info.get calls it per request.
 export function chrome(): { found: boolean; name?: string } { const path = findChrome(chromeCandidates(), existsSync); return path ? { found: true, name: basename(path) } : { found: false }; }
 
-export async function launchBrowser(executablePath = findChrome(chromeCandidates(), existsSync)): Promise<Browser> {
+export async function launchBrowser(executablePath = findChrome(chromeCandidates(), existsSync), extraArgs: string[] = []): Promise<Browser> {
   if (!executablePath) throw Error(CHROME_MISSING);
   const linux = process.platform === 'linux'
-    ? ['--disable-dev-shm-usage', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
+    ? ['--disable-dev-shm-usage', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding']
     : [];
-  return puppeteer.launch({ executablePath, headless: true, args: ['--no-first-run', '--no-default-browser-check', '--webrtc-ip-handling-policy=disable_non_proxied_udp', ...linux] });
+  return puppeteer.launch({ executablePath, headless: true, args: ['--no-first-run', '--no-default-browser-check', '--webrtc-ip-handling-policy=disable_non_proxied_udp', ...linux, ...extraArgs] });
 }
 
 // Vite may reload the worker page while cold dependency optimization finishes.

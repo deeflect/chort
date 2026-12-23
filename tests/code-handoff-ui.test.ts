@@ -193,6 +193,7 @@ it('hands off from Home: nothing is sent until one draft is picked, only that dr
     await page.waitForSelector('.dialog', { hidden: true });
     // Add and rename a second page from Code, then return directly to it from a flow.
     await page.click('[aria-label="Workspace mode"] [data-value="edit"]');
+    await page.waitForFunction(() => !document.querySelector('.panel.is-over') && !document.getAnimations().some(a => a.id === 'mode-motion'));
     await page.locator('.code-left:not([inert]) [aria-label="Add page"]').click();
     await page.waitForSelector('.panel-left input[aria-label="Page name"]');
     await page.keyboard.type('Components');

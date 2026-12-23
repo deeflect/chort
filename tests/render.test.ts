@@ -10,7 +10,7 @@ let vite: ViteDevServer, browser: Awaited<ReturnType<typeof launchBrowser>>, pag
 beforeAll(async () => {
   vite = await createServer({ server: { host: '127.0.0.1', port: 0 } });
   await vite.listen();
-  browser = await launchBrowser();
+  browser = await launchBrowser(undefined, process.platform === 'linux' ? ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []);
   page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${(vite.httpServer!.address() as { port: number }).port}/worker.html`);
   await page.waitForFunction(() => !!window.chortWorker);
