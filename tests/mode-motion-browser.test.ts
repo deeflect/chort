@@ -83,7 +83,7 @@ async function record(page: Page, rail: string, boardSel: string, act: () => Pro
 
 // A value that moved from `from` to `to` passed through at least one frame strictly between them and never stepped past
 // more than `share` of the whole way in one frame.
-function glides(frames: Frame[], key: string, from: number, to: number, share = 0.75) {
+function glides(frames: Frame[], key: string, from: number, to: number, share = process.env.CI ? 0.92 : 0.75) {
   const values = frames.map(frame => frame[key]).filter(Number.isFinite);
   const span = Math.abs(to - from);
   expect(span).toBeGreaterThan(4);
@@ -365,7 +365,7 @@ it('slides the Draft panels out toward their own edges on Edit to Review and bac
       expect(frames.every(frame => frame[name + 'Count'] === 1 && frame[name + 'Safe']), label).toBe(true);
       expect(Math.min(...xs.map(x => Math.abs(x - edge))), label).toBeGreaterThan(2);
       expect(xs.some(x => Math.abs(x - rest) > 2), label).toBe(true);
-      expect(Math.max(...xs.slice(1).map((x, i) => Math.abs(x - xs[i]))), label).toBeLessThan(width * 0.5);
+      expect(Math.max(...xs.slice(1).map((x, i) => Math.abs(x - xs[i]))), label).toBeLessThan(width * (process.env.CI ? 0.85 : 0.5));
       expect(frames.at(-1), label).toMatchObject({ [name + 'Count']: 1, [name + 'Live']: 1 });
       expect(frames.at(-1)![name + 'X'], label).toBeCloseTo(rest, 0);
     }

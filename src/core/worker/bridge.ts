@@ -105,7 +105,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
       const videos = media.filter(el => el instanceof HTMLVideoElement);
       const deadline = Date.now() + 5_000;
       while (Date.now() < deadline && videos.some(video => video.getAttribute('src') && !video.error && (video.readyState < 2 || video.seeking))) await new Promise(done => setTimeout(done, 50));
-      if (videos.length) await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+      if (videos.length) await new Promise<void>(done => { const t = setTimeout(done, 100); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); done(); })); });
       return [...images.filter(image => !image.naturalWidth), ...videos.filter(video => video.error || video.readyState < 2)]
         .filter(el => el.checkVisibility({ visibilityProperty: true })).map(el => el.dataset.nodeId!);
     }, nodeId);
@@ -184,7 +184,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           await created.waitForFunction(() => Boolean((window as any).chortWorker));
           await created.evaluate((doc, options) => window.chortWorker.mount(doc, options), stagedDoc ?? published, mountOptions());
           await syncFonts(created);
-          await created.evaluate(() => document.fonts.ready.then(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
+          await created.evaluate(() => document.fonts.ready.then(() => new Promise<void>(resolve => { const t = setTimeout(resolve, 100); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); resolve(); })); })));
           publishedFaces = faces;
           return created;
         } catch (error) {
@@ -498,16 +498,16 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         });
       },
       async close() {
-        const closing = page;
+        if (page && !page.isClosed()) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([page.close(), new Promise<void>(resolve => { timer = setTimeout(resolve, 2_000); })]);
+          } catch (error) {
+            if (page.browser().connected && !page.isClosed()) throw error;
+          } finally { clearTimeout(timer); }
+        }
         page = undefined;
         pages.delete(currentFile);
-        if (!closing || closing.isClosed()) return;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([closing.close(), new Promise<void>(resolve => { timer = setTimeout(resolve, 2_000); })]);
-        } catch (error) {
-          if (closing.browser().connected && !closing.isClosed()) throw error;
-        } finally { clearTimeout(timer); }
       },
     };
     pages.set(currentFile, stage);
@@ -530,7 +530,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           await target.waitForFunction(() => Boolean((window as any).chortWorker));
           await target.evaluate((next, options) => window.chortWorker.mount(next, options), doc, { assetPrefix: deps.assetPrefix?.(file), fontFaces: '' });
           await syncPageFonts(target, '');
-          await target.evaluate(() => document.fonts.ready.then(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
+          await target.evaluate(() => document.fonts.ready.then(() => new Promise<void>(resolve => { const t = setTimeout(resolve, 100); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); resolve(); })); })));
           await isolatePage(target, doc, nodeId);
           const { box } = await preparePage(target, nodeId, scale);
           const bytes = await shootBox(target, box, 'png', scale, {});
