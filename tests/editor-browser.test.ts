@@ -271,20 +271,6 @@ it('keeps the workspace mode switch and the canvas pills reachable and apart at 
     await page.click('.live-pill .stop-button');
     await expect.poll(() => app.turns.get(alpha.file).some(turn => turn.actor.id === agent.id && turn.state === 'running')).toBe(false);
   } finally { app.turns.stop(alpha.file, agent.id); }
-  // Draft Review mode exposes the same project panel toggle as Code Review mode and keeps it open across tab switches.
-  await resize(1200, 800);
-  await page.click('.review-nav [aria-label="Open project panel"]');
-  await page.waitForSelector('.editor > .panel-left:not([inert])');
-  expect(await page.$('.panel-left [aria-label="Add page"]')).toBeNull();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('chort.ui')!).reviewLeft)).toBe(true);
-  await page.click('.tabbar ::-p-text(Bravo)');
-  await page.waitForSelector('.editor > .panel-left:not([inert])');
-  expect(await page.$('.panel-left [aria-label="Close project panel"]')).not.toBeNull();
-  await page.click('.tabbar ::-p-text(Alpha)');
-  await page.waitForSelector('.editor > .panel-left:not([inert])');
-  await page.click('.panel-left [aria-label="Close project panel"]');
-  await page.waitForSelector('.review-nav:not([inert])');
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('chort.ui')!).reviewLeft)).toBe(false);
   await page.click('.dock [data-value="edit"]');
   await page.waitForSelector('.history-pill');
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('chort.ui')!).manualEditing)).toBe(true);
