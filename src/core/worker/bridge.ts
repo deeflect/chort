@@ -54,7 +54,14 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     if (!force && activeOps > 0) return;
     const stale = browserPromise;
     browserPromise = undefined; localFontPromise = undefined; captureCount = 0;
-    recycling = (async () => { try { await (await stale)?.close(); } catch { /* crashed browser */ } })();
+    recycling = (async () => {
+      try {
+        const b = await stale;
+        if (!b) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([b.close(), new Promise<void>(resolve => { timer = setTimeout(() => { b.process()?.kill('SIGKILL'); resolve(); }, 5_000); })]).finally(() => clearTimeout(timer));
+      } catch { /* crashed browser */ }
+    })();
     try { await recycling; } finally { recycling = undefined; }
   }
   const browser = async () => {
@@ -129,17 +136,21 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     if (options.maxAspect) clip = { ...clip, height: Math.min(clip.height, clip.width * options.maxAspect) }; // top of a tall board
     return clip;
   }
-  let captureQueue: Promise<unknown> = Promise.resolve();
-  async function shootBox(target: Page, box: Box, format: 'png' | 'jpg' | 'webp', scale: number, options: CaptureOptions, quality?: number) {
+  // Headless Chrome can only keep one tab active at a time; opening a tab while another captures stalls Page.captureScreenshot.
+  let foregroundQueue: Promise<unknown> = Promise.resolve();
+  function inForeground<T>(fn: () => Promise<T>): Promise<T> {
+    const next = foregroundQueue.catch(() => {}).then(fn);
+    foregroundQueue = next;
+    return next;
+  }
+  const newPage = () => inForeground(async () => (await browser()).newPage());
+  function shootBox(target: Page, box: Box, format: 'png' | 'jpg' | 'webp', scale: number, options: CaptureOptions, quality?: number) {
     const clip = captureClip(box, options);
     const ratio = options.maxLongEdge ? Math.min(scale, options.maxLongEdge / Math.max(clip.width, clip.height)) : scale;
-    // Serialize captures across tabs of the shared worker browser so concurrent Page.bringToFront calls never stall headless Chrome.
-    const next = captureQueue.catch(() => {}).then(async () => {
+    return inForeground(async () => {
       await target.bringToFront();
       return new Uint8Array(await target.screenshot({ type: format === 'jpg' ? 'jpeg' : format, quality, clip: { ...clip, scale: ratio }, captureBeyondViewport: true }));
     });
-    captureQueue = next;
-    return next;
   }
   function open(file: string, initial: Doc) {
     let currentFile = file;
@@ -166,7 +177,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
       if (page && !page.isClosed() && page.browser().connected) return page;
       return withOp(async () => {
         if (page && !page.isClosed() && page.browser().connected) return page;
-        const created = await (await browser()).newPage();
+        const created = await newPage();
         page = created;
         try {
           await gotoWorker(created, `${deps.baseUrl}/worker.html`, { waitUntil: 'domcontentloaded' });
@@ -349,7 +360,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           }
           const esc = (s: string) => s.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
           const cols = Math.min(tiles.length, tiles[0].width > 500 ? 2 : 4);
-          const sheet = await (await browser()).newPage();
+          const sheet = await newPage();
           try {
             await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: 1 });
             await sheet.setContent(`<!doctype html><html><head><style>
@@ -383,7 +394,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             if (!box || box.width <= 0 || box.height <= 0) throw Error(`Node has no rendered box: ${id}`);
             images.push({ box, data: Buffer.from((await stage.capture(id, 'png')).bytes).toString('base64') });
           }
-          const printable = await (await browser()).newPage();
+          const printable = await newPage();
           try {
             const pages = images.map(({ box }, i) => `@page board${i}{size:${box.width}px ${box.height}px;margin:0}`).join('');
             const boards = images.map(({ data }, i) => `<section style="page:board${i}"><img src="data:image/png;base64,${data}"></section>`).join('');
@@ -487,9 +498,16 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         });
       },
       async close() {
-        try { await page?.close(); }
-        catch (error) { if (page?.browser().connected && !page.isClosed()) throw error; }
+        const closing = page;
+        page = undefined;
         pages.delete(currentFile);
+        if (!closing || closing.isClosed()) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([closing.close(), new Promise<void>(resolve => { timer = setTimeout(resolve, 2_000); })]);
+        } catch (error) {
+          if (closing.browser().connected && !closing.isClosed()) throw error;
+        } finally { clearTimeout(timer); }
       },
     };
     pages.set(currentFile, stage);
@@ -506,7 +524,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     async captureDoc(file: string, doc: Doc, nodeId: string, scale = 1, options?: { withThumb?: boolean }): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; thumbnail?: Uint8Array }> {
       if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
       return withOp(async () => {
-        const target = await (await browser()).newPage();
+        const target = await newPage();
         try {
           await gotoWorker(target, `${deps.baseUrl}/worker.html`, { waitUntil: 'domcontentloaded' });
           await target.waitForFunction(() => Boolean((window as any).chortWorker));
@@ -527,7 +545,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     localFonts: () => localFontPromise ??= withOp(async () => {
       let target: Page | undefined;
       try {
-        target = await (await browser()).newPage();
+        target = await newPage();
         await gotoWorker(target, `${deps.baseUrl}/worker.html`, { waitUntil: 'domcontentloaded' });
         const session = await target.createCDPSession();
         await session.send('Browser.grantPermissions', { origin: new URL(deps.baseUrl).origin, permissions: ['localFonts'] });
@@ -558,6 +576,6 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
       if (!page) throw Error(`File not loaded: ${file}`);
       return page.record(nodeId, format, scale, seconds);
     },
-    async close() { for (const page of pages.values()) await page.close(); pages.clear(); await recycleBrowser(true); },
+    async close() { pages.clear(); await recycleBrowser(true); },
   };
 }

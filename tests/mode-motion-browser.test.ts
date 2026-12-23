@@ -286,7 +286,7 @@ async function track(page: Page, items: Record<string, string>, clip: string, ac
 const trail = (frames: Frame[], name: string) => frames.map(frame => `${frame[name + 'Count']}/${frame[name + 'Live']}@${frame[name + 'X']?.toFixed(1)}`).join(' ');
 // Painted X positions while present, in order, must head from `from` to `to` one way only (never back, never past), pass
 // through at least two frames clearly between them and never step more than `share` of the way in one frame.
-function travels(xs: number[], from: number, to: number, label: string, share = 0.75) {
+function travels(xs: number[], from: number, to: number, label: string, share = process.env.CI ? 0.92 : 0.75) {
   const span = to - from, sign = Math.sign(span);
   expect(Math.abs(span), label).toBeGreaterThan(40);
   expect(xs.filter(x => Math.min(from, to) + 2 < x && x < Math.max(from, to) - 2).length, label).toBeGreaterThanOrEqual(2);

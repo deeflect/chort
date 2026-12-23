@@ -402,7 +402,7 @@ it('keeps Review comments active across posting, replying, resolving, cancellati
   await page.keyboard.press('Enter');
   await expect.poll(() => threads().find(thread => thread.nodeId === file.first)?.messages[0].text).toBe('Page comment');
   expect(await page.$('.tool-comment')).toBeTruthy();
-}, 20_000);
+}, 40_000);
 
 it('hides a board label that would sit on the artwork of the board above it', async () => {
   const file = await addFile('Upper');

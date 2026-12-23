@@ -135,8 +135,8 @@ export async function createApplication(options: { workspace: string; port: numb
   const servers: Server[] = [];
   const sockets: ReturnType<typeof createSocket>[] = [];
   async function close() {
-    await open.close(); await code.close();
     thumbs.dispose(); turns.close();
+    await open.close(); await code.close();
     await Promise.all(sockets.map(socket => socket.close()));
     await agents.flush(); await state.flush(); await workers.close(); await vite?.close();
     await Promise.all(servers.map(server => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); })));
