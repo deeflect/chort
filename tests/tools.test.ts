@@ -193,7 +193,7 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
   };
   try {
     const initialized = await send({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Codex', version: '1' } } }, '2025-11-25');
-    expect(initialized.result.result.serverInfo.version).toBe('0.2.3');
+    expect(initialized.result.result.serverInfo.version).toBe('0.2.4');
     const legacy = await send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, '2025-11-25');
     expect(legacy.status).toBe(200);
     expect(legacy.result.result.tools).toHaveLength(52);

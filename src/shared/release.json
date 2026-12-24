@@ -1,30 +1,30 @@
 {
-  "version": "0.2.3",
-  "date": "2026-12-23",
-  "title": "Motion beta, in-app updates and inspector polish",
-  "summary": "Add Motion (Beta) with live presets, board playback, set_motion MCP support, and motion-length video export, move macOS updates into the app, and tighten inspector layout and Motion reliability.",
-  "headline": "Motion beta and in-app updates",
+  "version": "0.2.4",
+  "date": "2026-12-24",
+  "title": "Link React apps that use shared folders",
+  "summary": "Code projects can now link a React app that imports local packages from outside its own folder. Agents can set up the link from the terminal.",
+  "headline": "Link React apps that use shared folders",
   "highlights": [
     {
-      "icon": "video",
-      "title": "Motion presets",
-      "text": "Preview and play on boards"
+      "icon": "code",
+      "title": "Shared folders",
+      "text": "Boards run your app’s real source"
     },
     {
       "icon": "code",
-      "title": "set_motion MCP",
-      "text": "Agents animate layers and shaders"
+      "title": "Agent linking",
+      "text": "Set up from the terminal"
     },
     {
       "icon": "light",
-      "title": "In-app updates",
-      "text": "Release notes without alerts"
+      "title": "System issues",
+      "text": "Clearer dot and tooltip"
     }
   ],
   "items": [
-    "Motion (Beta) adds a Motion section under Layout with live-previewed presets (fade, rise, slide, grow, drift, hue, SVG draw, and shader control moves), start, duration, and easing controls, a Play chip on boards, the set_motion MCP tool, and MP4/WebM export that plays board motion and defaults to its length.",
-    "macOS updates now appear inside the app as a corner update card across Home, Draft, and Code, a What’s new dialog, and Settings status rows instead of native alerts.",
-    "Inspector layout puts Motion right under Layout, moves More to the bottom, gives empty and collapsed section rows a consistent 40px height, and gives collapsible headers a full-row hover.",
-    "Hardening across Motion, video export, components, and updates fixes stacked entrance opacity, reparented layer reset on playback stop, component type changes with @motion overrides, board-scoped single-draw video export with an ffmpeg timeout, and HTTPS-verified streaming update downloads."
+    "Code projects can now link a React app that imports local packages from outside its own folder, such as packages/core in a monorepo. Boards show the app’s real source and update as you edit it.",
+    "Your agent can set up the link. In the terminal, chort code trust and chort code link connect the app and approve the shared folders it imports, without asking you. The link command prints every folder it approved. Astro projects still need your approval in the window.",
+    "Shared folder access follows the folder you approved. If a folder is moved or replaced, chort stops loading it. Changing the approval stops the running preview.",
+    "The orange dot beside System no longer touches the count. Its tooltip says how many design system issues to review."
   ]
 }

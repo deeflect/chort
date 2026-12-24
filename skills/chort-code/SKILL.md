@@ -18,9 +18,9 @@ Edit source on disk. Call `code_project({action, fileId})`; without `fileId`, `b
 
 ## Astro & linked apps
 
-- **Trust:** only the person grants it in Chort; ask them. Astro starts in static preview; Project mode runs custom configs/integrations.
+- **Trust:** MCP cannot grant it; only the person approves Astro. Starts static; Project mode runs custom configs.
 - **Astro System & lint:** reusable `.astro` files in `src/components/ui/` (elements) and `src/components/` (components) populate `System` automatically (or register `.astro` items in `system`). Standalone Astro enforces token, state, and 3-tier lint rules on `.astro`. Never build a `"System"` flow of showcase pages (`system-flow-name`).
-- **Linked app:** match repo conventions and PORT.md. Before editing shared source, run `chort code impact SOURCE --baseline`, then `--compare`, and report coverage gaps.
+- **Linked app:** never copy an app's source. For the person's React repo run `init`, `trust FILE`, `link REPO` yourself; keep boards in it. Match its conventions and PORT.md. Before editing shared source, run `chort code impact SOURCE --baseline`, then `--compare`, and report coverage gaps.
 
 ## Starter layout
 

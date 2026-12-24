@@ -71,7 +71,7 @@ export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry
     const instance = url?.searchParams.get('instance');
     const sessionId = session ?? (instance ? `instance:${instance}` : undefined);
     const code = url?.searchParams.get('profile') === 'code';
-    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.2.3' }, { instructions: code ? codeInstructions : instructions, capabilities: { tools: {} } });
+    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.2.4' }, { instructions: code ? codeInstructions : instructions, capabilities: { tools: {} } });
     type McpCtx = { mcpReq: { envelope?: unknown } };
     const clientName = (ctx: McpCtx) => {
       const envelope = ctx.mcpReq.envelope as Record<string, { name?: string }> | undefined;

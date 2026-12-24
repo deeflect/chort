@@ -50,6 +50,17 @@ const V020_SECTIONS = [
 const RELEASES = [
   { ...latest, id: 'v' + latest.version.replaceAll('.', '-'), status: latest.version === release.version ? 'Latest beta' : 'Preview' },
   {
+    id: 'v0-2-3', version: '0.2.3', status: 'Beta', date: '2026-12-23',
+    title: 'Motion beta, in-app updates and inspector polish',
+    summary: 'Add Motion (Beta) with live presets, board playback, set_motion MCP support, and motion-length video export, move macOS updates into the app, and tighten inspector layout and Motion reliability.',
+    items: [
+      'Motion (Beta) adds a Motion section under Layout with live-previewed presets (fade, rise, slide, grow, drift, hue, SVG draw, and shader control moves), start, duration, and easing controls, a Play chip on boards, the set_motion MCP tool, and MP4/WebM export that plays board motion and defaults to its length.',
+      'macOS updates now appear inside the app as a corner update card across Home, Draft, and Code, a What’s new dialog, and Settings status rows instead of native alerts.',
+      'Inspector layout puts Motion right under Layout, moves More to the bottom, gives empty and collapsed section rows a consistent 40px height, and gives collapsible headers a full-row hover.',
+      'Hardening across Motion, video export, components, and updates fixes stacked entrance opacity, reparented layer reset on playback stop, component type changes with @motion overrides, board-scoped single-draw video export with an ffmpeg timeout, and HTTPS-verified streaming update downloads.',
+    ],
+  },
+  {
     id: 'v0-2-2', version: '0.2.2', status: 'Beta', date: '2026-12-23',
     title: 'WebGL2 shaders, 2.5D depth relighting and reliability fixes',
     summary: 'Chort adds a 25-preset WebGL2 multi-pass shader pipeline, local WebGPU 2.5D depth relighting, MIT portable shader export, and reliability fixes across Draft, Code Mode, and core.',

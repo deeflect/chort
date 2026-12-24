@@ -203,3 +203,77 @@ it('uses exported names for aliased components and invalidates Astro plan when a
     root: repo, identity: before.identity, plan: pagePlan, module: 'src/pages/index.astro', export: 'default', trust: true, astro: true, project: true,
   })).rejects.toThrow(/changed since the preview/);
 });
+
+it('lists local packages outside the checkout and approves them through the wizard or a link', async () => {
+  const dir = dirname(repo), core = join(dir, 'packages/core'), units = join(dir, 'packages/units');
+  await put(repo, { ...APP, ...INSTALLED, 'package.json': JSON.stringify({ dependencies: { react: '^19', 'react-dom': '^19', core: 'file:../packages/core', whole: 'file:..', own: 'file:./own' }, devDependencies: { vite: '^8' } }), 'own/package.json': '{}' });
+  await put(dir, { 'packages/core/package.json': JSON.stringify({ dependencies: { units: 'file:../units' }, devDependencies: { secret: 'file:../secret' } }), 'packages/units/package.json': '{}', 'packages/secret/package.json': '{}' });
+  await symlink(core, join(repo, 'node_modules/core'));
+
+  const linked = (await call('create', { name: 'Linked' }) as { file: string }).file;
+  await call('trust', { file: linked });
+  // An agent links without the wizard, and the result names every outside folder the project may now run.
+  expect(await call('link', { file: linked, root: repo })).toEqual({ linkedRoot: 'repo', root: repo, packages: [core, units] });
+  const grants = () => Object.values(app.state.get().codeTrust ?? {}).map(g => g.link?.packages?.map(p => p.root));
+  expect(grants()).toEqual([[core, units]]);
+  // A project linked by an older Chort has no approval yet.
+  await app.state.update(s => { for (const g of Object.values(s.codeTrust!)) delete g.link!.packages; });
+
+  // Its own subfolder, a folder that contains the checkout and a package's dev-only packages are left out.
+  const setup = await inspect();
+  expect(setup.packages.map(p => [p.name, p.root])).toEqual([['core', core], ['units', units]]);
+  expect(setup.unapproved).toBe(true);
+  const approval = { root: repo, identity: setup.identity, packages: setup.packages.map(({ root, identity }) => ({ root, identity })) };
+  await expect(call('setup-packages', { ...approval, packages: approval.packages.slice(1) })).rejects.toThrow('changed since you confirmed');
+  expect(grants()).toEqual([undefined]);
+  expect(await call('setup-packages', approval)).toEqual({ files: [linked] });
+  expect(grants()).toEqual([[core, units]]);
+  expect(await inspect()).not.toHaveProperty('unapproved');
+
+  // A package added later needs a new approval, and an old plan is refused.
+  const { module, export: name, plan } = setup.candidates[0];
+  await put(dir, { 'packages/core/package.json': JSON.stringify({ dependencies: { units: 'file:../units', secret: 'file:../secret' } }) });
+  await expect(call('setup-open', { root: repo, identity: setup.identity, plan, module, export: name, trust: true })).rejects.toThrow('changed since');
+  const next = await inspect();
+  expect(next.unapproved).toBe(true);
+  // Opening another screen approves the listed folders for every project on this checkout.
+  await call('setup-open', { root: repo, identity: next.identity, plan: next.candidates[0].plan, module, export: name, trust: true });
+  expect(grants()).toEqual([1, 2].map(() => [core, join(dir, 'packages/secret'), units]));
+
+  // A checkout that cannot be read right now revokes nothing. One that dropped its packages offers to.
+  const manifest = await readFile(join(repo, 'package.json'), 'utf8');
+  await rm(join(repo, 'package.json'));
+  await expect(call('setup-packages', { ...approval, packages: [] })).rejects.toThrow('No package.json');
+  expect(grants().every(list => list?.length === 3)).toBe(true);
+  await put(repo, { 'package.json': JSON.stringify({ ...JSON.parse(manifest), dependencies: { react: '^19', 'react-dom': '^19' } }) });
+  expect(await inspect()).toMatchObject({ packages: [], unapproved: true });
+  await call('setup-packages', { ...approval, packages: [] });
+  expect(grants()).toEqual([undefined, undefined]);
+  // Linking again brings every project on the checkout up to date.
+  await put(repo, { 'package.json': manifest });
+  await call('link', { file: linked, root: repo });
+  expect(grants()).toEqual([1, 2].map(() => [core, join(dir, 'packages/secret'), units]));
+});
+
+it('finds workspace packages where Node would and ignores names that climb out of node_modules', async () => {
+  const dir = dirname(repo), core = join(dir, 'packages/core'), units = join(dir, 'packages/units'), early = join(dir, 'packages/early');
+  await put(repo, { ...APP, ...INSTALLED, 'package.json': JSON.stringify({ dependencies: { react: '^19', 'react-dom': '^19', core: 'workspace:*', early: 'workspace:../packages/early', inside: 'file:./..inside', '../../private': 'workspace:*' }, devDependencies: { vite: '^8' } }), '..inside/package.json': '{}' });
+  await put(dir, { 'packages/core/package.json': JSON.stringify({ dependencies: { units: 'workspace:*' } }), 'packages/units/package.json': '{}', 'packages/early/package.json': '{}', 'private/package.json': '{}' });
+  await symlink(core, join(repo, 'node_modules/core'));
+  await mkdir(join(dir, 'node_modules')); await symlink(units, join(dir, 'node_modules/units'));
+  expect((await inspect()).packages.map(p => p.root)).toEqual([core, early, units]);
+});
+
+it('keeps a React project’s approved packages when an Astro page opens from the same checkout', async () => {
+  const core = join(dirname(repo), 'packages/core'), dependencies = { react: '^19', 'react-dom': '^19', core: 'file:../packages/core' };
+  await put(repo, { ...APP, ...INSTALLED, 'package.json': JSON.stringify({ dependencies, devDependencies: { vite: '^8' } }) });
+  await put(core, { 'package.json': '{}' });
+  const open = async (at: number) => {
+    const setup = await inspect(), { module, export: name, plan } = setup.candidates[at];
+    await call('setup-open', { root: repo, identity: setup.identity, plan, module, export: name, trust: true, astro: true });
+  };
+  await open(0);
+  await put(repo, { 'package.json': JSON.stringify({ dependencies: { ...dependencies, astro: '^7' } }), 'node_modules/astro/package.json': '{"version":"7.4.12"}', 'src/pages/index.astro': '<p>Home</p>' });
+  await open(0);
+  expect(Object.values(app.state.get().codeTrust ?? {}).map(g => g.link?.packages?.map(p => p.root))).toEqual([[core], undefined]);
+});

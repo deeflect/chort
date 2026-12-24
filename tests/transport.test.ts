@@ -510,11 +510,12 @@ describe('worker warm-up', () => {
       });
       expect(evil.status).toBe(403);
 
-      // Origin-less code/trust (astro/project), code/setup-open, and code/project-mode return 403 JSON { error }.
+      // Origin-less code/trust (astro/project), code/setup-open, code/setup-packages, and code/project-mode return 403 JSON { error }.
       for (const [method, payload] of [
         ['code/trust', { file: 'x.chort-code', astro: true }],
         ['code/trust', { file: 'x.chort-code', project: true }],
         ['code/setup-open', { root: '/tmp/site', trust: true }],
+        ['code/setup-packages', { root: '/tmp/site', packages: [] }],
         ['code/project-mode', { file: 'x.chort-code', project: true }],
       ] as const) {
         const res = await fetch(`http://127.0.0.1:${port}/api/${method}`, {

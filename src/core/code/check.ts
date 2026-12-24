@@ -5,17 +5,18 @@ import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { localFile, type Manifest, type SystemUsage } from './manifest.ts';
+import type { LocalPackage } from '../../shared/code.ts';
 import { sourceFiles, tokenSources } from './source.ts';
 import { readTsconfig, tsconfigRef } from './graph.ts';
 
 const require = createRequire(import.meta.url);
 const run = promisify(execFile);
-export async function projectRevision(root: string) {
+export async function projectRevision(root: string, packages: LocalPackage[] = []) {
   const hash = createHash('sha256');
   // shortcut: size+mtime misses a same-size rewrite within the filesystem's mtime granularity; hash bytes if that bites.
-  for (const name of await sourceFiles(root)) {
-    const info = await stat(await localFile(root, name));
-    hash.update(JSON.stringify([name, info.size, info.mtimeMs]));
+  for (const dir of [root, ...packages.map(p => p.root)]) for (const name of await sourceFiles(dir)) {
+    const info = await stat(await localFile(dir, name));
+    hash.update(JSON.stringify([...dir === root ? [] : [dir], name, info.size, info.mtimeMs]));
   }
   return hash.digest('hex');
 }

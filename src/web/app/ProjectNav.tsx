@@ -89,7 +89,7 @@ export function ProjectNav({ project, children, code }: { project: Linked; child
         onReset={() => setPanelLayout({ flowsHeight: null })} />}
       <div className="code-system-nav">
         <Row size="small" className="project-link project-system" icon={Component} label="System" aria-pressed={code?.selected === null}
-          trailing={<LiveGlyph state={code?.systemWork} fallback={<>{!!code?.issues && <span className="project-issues" title={code.issues + ' system issues'} />}{system}</>} />} onClick={() => choose()} />
+          trailing={<LiveGlyph state={code?.systemWork} fallback={<>{!!code?.issues && <span className="project-issues" title={`${code.issues} design system ${code.issues === 1 ? 'issue' : 'issues'}. Open System to review.`} role="img" aria-label={`${code.issues} design system ${code.issues === 1 ? 'issue' : 'issues'}`} />}{system}</>} />} onClick={() => choose()} />
       </div>
     </section>
   </nav>;

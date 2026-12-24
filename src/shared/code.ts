@@ -180,11 +180,16 @@ export type ReviewResult = {
 export type CheckRun = View & { state?: string; reference?: boolean; errors: number; findings: number };
 export type CheckedTarget = ReviewResult & { runs: CheckRun[]; skippedStates: string[] };
 export type RepoCandidate = { plan: string; module: string; export: string; name: string; reasons: string[]; wrapper?: { path: string; code: string; exists: boolean } };
+// A folder outside the linked app that the app imports as a local package. Approved by path and folder identity.
+export type LocalPackage = { root: string; identity: string };
 export type RepoSetup = {
   root: string; identity: string; name: string;
   blockers: string[]; limits: string[];
   deps: { ready: boolean; command: string; auto: boolean };
   existing: { file: string; name: string }[];
+  packages: (LocalPackage & { name: string })[];
+  // Set when a project already linked to this folder may not run every package above.
+  unapproved?: true;
   candidates: RepoCandidate[]; truncated: boolean;
   // What the project option would run, read from disk without running it.
   project?: { config: string | null; packages: string[] };
@@ -224,6 +229,7 @@ export type CodeMethods = {
   'code/create': Call<{ name: string },FileInfo>;
   'code/setup-inspect': Call<{ root: string },RepoSetup>;
   'code/setup-open': Call<{ astro?: boolean; project?: boolean; plan: string; root: string; identity: string; module: string; export: string; wrapper?: boolean; install?: boolean; trust: true },{ file: string; wrote: string[]; installed: boolean }>;
+  'code/setup-packages': Call<{ root: string; identity: string; packages: LocalPackage[] },{ files: string[] }>;
   'code/open': Call<Project,Project & { trusted: boolean; manifest: Manifest; projectMode?: ProjectMode; systemUsage?: SystemUsage; thumb: string | null; boardThumbs?: Record<string, string>; boardThumbSizes?: Record<string, ThumbSize>; portRefs?: Record<string, string>; folder: string; packages: number | null }>;
   'code/promote': Call<PromoteParams & { expect?: string },PromoteResult>;
   'code/promote-preview': Call<PromoteParams,PromotePlan>;
@@ -232,7 +238,7 @@ export type CodeMethods = {
   'code/to-canvas': Call<Project & { boardId: string; targetFile?: string; name?: string; width?: number; height?: number; state?: string },{ file: string; nodeIds: string[]; warnings: string[] }>;
   'code/trust': Call<Project & { trusted?: boolean; astro?: boolean; project?: boolean },{ trusted: boolean }>;
   'code/project-mode': Call<Project & { project: boolean; identity: string },{ project: boolean }>;
-  'code/link': Call<Project & { root: string },{ linkedRoot: string; root: string }>;
+  'code/link': Call<Project & { root: string },{ linkedRoot: string; root: string; packages?: string[] }>;
   'code/boards': Call<Partial<Project>,Layout | FileInfo[]>;
   'code/layout': Call<Project,Layout>;
   'code/start': Call<Project,{ origin: string; boards: MountInfo[]; elements?: MountInfo[]; components?: MountInfo[] }>;

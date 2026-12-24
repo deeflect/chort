@@ -11,14 +11,16 @@ import { createAstroPreview } from './astro-preview.ts';
 import { createAstroProject } from './astro-project.ts';
 import { attributeSource, tokenFile } from './source.ts';
 import { identity, localFile, readManifest } from './manifest.ts';
+import type { LocalPackage } from '../../shared/code.ts';
 
 // astro: true runs page frontmatter in the static preview. 'project' also runs the project's Astro config and integrations.
 export type ApprovedBundle = { dir: string; stamp: string; astro?: boolean | 'project' };
-export type RunnerOptions = { root: string; rootStamp: string; toolRoot: string; toolStamp: string; bundles: Record<string, ApprovedBundle>; parents: string[] };
+export type RunnerOptions = { root: string; rootStamp: string; toolRoot: string; toolStamp: string; packages: LocalPackage[]; bundles: Record<string, ApprovedBundle>; parents: string[] };
 async function run(options: RunnerOptions) {
-  const { root, toolRoot, parents } = options;
+  const { root, toolRoot, parents, packages } = options;
   const verifyRoot = async () => {
     if (await identity(root) !== options.rootStamp || toolRoot !== root && await identity(toolRoot) !== options.toolStamp) throw Error('Trusted project directory was replaced');
+    for (const p of packages) if (await realpath(p.root).then(identity, () => '') !== p.identity) throw Error(p.root + ' was moved or replaced. Ask the user to approve it again in Open Astro or React project.');
   };
   await verifyRoot();
   const require = createRequire(join(root, 'package.json'));
@@ -30,7 +32,8 @@ async function run(options: RunnerOptions) {
   const vite: typeof import('vite') = await projectImport('vite',toolRoot);
   const clientDir = await realpath(join(dirname(createRequire(join(toolRoot,'package.json')).resolve('vite/package.json')),'dist/client'));
   if (!clientDir.startsWith(toolRoot + sep)) throw Error('Install vite inside the trusted project');
-  const approved = (p: string) => p === root || p.startsWith(root + sep) || p.startsWith(clientDir + sep);
+  const roots = [root, ...packages.map(p => p.root)];
+  const approved = (p: string) => p.startsWith(clientDir + sep) || roots.some(dir => p === dir || p.startsWith(dir + sep));
   if (!vite.version.startsWith('8.')) throw Error('Code Canvas requires Vite 8 in the trusted project');
   const entries = new Map<string,string>();
   const seenModules = new Set<string>();
@@ -57,7 +60,7 @@ async function run(options: RunnerOptions) {
     const file = id.split('?')[0];
     if (!file.startsWith('/')) return;
     const actual = await realpath(file).catch(() => undefined);
-    if (actual && !approved(actual)) throw Error('Module outside trusted root');
+    if (actual && !approved(actual)) throw Error('Module outside trusted root: ' + actual + '. If it is a local package, ask the user to approve it in Open Astro or React project.');
   }
   const invalidateCss = (target: ViteDevServer, reload: boolean) => {
     const map = target.moduleGraph?.fileToModulesMap;
@@ -189,12 +192,14 @@ async function run(options: RunnerOptions) {
     plugins,
     publicDir: 'public', css: { postcss: { plugins: [forceStates] } },
     resolve: { tsconfigPaths: true, dedupe: ['react','react-dom'] }, optimizeDeps: { rolldownOptions: { plugins: [{ name: 'chort-approved-deps', load: checkModule }] }, include: reactDeps },
-    server: { host: '127.0.0.1', port: 0, cors: false, open: false, fs: { strict: true, allow: [root,clientDir] }, hmr: { overlay: false } },
+    server: { host: '127.0.0.1', port: 0, cors: false, open: false, fs: { strict: true, allow: [...roots,clientDir] }, hmr: { overlay: false } },
   });
   let revision = 0;
+  if (packages.length) server.watcher.add(packages.map(p => p.root)); // Vite watches only its own root.
   server.watcher.on('all', (event, path) => {
-    if (['add','change','unlink'].includes(event) && /\.(?:css|[cm]?[jt]sx?|html|svg|json|astro)$/.test(path) &&
-        !relative(root,path).split(sep).some(part => part.startsWith('.') || ['node_modules','dist','build','coverage'].includes(part))) {
+    const base = roots.find(dir => path.startsWith(dir + sep));
+    if (base && ['add','change','unlink'].includes(event) && /\.(?:css|[cm]?[jt]sx?|html|svg|json|astro)$/.test(path) &&
+        !relative(base,path).split(sep).some(part => part.startsWith('.') || ['node_modules','dist','build','coverage'].includes(part))) {
       if (hasTailwind && /\.(?:[cm]?[jt]sx?|html|svg)$/.test(path)) invalidateCss(server, true);
       if (astro) {
         void astro.clear().catch(error => report(String(error)));

@@ -126,7 +126,7 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
           const args = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           // Running a project's config, Astro preview, or setup-open is granted from the app's own page only, never by a local tool or agent.
           if (req.headers.origin === undefined && (
-            method === 'code/setup-open' ||
+            method === 'code/setup-open' || method === 'code/setup-packages' ||
             (method === 'code/trust' && (args?.project === true || args?.astro === true)) ||
             (method === 'code/project-mode' && args?.project === true)
           )) {

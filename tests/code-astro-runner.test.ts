@@ -56,7 +56,7 @@ it('renders only approved static Astro boards with TS, source pins, CSS, screens
       board('dynamic', 'src/pages/[id].astro'), board('other', 'src/Card.astro'),
     ] }));
     const stamp = await identity(dir);
-    const options: RunnerOptions = { root, rootStamp: await identity(root), toolRoot, toolStamp: await identity(toolRoot),
+    const options: RunnerOptions = { root, rootStamp: await identity(root), toolRoot, toolStamp: await identity(toolRoot), packages: [],
       bundles: { denied: { dir, stamp }, approved: { dir, stamp, astro: true } }, parents: [parent] };
     const child = fork(new URL('../src/core/code/runner.ts', import.meta.url), [], {
       cwd: root, execArgv: ['--experimental-strip-types'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],

@@ -8,9 +8,9 @@ import { promisify } from 'node:util';
 import { identity } from './manifest.ts';
 import type { ApprovedBundle } from './runner.ts';
 import { digest } from './source.ts';
-import type { Status } from '../../shared/code.ts';
+import type { LocalPackage, Status } from '../../shared/code.ts';
 
-type Session = { revision?:number; changes?: Status['changes']; child?: ChildProcess; ready: Promise<string>; origin?: string; projectOrigin?: string | null; error: string | null; rootStamp: string; depsStamp?: string; toolRoot?: string; bundles: Map<string,ApprovedBundle> };
+type Session = { revision?:number; changes?: Status['changes']; child?: ChildProcess; ready: Promise<string>; origin?: string; projectOrigin?: string | null; error: string | null; rootStamp: string; packages: LocalPackage[]; depsStamp?: string; toolRoot?: string; bundles: Map<string,ApprovedBundle> };
 async function readDepsStamp(dir: string) {
   const parts = await Promise.all(['package.json', 'package-lock.json', 'node_modules/.package-lock.json'].map(async rel => {
     const s = await stat(join(dir, rel)).catch(() => null);
@@ -92,7 +92,7 @@ export function createRuntimes(parents: string[]) {
         clearTimeout(timer); reject(Error(stderr || 'Preview process exited'));
         if (sessions.get(root) === session) sessions.delete(root);
       });
-      child.send({ root, rootStamp: session.rootStamp, toolRoot, toolStamp, parents, bundles: Object.fromEntries(session.bundles) });
+      child.send({ root, rootStamp: session.rootStamp, toolRoot, toolStamp, packages: session.packages, parents, bundles: Object.fromEntries(session.bundles) });
     });
   }
   async function stopSession(root: string, expected?: Session) {
@@ -125,19 +125,21 @@ export function createRuntimes(parents: string[]) {
   }
   const stop = (root: string) => stopSession(root);
   return {
-    async start(root: string, dir: string, rootStamp: string, stamp: string, astro: ApprovedBundle['astro'] = false) {
+    async start(root: string, dir: string, rootStamp: string, stamp: string, astro: ApprovedBundle['astro'] = false, packages: LocalPackage[] = []) {
       const bundle = key(dir), approved = { dir, stamp, ...(astro && { astro }) };
-      while (stoppingByRoot.has(root)) await stoppingByRoot.get(root);
-      let s = sessions.get(root);
-      if (s) {
-        const prev = s;
-        const stale = prev.rootStamp !== rootStamp || (prev.toolRoot && prev.depsStamp !== undefined && await readDepsStamp(prev.toolRoot) !== prev.depsStamp);
-        if (stale) await stopSession(root, prev);
+      let s: Session | undefined;
+      // Checked again after every wait: another caller may have swapped the session.
+      for (;;) {
         while (stoppingByRoot.has(root)) await stoppingByRoot.get(root);
-        s = sessions.get(root);
+        const prev = s = sessions.get(root);
+        if (!prev) break;
+        const stale = prev.rootStamp !== rootStamp || JSON.stringify(prev.packages) !== JSON.stringify(packages) || (prev.toolRoot && prev.depsStamp !== undefined && await readDepsStamp(prev.toolRoot) !== prev.depsStamp);
+        if (sessions.get(root) !== prev) continue;
+        if (!stale) break;
+        await stopSession(root, prev);
       }
       if (!s) {
-        s = { ready: Promise.resolve(''), error: null, rootStamp, bundles: new Map([[bundle,approved]]) };
+        s = { ready: Promise.resolve(''), error: null, rootStamp, packages, bundles: new Map([[bundle,approved]]) };
         sessions.set(root,s);
         s.ready = launch(root,s,dir,stamp);
       }

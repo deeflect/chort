@@ -1,7 +1,7 @@
 import { access, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { acceptedDrift, manifestSchema, type CheckedTarget, type Thread } from '../../shared/code.ts';
+import { acceptedDrift, manifestSchema, type CheckedTarget, type LocalPackage, type Thread } from '../../shared/code.ts';
 import type { createAssets } from '../assets.ts';
 import type { createExporter } from '../export.ts';
 import type { DocCapturer } from '../handoff.ts';
@@ -22,7 +22,7 @@ import { digest, editStyle, editText, editToken, parseAnchor, readTokens, replac
 import { lintManifest, lintProjectArchitecture, lintSystemGraph, projectChecks, projectRevision, sortLintIssues, splitLint } from './check.ts';
 import { editProp, readCallProps } from './props.ts';
 import { importGraph, linkedScope, systemUsageAnalyzer } from './graph.ts';
-import { astroSurface, inspectRepo, openRepo } from './setup.ts';
+import { approvePackages, astroSurface, grantPackages, inspectRepo, linkPackages, openRepo } from './setup.ts';
 import { explorationNote, handoffContext } from './implementations.ts';
 import { planPromote, portRefsForManifest, promoteToCode, updateOrigin, type PromoteDeps } from './promote.ts';
 import { captureBaseline, compareBaseline, crop, editScope } from './impact.ts';
@@ -121,8 +121,8 @@ export function createCode(deps: Deps) {
     return { grant, mode: astroMode(manifest, grant) };
   }
   async function startTrustedRuntime(root: string, dir: string, rootStamp: string, stamp: string, manifest: Manifest) {
-    const { mode } = verifyTrust(manifest, stamp, root, rootStamp);
-    return { ...await runtime.start(root, dir, rootStamp, stamp, mode), mode };
+    const { grant, mode } = verifyTrust(manifest, stamp, root, rootStamp);
+    return { ...await runtime.start(root, dir, rootStamp, stamp, mode, manifest.linkedRoot ? grant.link?.packages : undefined), mode };
   }
   async function pruneBoardThumbs(dir: string, boardIds: Set<string>) {
     const cache = join(dir, '.cache');
@@ -214,7 +214,7 @@ export function createCode(deps: Deps) {
             const mode = astroMode(manifest, g);
             if (!runtime.status(root, mode === 'project').running) return null;
             const startRev = runtime.status(root).revision ?? 0;
-            const session = await runtime.start(root, dir, rootStamp, stamp, mode);
+            const session = await runtime.start(root, dir, rootStamp, stamp, mode, manifest.linkedRoot ? g.link?.packages : undefined);
             if (!liveGrant()) { await runtime.forget(dir).catch(() => {}); return null; }
             return { ...session, startRev };
           });
@@ -250,6 +250,11 @@ export function createCode(deps: Deps) {
     if (action === 'create') return deps.files.createCode(str('name'),deps.template);
     if (action === 'setup-inspect') return inspectRepo(deps,str('root'));
     if (action === 'setup-open') return openRepo(deps,a);
+    if (action === 'setup-packages') {
+      const { root, files } = await approvePackages(deps,a);
+      // A running preview still serves the folders it started with.
+      return enqueue([`root:${root}`, `root:${root}:review`], async () => { await runtime.stop(root); return { files }; });
+    }
     if (action === 'handoff') {
       if (!deps.open) throw Error('Canvas promotion unavailable');
       return handoffContext({ files: deps.files, open: deps.open() }, str('sourceFile'));
@@ -382,7 +387,11 @@ export function createCode(deps: Deps) {
         if (currentGrant?.identity !== stamp || (native && currentGrant.astro !== true)) {
           throw Error(native ? 'Trust this Code project first. Open it in Chort and approve Astro execution.' : 'Ask the user to click Trust in the Chort window, then retry.');
         }
-        const linked = { alias: manifest.linkedRoot ?? 'repo', root, identity: await identity(root) };
+        const rootIdentity = await identity(root);
+        const linked = { alias: manifest.linkedRoot ?? 'repo', root, identity: rootIdentity };
+        // Whoever may link a checkout may already run its code, so the local packages it imports come with it.
+        const listed = await linkPackages(root);
+        let changed = false, packages: LocalPackage[] | undefined;
         await runtime.forget(dir);
         activeRoots.delete(file);
         let rollback: { raw: string; updated: string } | undefined;
@@ -395,20 +404,26 @@ export function createCode(deps: Deps) {
         try {
           await deps.state.update(s => {
             if (s.codeTrust?.[stamp]?.identity !== stamp) throw Error('Trust this Code project first');
+            const before = Object.values(s.codeTrust).find(g => g.link?.root === root && g.link.identity === rootIdentity && g.link.packages)?.link?.packages;
+            packages = listed ?? before;
+            changed = JSON.stringify(before ?? []) !== JSON.stringify(packages ?? []);
             s.codeTrust[stamp].link = linked;
+            grantPackages(s, { root, identity: rootIdentity, packages: packages ?? [] });
           });
         } catch (err) {
           if (rollback) await replaceFile(docPath, rollback.raw, rollback.updated).catch(() => {});
           throw err;
         }
-        return { linkedRoot: linked.alias, root };
+        // A running preview still serves the folders it started with.
+        if (changed) await runtime.stop(root);
+        return { linkedRoot: linked.alias, root, ...(packages?.length && { packages: packages.map(p => p.root) }) };
       });
     }
-    let root = dir, rootStamp = stamp;
+    let root = dir, rootStamp = stamp, packages: LocalPackage[] = [];
     if (manifest.linkedRoot) {
       const link = grant.link;
       if (!link || link.alias !== manifest.linkedRoot || await realpath(link.root) !== link.root || await identity(link.root) !== link.identity) throw Error('Link the trusted repo checkout first');
-      root = link.root; rootStamp = link.identity;
+      root = link.root; rootStamp = link.identity; packages = link.packages ?? [];
     }
     if (action === 'project-mode') {
       // Switches an already trusted Astro project between the static preview and its own dev server. It never trusts, links or widens anything else.
@@ -610,7 +625,8 @@ export function createCode(deps: Deps) {
     const isReviewAction = action === 'capture' || action === 'check' || action === 'drift' || action === 'compare' || action === 'finish' || !!acceptance;
     const rootKeys = [...new Set([dir, root])].map(r => `root:${r}${isReviewAction ? ':review' : ''}`);
     return enqueue(rootKeys, async () => {
-    const { mode: currentAstroMode } = verifyTrust(manifest, stamp, root, rootStamp);
+    const { grant: live, mode: currentAstroMode } = verifyTrust(manifest, stamp, root, rootStamp);
+    if (manifest.linkedRoot) packages = live.link?.packages ?? []; // An approval may have landed while this waited.
     if ((finishing || action === 'check') && native && currentAstroMode !== 'project' && (await astroSurface(root)).config) {
       throw Error('Enable Project mode in Chort before checking a custom Astro config.');
     }
@@ -732,7 +748,7 @@ export function createCode(deps: Deps) {
       }
       return res;
     };
-    const rev = await projectRevision(root);
+    const rev = await projectRevision(root, packages);
     const fullPage = z.boolean().optional().parse(a.fullPage) ?? false;
     const maxLongEdge = z.number().int().min(64).max(2400).optional().parse(a.maxLongEdge);
     const clip = z.object({ x: z.number().nonnegative(), y: z.number().nonnegative(), width: z.number().positive(), height: z.number().positive() }).optional().parse(a.clip);
@@ -763,7 +779,7 @@ export function createCode(deps: Deps) {
       // Opt-in before/after replay of the boards that reach one source file; never part of a check.
       return withBrowser(browser => {
         const compare = {
-          dir, root, manifest, rev,
+          dir, root, packages, manifest, rev,
           map: <T, R>(items: T[], fn: (item: T) => Promise<R>) => pool(items, 3, fn),
           capture: async (shot: { boardId: string; width: number; height: number; steps: z.infer<typeof stepsSchema> }) => {
             const res = await reviewWithRetry(shot.boardId, 'board', { width: shot.width, height: shot.height }, shot.steps, 'png', browser, false, true);
@@ -790,7 +806,7 @@ export function createCode(deps: Deps) {
       if ((!acceptance || a.rev !== undefined) && a.rev !== rev) throw stale;
       const { draft, bytes, source } = await captureReference('png');
       if (!bytes || driftFingerprint(draft, bytes) !== fingerprint ||
-          await projectRevision(root) !== rev || JSON.stringify(await readManifest(docPath)) !== JSON.stringify(manifest) ||
+          await projectRevision(root, packages) !== rev || JSON.stringify(await readManifest(docPath)) !== JSON.stringify(manifest) ||
           !(await readPortReference(dir, source)).bytes.equals(draft)) throw stale;
       if (acceptance) return acceptance.save();
       const { worstRegion, firstChangedX } = diffBoardPng(draft, bytes);
@@ -921,7 +937,7 @@ export function createCode(deps: Deps) {
     const format = quality?.format ?? (final && (native || oxlint) ? await checkFormat(root, native) : undefined);
     const diagnostics = [typeAndLint, format && !format.ok && format.diagnostics, quality?.build && !quality.build.ok && quality.build.diagnostics].filter(Boolean).join('\n');
     const runnerRevision = runtime.status(root).revision;
-    if (await projectRevision(root) !== rev || (manifest.linkedRoot && JSON.stringify(await readManifest(docPath)) !== JSON.stringify(manifest))) {
+    if (await projectRevision(root, packages) !== rev || (manifest.linkedRoot && JSON.stringify(await readManifest(docPath)) !== JSON.stringify(manifest))) {
       throw Error('Project changed during the check. Run it again against the current revision.');
     }
     const ok = (!quality || !!quality.build?.ok) && !diagnostics && !lint.length && results.every(r => !r.errors.length && r.findings.every(f => f.heuristic));
@@ -949,7 +965,7 @@ export function createCode(deps: Deps) {
     const [boardRows, elementRows, componentRows] = [shown(boards), shown(elements), shown(components)];
     const listed = new Set<CheckedTarget>([...boardRows, ...elementRows, ...componentRows]);
     return {
-      ok, rev: ok && original ? await projectRevision(root) : rev, ...(quality && {quality}), runnerRevision: finalRunnerRevision ?? runnerRevision, scope: final ? 'final' : custom ? 'custom' : 'quick', diagnostics, lint, boards: boardRows,
+      ok, rev: ok && original ? await projectRevision(root, packages) : rev, ...(quality && {quality}), runnerRevision: finalRunnerRevision ?? runnerRevision, scope: final ? 'final' : custom ? 'custom' : 'quick', diagnostics, lint, boards: boardRows,
       ...(compact && { checked: jobs.length, runs: results.reduce((count, item) => count + item.runs.length, 0),
         clean: [...boards, ...elements, ...components].flatMap((item, i) => listed.has(item) ? [] : [jobs[i].item.id]) }),
       validation: (native ? 'astro check + oxlint' : projectCheck ? 'astro check'

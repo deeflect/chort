@@ -101,6 +101,19 @@ function RepoSetupDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
+  // Projects already linked to this folder keep working in place; only the folders they may run change.
+  async function allowPackages() {
+    if (busy || !setup) return;
+    setBusy('Allowing…');
+    setError('');
+    let failed = '';
+    try { await api('code/setup-packages', { root: setup.root, identity: setup.identity, packages: setup.packages.map(({ root, identity }) => ({ root, identity })) }); }
+    catch (failure) { failed = message(failure); }
+    if (!mounted.current) return;
+    await inspect(setup.root);
+    if (failed && mounted.current) setError(failed);
+  }
+
   return (
     <Dialog label="Open Astro or React project" size="md" className="repo-setup" onClose={onClose}>
       <form className="dialog-form" onSubmit={submit}>
@@ -124,6 +137,16 @@ function RepoSetupDialog({ onClose }: { onClose: () => void }) {
               <span className="repo-setup-label">Already linked in this workspace</span>
               {setup.existing.map(project => <ItemRow key={project.file} disabled={!!busy} label={project.name} trailing={<span className="mono">Open</span>}
                 onClick={() => { openTab(project.file); onClose(); }} />)}
+            </div>
+          )}
+          {setup && !setup.blockers.length && (!!setup.packages.length || setup.unapproved) && (
+            <div className="repo-setup-field">
+              <span className="repo-setup-label">Shared folders</span>
+              <p className="repo-setup-hint">{setup.packages.length
+                ? 'This app imports code from outside its folder. Chort can run it only after you approve these folders.'
+                : 'This app no longer imports the shared folders you approved. Update its linked projects to remove their access.'}</p>
+              <ul className="repo-setup-notes">{setup.packages.map(p => <li key={p.root}>{p.name} <span className="mono">{p.root}</span></li>)}</ul>
+              {setup.unapproved && <Button disabled={!!busy} onClick={() => void allowPackages()}>{setup.packages.length ? 'Allow for linked projects' : 'Update linked projects'}</Button>}
             </div>
           )}
           {setup && !setup.blockers.length && <>
@@ -175,7 +198,8 @@ function RepoSetupDialog({ onClose }: { onClose: () => void }) {
                 <ul className="repo-setup-notes">
                   {install && <li>Runs <code className="code-sample">{setup.deps.command}</code> in the repo. It creates node_modules and skips package install scripts.</li>}
                   {writesWrapper && <li>Writes <span className="mono">{pick!.wrapper!.path}</span> in the repo.</li>}
-                  <li>Creates the project {setup.name} in this workspace and trusts it to run this folder’s code and packages on your Mac.</li>
+                  <li>Creates the project {setup.name} in this workspace and trusts it to run this folder’s code and packages{setup.packages.length ? ', and the shared folders above,' : ''} on your Mac.</li>
+                  {setup.unapproved && <li>Gives the other projects linked to this folder the same shared folders.</li>}
                   <li>Vite may cache preview files in node_modules. Existing source files stay unchanged.</li>
                 </ul>
               </div>

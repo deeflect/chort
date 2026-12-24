@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
-import type { EditScope, ImpactBaseline, ImpactReport, ImpactShot, Manifest, Steps } from '../../shared/code.ts';
+import type { EditScope, ImpactBaseline, ImpactReport, ImpactShot, LocalPackage, Manifest, Steps } from '../../shared/code.ts';
 import { projectRevision } from './check.ts';
 import { privateDir } from './comments.ts';
 import { diffBoardPng, type Region } from './drift.ts';
@@ -12,7 +12,7 @@ const MAX_SHOTS = 48, MAX_CROPS = 12, CROP_WIDTH = 480, CROP_HEIGHT = 360, PAD =
 type Shot = { boardId: string; width: number; height: number; state?: string };
 type Saved = ImpactBaseline & { shots: Shot[] };
 export type CompareDeps = {
-  dir: string; root: string; manifest: Manifest; rev: string;
+  dir: string; root: string; packages: LocalPackage[]; manifest: Manifest; rev: string;
   map: <T, R>(items: T[], fn: (item: T) => Promise<R>) => Promise<R[]>;
   capture: (shot: Shot & { steps: Steps }) => Promise<Uint8Array>;
 };
@@ -58,7 +58,7 @@ export function crop(png: Uint8Array, region: Region, firstChangedX = region.x) 
 }
 
 export async function captureBaseline(deps: CompareDeps, source: string): Promise<ImpactBaseline> {
-  const { dir, root, manifest, rev } = deps;
+  const { dir, root, packages, manifest, rev } = deps;
   await localFile(root, source);
   const { shots, skipped } = planShots(manifest, (await fileConsumers(root, manifest, source))?.boards ?? []);
   if (!shots.length) throw Error('No board renders this file, so there is nothing to compare.');
@@ -70,14 +70,14 @@ export async function captureBaseline(deps: CompareDeps, source: string): Promis
     await writeFile(join(out, i + '.png'), await deps.capture({ ...shot, steps: shot.state === undefined ? [] : board.states![shot.state] }));
   });
   // baseline.json lands last: renders from a project that moved underneath are never used.
-  if (await projectRevision(root) !== rev) throw Error('Project changed during the baseline. Capture it again.');
+  if (await projectRevision(root, packages) !== rev) throw Error('Project changed during the baseline. Capture it again.');
   const saved: Saved = { source, rev, at: new Date().toISOString(), replays: shots.length, skipped, shots };
   await writeFile(join(out, 'baseline.json'), JSON.stringify(saved));
   return meta(saved);
 }
 
 export async function compareBaseline(deps: CompareDeps, source?: string): Promise<{ baseline: ImpactBaseline; report: ImpactReport }> {
-  const { dir, root, manifest, rev } = deps, saved = await readSaved(dir);
+  const { dir, root, packages, manifest, rev } = deps, saved = await readSaved(dir);
   if (!saved) throw Error('Capture a baseline before comparing.');
   if (source !== undefined && saved.source !== source) throw Error(`Saved baseline is for ${saved.source}, not ${source}`);
   let crops = 0;
@@ -95,6 +95,6 @@ export async function compareBaseline(deps: CompareDeps, source?: string): Promi
       return { ...row, diffPct, diffPixels, region: worstRegion, ...(crops++ < MAX_CROPS && { before: crop(before, worstRegion, firstChangedX), after: crop(after, worstRegion, firstChangedX) }) };
     } catch (e) { return { ...row, diffPct: 0, diffPixels: 0, error: (e as Error).message }; }
   });
-  if (await projectRevision(root) !== rev) throw Error('Project changed during the comparison. Run it again.');
+  if (await projectRevision(root, packages) !== rev) throw Error('Project changed during the comparison. Run it again.');
   return { baseline: meta(saved), report: { rev, shots } };
 }

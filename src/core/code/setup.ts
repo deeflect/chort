@@ -3,14 +3,14 @@ import { execFile } from 'node:child_process';
 import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, isAbsolute, join, posix } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, posix, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type ts from 'typescript';
 import { z } from 'zod';
-import { manifestSchema, sourcePath, type RepoCandidate, type RepoSetup } from '../../shared/code.ts';
+import { manifestSchema, sourcePath, type LocalPackage, type RepoCandidate, type RepoSetup } from '../../shared/code.ts';
 import { searchDirs } from '../connect.ts';
 import type { createFiles } from '../workspace/files.ts';
-import type { createWorkspaceState } from '../workspace/state.ts';
+import type { createWorkspaceState, WorkspaceState } from '../workspace/state.ts';
 import { identity, localFile } from './manifest.ts';
 import { digest, replaceFile, sourceFiles, tokenFile } from './source.ts';
 
@@ -141,6 +141,47 @@ export async function astroSurface(root: string, declared?: Record<string, strin
   return { config, packages: Object.keys(declared ?? { ...pkg?.dependencies, ...pkg?.devDependencies }).filter(name => /^@astrojs\/(?!check$|ts-plugin$|language-server$)|astro-/.test(name)).sort() };
 }
 
+// Folders outside the checkout that its package.json loads as local packages, and theirs in turn.
+async function localPackages(root: string) {
+  const found: RepoSetup['packages'] = [], within = (dir: string, path: string) => (path + sep).startsWith(dir === sep ? dir : dir + sep);
+  async function visit(dir: string) {
+    const pkg = await json(join(dir, 'package.json'));
+    for (const [name, spec] of Object.entries<unknown>({ ...pkg?.dependencies, ...dir === root && pkg?.devDependencies })) {
+      const local = typeof spec === 'string' && /^(file|link|portal|workspace):(.*)$/.exec(spec);
+      if (!local || name.split('/').includes('..')) continue;
+      // What Node would load first; the declared path stands in before packages are installed.
+      let target = '';
+      for (let at = dir; !target; at = dirname(at)) {
+        target = await realpath(join(at, 'node_modules', name)).catch(() => '');
+        if (at === dirname(at)) break;
+      }
+      target ||= await realpath(join(root, 'node_modules', name)).catch(() => '');
+      if (!target && (local[1] !== 'workspace' || local[2].startsWith('.'))) target = await realpath(resolve(dir, local[2])).catch(() => '');
+      const stamp = target && await identity(target).catch(() => '');
+      // A folder that contains the checkout would open far more than one package.
+      if (!stamp || within(root, target) || within(target, root) || found.some(p => p.root === target)) continue;
+      found.push({ name, root: target, identity: stamp });
+      await visit(target);
+    }
+  }
+  await visit(root);
+  return found.sort((a, b) => a.root.localeCompare(b.root));
+}
+const isNativeAstro = (declared: Record<string, string>, installed?: string) => !!declared.astro && /^7(?:\.|$)/.test(installed ?? declared.astro.match(/\d+/)?.[0] ?? '7');
+// What linking this checkout lets it run. Undefined when it cannot be told or, for a native Astro site, is not used.
+export async function linkPackages(root: string) {
+  const pkg = await json(join(root, 'package.json'));
+  if (!pkg || isNativeAstro({ ...pkg.dependencies, ...pkg.devDependencies }, (await json(join(root, 'node_modules/astro/package.json')))?.version)) return;
+  return toGrant(await localPackages(root));
+}
+const toGrant = (packages: RepoSetup['packages']) => packages.map(({ root, identity }) => ({ root, identity }));
+// The approval belongs to the checkout, so every project linked to it runs with the same folders.
+export function grantPackages(s: WorkspaceState, setup: Pick<RepoSetup, 'root' | 'identity' | 'project'> & { packages: LocalPackage[] }) {
+  if (setup.project) return; // Packages are not listed for a native Astro site, so an empty list there revokes nothing.
+  const grants = Object.values(s.codeTrust ?? {}).filter(g => g.link?.root === setup.root && g.link.identity === setup.identity);
+  for (const { link } of grants) if (setup.packages.length) link!.packages = setup.packages.map(({ root, identity }) => ({ root, identity })); else delete link!.packages;
+}
+
 export async function inspectRepo(deps: Pick<Deps, 'files' | 'state'>, input: string): Promise<RepoSetup> {
   const path = input.trim().replace(/^~(?=\/|$)/, homedir());
   if (!isAbsolute(path)) throw Error('Enter the full path to the project folder');
@@ -151,7 +192,7 @@ export async function inspectRepo(deps: Pick<Deps, 'files' | 'state'>, input: st
   const name = basename(root).replace(/\.\.+|^\.|[\\\0]/g, '').trim();
   const astro = !!declared.astro;
   const setup: RepoSetup = {
-    root, identity: stamp, name: name && name !== 'archive' ? name : 'React project', limits: [], existing: [], candidates: [], truncated: false,
+    root, identity: stamp, name: name && name !== 'archive' ? name : 'React project', limits: [], existing: [], packages: [], candidates: [], truncated: false,
     deps: { ready: false, command: '', auto: false },
     blockers: !pkg ? ['No package.json in this folder. Choose the folder that holds the app’s package.json.'] : [
       ...astro || declared.react ? [] : ['package.json does not list react.'],
@@ -163,7 +204,7 @@ export async function inspectRepo(deps: Pick<Deps, 'files' | 'state'>, input: st
   const installed = async (name: string) => (await json(join(root, 'node_modules', name, 'package.json')))?.version as string | undefined;
   const [react, reactDom, vite, astroVersion] = await Promise.all(['react', 'react-dom', 'vite', 'astro'].map(installed));
   const hasReact = !!declared.react && !!declared['react-dom'];
-  const native = astro && /^7(?:\.|$)/.test(astroVersion ?? declared.astro.match(/\d+/)?.[0] ?? '7');
+  const native = isNativeAstro(declared, astroVersion);
   if (astro) {
     setup.limits.push(native
       ? 'Astro 7 pages under src/pages preview as static markup by default: no project config, integrations, client islands or bundled scripts, and type checks cover TS and TSX files only. The project option below runs this site’s own Astro dev server instead. Dynamic routes are unavailable either way.'
@@ -171,6 +212,7 @@ export async function inspectRepo(deps: Pick<Deps, 'files' | 'state'>, input: st
     if (!native && !hasReact) setup.blockers.push('This site needs Astro 7 for native page preview.');
   }
   if (native) setup.project = await astroSurface(root, declared);
+  else setup.packages = await localPackages(root);
   if (native ? astroVersion : react && reactDom) setup.deps.ready = true;
   else {
     for (let dir = dirname(root); dir !== dirname(dir); dir = dirname(dir)) if ((await json(join(dir, 'package.json')))?.workspaces || await exists(join(dir, 'pnpm-workspace.yaml'))) {
@@ -191,12 +233,15 @@ export async function inspectRepo(deps: Pick<Deps, 'files' | 'state'>, input: st
   const trust = deps.state.get().codeTrust ?? {};
   for (const info of await deps.files.list()) if (info.kind === 'code' && !info.archived) {
     const bundle = await realpath(deps.files.path(info.file)).then(identity, () => '');
-    if (trust[bundle]?.link?.root === root) setup.existing.push({ file: info.file, name: info.name });
+    const link = trust[bundle]?.link;
+    if (link?.root !== root) continue;
+    setup.existing.push({ file: info.file, name: info.name });
+    if (!native && link.identity === stamp && JSON.stringify(link.packages ?? []) !== JSON.stringify(toGrant(setup.packages))) setup.unapproved = true;
   }
 
   const lock = setup.deps.auto ? digest(await readFile(join(root, 'package-lock.json'))) : '';
   const astroConfigHash = setup.project?.config ? digest(await readFile(join(root, setup.project.config)).catch(() => '')) : '';
-  const packages = digest(JSON.stringify([pkg, setup.deps, lock, setup.limits, setup.project ?? null, astroConfigHash]));
+  const packages = digest(JSON.stringify([pkg, setup.deps, lock, setup.limits, setup.project ?? null, astroConfigHash, setup.packages]));
   const all = await sourceFiles(root), known = new Set(all), tokens = (await tokenFile(root))?.source;
   const entry = ENTRIES.find(file => known.has(file));
   // Styles the app's entry loads that neither the preview nor the chosen file would.
@@ -257,7 +302,7 @@ export async function openRepo(deps: Deps, input: unknown) {
   if (!setup.deps.ready) {
     await run('npm', INSTALL, { cwd: root, timeout: 300_000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, PATH: searchDirs(process.env, homedir()).join(delimiter) } })
       .catch(error => { throw Error('npm ci failed: ' + String((error as { stderr?: string }).stderr || (error as Error).message).trim().slice(-600)); });
-    if (await identity(root) !== setup.identity) throw Error('This folder changed during installation. Check it again.');
+    if (await identity(root) !== setup.identity || !setup.project && JSON.stringify(await localPackages(root)) !== JSON.stringify(setup.packages)) throw Error('This folder changed during installation. Check it again.');
     if (native && !(await json(join(root, 'node_modules/astro/package.json')))?.version?.startsWith('7.')) throw Error('Native page preview requires Astro 7. Check the folder again.');
     installed = true;
   }
@@ -285,7 +330,7 @@ export async function openRepo(deps: Deps, input: unknown) {
     const path = join(dir, 'chort.json');
     if (!await replaceFile(path, JSON.stringify(manifest, null, 2) + '\n', await readFile(path, 'utf8'))) throw Error('Manifest changed');
     const stamp = await identity(dir);
-    await deps.state.update(s => { (s.codeTrust ??= {})[stamp] = { identity: stamp, link: { alias: 'repo', root, identity: setup.identity, ...(native && { astro: true as const }), ...(native && a.project && { project: true as const }) } }; });
+    await deps.state.update(s => { (s.codeTrust ??= {})[stamp] = { identity: stamp, link: { alias: 'repo', root, identity: setup.identity, ...(native && { astro: true as const }), ...(native && a.project && { project: true as const }) } }; grantPackages(s, setup); });
   } catch (error) {
     if (wrapperTarget) await rm(wrapperTarget, { force: true }).catch(() => {});
     if (info) await rm(deps.files.path(info.file), { recursive: true, force: true }).catch(() => {});
@@ -294,4 +339,14 @@ export async function openRepo(deps: Deps, input: unknown) {
   }
   deps.emitFiles?.();
   return { file: info.file, wrote, installed };
+}
+
+const packageArgs = z.object({ root: z.string().min(1), identity: z.string().min(1), packages: z.array(z.object({ root: z.string(), identity: z.string() })) });
+// For projects that are already linked: approves exactly the folders the wizard listed.
+export async function approvePackages(deps: Deps, input: unknown) {
+  const a = packageArgs.parse(input), setup = await inspectRepo(deps, a.root);
+  if (setup.blockers.length) throw Error(setup.blockers[0]);
+  if (setup.identity !== a.identity || JSON.stringify(toGrant(setup.packages)) !== JSON.stringify(a.packages)) throw Error('This folder changed since you confirmed it. Check it again.');
+  await deps.state.update(s => grantPackages(s, setup));
+  return { root: setup.root, files: setup.existing.map(e => e.file) };
 }
