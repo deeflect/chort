@@ -34,14 +34,14 @@ import { constrain, penBack, penDown, penMove, penNode, PenMarks, PointMarks, ty
 import { fit as fitPath, toD, type Path, type Pt } from '../../inspect/path.ts';
 import { editablePath, hitSegment, insertPoint, mapPath, moveAnchor, moveHandle, removePoint, replacePath, toggleSmooth, viewBoxOf } from '../../inspect/pathedit.ts';
 import { readRuns, selectionOffsets, selectOffsets } from './richdom.ts';
-import { applyCamera, easeCamera, getCamera, getTargetCamera, setCamera, setMotionSink, syncCamera, useHasCamera } from './camera.ts';
+import { applyCamera, easeCamera, getAppliedCamera, getCamera, getTargetCamera, setCamera, setMotionSink, syncCamera, useHasCamera } from './camera.ts';
 import { durationMs, useModeMotion, useScreenAnchor } from '../ui/motion.ts';
 import { PanFollow, PixelGrid, ZoomFollow } from './Follow.tsx';
 import { clearGuidePick, removePickedGuide, Rulers } from './Rulers.tsx';
 import { ErrorNotice } from '../ui/ErrorNotice.tsx';
 import { ComponentChips, ComponentsButton, createComponent, detach, MessagePill } from './Components.tsx';
 import { componentIndex, isInstance, stateLabel } from './components.ts';
-import { boardRects, closeMessage, editState, fail, getPrefs, getTextEdit, lastTextStyle, pageOf, removeLayers, run, select, setTextEdit, setTextRange, setOverlayHost, setPage, setPrefs, setTool, endComment, flash, startArea, startComment, toggleUi, useAgentHover, useBare, useEditor, usePrefs, type Draft, type Tool } from './state.ts';
+import { boardRects, boxExtra, closeMessage, editState, fail, getPrefs, getTextEdit, lastTextStyle, pageOf, removeLayers, run, select, setTextEdit, setTextRange, setOverlayHost, setPage, setPrefs, setTool, endComment, flash, startArea, startComment, toggleUi, useAgentHover, useBare, useEditor, usePrefs, type Draft, type Tool } from './state.ts';
 import './canvas-overlay.css';
 
 export type Inset = { top: number; right: number; bottom: number; left: number };
@@ -687,13 +687,12 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
     cancel: () => impl.current.cancel(),
   }).current;
   const dragOwner = useRef('');
-  useLayoutEffect(() => () => { if (drag.current) impl.current.cancel(); }, [file, page, manualEditing]);
+  useLayoutEffect(() => () => { if (drag.current) impl.current.cancel(); if (editing.current) getTextEdit()?.finish(); }, [file, page, manualEditing]);
   useLayoutEffect(() => {
     if (manualEditing) return;
     // Discard unfinished geometry before leaving the pen can commit it. Keep the pin composer mounted.
     if (pen.current || points.current) redraw();
     pen.current = points.current = digit.current = null;
-    if (editing.current) getTextEdit()?.finish();
     if (latest.current.editing) editState(null);
     if (latest.current.tool === 'hand') setTool('select');
     setHover(null); setLocked(null); setPadZone(null); setBoxHover(null);
@@ -817,11 +816,9 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
   }
 
   function editText(id: string, fresh = false) {
-    const el = renderer.element(id);
-    if (!getUi().manualEditing || !el || editing.current) return;
-    // A hidden text node shows while it is edited; the reveal is written with the text, one undo step.
-    const node = latest.current.doc?.nodes[id];
-    const reveal = node && isHidden(node) ? hideUpdate(node, false) : null;
+    const el = renderer.element(id), { file: owner, doc } = latest.current, node = doc?.nodes[id];
+    if (!getUi().manualEditing || !el || editing.current || !owner || !node || client.mirror.file !== owner) return;
+    const reveal = isHidden(node) ? hideUpdate(node, false) : null;
     const show = () => { if (reveal) el.style.setProperty('display', reveal.set?.find(([name]) => name === 'display')?.[1] ?? ''); };
     show();
     editing.current = id;
@@ -835,7 +832,7 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
     range.selectNodeContents(el);
     sel?.removeAllRanges();
     sel?.addRange(range);
-    let restore = el.innerHTML, done = false;
+    let restore = el.innerHTML, done = false, bt = 0, dt = 0;
     const focused = () => (el.getRootNode() as ShadowRoot | Document).activeElement === el;
     const track = () => { const at = focused() && selectionOffsets(el); if (at) setTextRange(Math.min(at.start, at.end), Math.max(at.start, at.end)); };
     const key = (event: KeyboardEvent) => {
@@ -860,17 +857,16 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
     };
     // Focus moving into the inspector (fields, menus, popovers, the colour picker) keeps the edit; a click anywhere else ends it.
     const INSPECTOR = '.panel-right, .ins-pop, .menu, .colour, .picker, .tooltip';
-    // Focus going nowhere (body) also ends it, once the click settles; leaving the window does not.
     const blur = (event: FocusEvent) => {
       const to = event.relatedTarget as HTMLElement | null;
       if (to) { if (!to.closest(INSPECTOR)) finish(); }
-      else setTimeout(() => { const now = document.activeElement as HTMLElement | null; if (!done && !focused() && document.hasFocus() && !now?.closest(INSPECTOR)) finish(); });
+      else { clearTimeout(bt); bt = window.setTimeout(() => { const now = document.activeElement as HTMLElement | null; if (!done && !focused() && document.hasFocus() && !now?.closest(INSPECTOR)) finish(); }); }
     };
-    // composedPath: the text sits in a shadow root, so event.target is the artboard host.
-    const down = (event: PointerEvent) => { const target = event.composedPath()[0] as HTMLElement; if (!el.contains(target) && !target.closest?.(INSPECTOR)) setTimeout(finish); };
+    const down = (event: PointerEvent) => { const target = event.composedPath()[0] as HTMLElement; if (!el.contains(target) && !target.closest?.(INSPECTOR)) { clearTimeout(dt); dt = window.setTimeout(finish); } };
     const finish = () => {
       if (done) return;
       done = true;
+      clearTimeout(bt); clearTimeout(dt);
       el.removeEventListener('keydown', key);
       el.removeEventListener('blur', blur);
       el.removeEventListener('paste', paste);
@@ -884,10 +880,10 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
       worldCache.current.boards = undefined;
       setTextEdit(null);
       const show = reveal ? [{ name: 'setStyles' as const, args: { updates: [reveal] } }] : [];
-      if (fresh && !text.trim()) void removeLayers([id]);
-      else if (text.trim() && html !== before) void run(show.length ? { name: 'batch', args: { operations: [...show, { name: 'setText', args: { id, text: html } }] } } : { name: 'setText', args: { id, text: html } }).then(ok => { if (!ok) { el.innerHTML = restore; if (reveal) el.style.display = 'none'; } });
-      else { if (!text.trim()) el.innerHTML = restore; if (show.length) void run(show[0]).then(ok => { if (!ok) el.style.display = 'none'; }); }
-      viewport.current?.focus();
+      if (fresh && !text.trim()) void removeLayers([id], owner);
+      else if (text.trim() && html !== before) void run(show.length ? { name: 'batch', args: { operations: [...show, { name: 'setText', args: { id, text: html } }] } } : { name: 'setText', args: { id, text: html } }, owner).then(ok => { if (!ok) { el.innerHTML = restore; if (reveal) el.style.display = 'none'; } });
+      else { if (!text.trim()) el.innerHTML = restore; if (show.length) void run(show[0], owner).then(ok => { if (!ok) el.style.display = 'none'; }); }
+      if (getUi().active === owner) viewport.current?.focus();
     };
     const read = readRuns(el);
     setTextEdit({ id, start: 0, end: read.length, html: toHtml(read.runs), finish, after: () => {
@@ -1085,8 +1081,7 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
       const g = geometry(id), s = screen(id);
       if (!s) return [];
       const rect = selection.length === 1 ? { x: g.left, y: g.top, width: g.el.offsetWidth, height: g.el.offsetHeight } : { x: s.x / zoom, y: s.y / zoom, width: s.width / zoom, height: s.height / zoom };
-      // Boxes are measured with padding and border; a content-box node's width / height leaves them out.
-      const style = getComputedStyle(g.el), extra: [number, number] = style.boxSizing === 'border-box' ? [0, 0] : [g.el.offsetWidth - parseFloat(style.width), g.el.offsetHeight - parseFloat(style.height)];
+      const style = getComputedStyle(g.el), extra = boxExtra(style.boxSizing, g.el.offsetWidth, g.el.offsetHeight, style.width, style.height);
       return [{ id, el: g.el, host: g.host, left: g.left, top: g.top, movable: g.movable, rect, saved: [g.el.style.cssText, g.host?.style.cssText ?? ''] as [string, string], extra, pin: g.movable ? pinnedOf(doc.nodes[id], g.el) : undefined }];
     });
     const from = union(items.map(item => item.rect)), rect = union(items.flatMap(item => screen(item.id) ?? []));
@@ -1478,16 +1473,17 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
   }
   // Screen-space marks follow the camera: <Follow> re-runs these on pan and zoom without re-rendering the canvas.
   const boxLookup = (camera: Camera) => {
-    const zoom = camera.zoom, d = drag.current;
+    const d = drag.current;
     const liveLayout = !!(d && d.kind !== 'pan') || !!editing.current;
     const viewportBox = () => viewRect.current ?? viewport.current?.getBoundingClientRect() ?? null;
     const measureBox = (id: string): WorldBox | null => {
-      const el = renderer.element(id), box = viewportBox();
-      if (!box || !doc || !el || !el.isConnected || !zoom) return null;
+      const el = renderer.element(id), box = viewport.current?.getBoundingClientRect() ?? viewportBox();
+      const domCamera = getAppliedCamera() ?? camera;
+      if (!box || !doc || !el || !el.isConnected || !domCamera.zoom) return null;
       const host = renderer.hosts.get(doc.nodes[id] ? artboardOf(doc, id) : '');
       if (!host || host.hidden) return null;
       const rect = el.getBoundingClientRect();
-      return { rect: screenToWorld({ x: rect.left - box.left, y: rect.top - box.top, width: rect.width, height: rect.height }, camera), width: el.offsetWidth, height: el.offsetHeight };
+      return { rect: screenToWorld({ x: rect.left - box.left, y: rect.top - box.top, width: rect.width, height: rect.height }, domCamera), width: el.offsetWidth, height: el.offsetHeight };
     };
     // While a drag or text edit reshapes layout, only the boards it touches need fresh boxes; null means any board may change (draw, pen, points).
     const live = (() => {

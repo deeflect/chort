@@ -16,15 +16,84 @@ const GATE_STALE_MS = 5_000;
 export function acquireWorkspaceLock(lock, pid, name, { force = false } = {}) {
   // mkdir() is atomic on every filesystem (including exFAT) and serializes both fresh claims and stale-lock recovery.
   const gate = `${lock}.claim`;
+  const recover = `${gate}.recover`;
+  const ownerFile = `${gate}/owner`;
+  const recoverOwner = `${recover}/owner`;
+  const token = `${pid}:${crypto.randomUUID()}`;
+  const isIgnorable = err => err?.code === 'ENOENT';
+  let acquired = false;
+  let gateIno = 0;
   for (let attempt = 0; attempt < 600; attempt++) {
-    try { mkdirSync(gate); break; }
-    catch (error) {
+    try {
+      mkdirSync(gate);
+    } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
-      try { if (Date.now() - statSync(gate).mtimeMs > GATE_STALE_MS) { rmSync(gate, { recursive: true, force: true }); continue; } } catch {}
-      if (attempt === 599) throw new Error(`Could not claim ${lock}`);
-      pause(10);
+      let gateStat;
+      try { gateStat = statSync(gate); } catch (e) { if (!isIgnorable(e)) throw e; }
+      if (gateStat && Date.now() - gateStat.mtimeMs > GATE_STALE_MS) {
+        let recovered = false;
+        let recOwned = false;
+        let recIno = 0;
+        try {
+          mkdirSync(recover);
+          try {
+            recIno = statSync(recover).ino;
+            writeFileSync(recoverOwner, token, { flag: 'wx' });
+            recOwned = true;
+          } catch (ownerErr) {
+            if (ownerErr?.code !== 'EEXIST' && ownerErr?.code !== 'ENOENT') {
+              try { if (!recIno || statSync(recover).ino === recIno) rmSync(recover, { recursive: true, force: true }); } catch {}
+              throw ownerErr;
+            }
+          }
+          if (recOwned) {
+            try {
+              const latest = statSync(gate);
+              if (Date.now() - latest.mtimeMs > GATE_STALE_MS && (!gateStat.ino || latest.ino === gateStat.ino)) {
+                rmSync(gate, { recursive: true, force: true });
+                recovered = true;
+              }
+            } catch (e) { if (!isIgnorable(e)) throw e; }
+            finally {
+              try {
+                if (readFileSync(recoverOwner, 'utf8') === token && (!recIno || statSync(recover).ino === recIno)) {
+                  rmSync(recover, { recursive: true, force: true });
+                }
+              } catch {}
+            }
+          }
+        } catch (recoverError) {
+          if (recoverError?.code === 'EEXIST') {
+            try {
+              const recStat = statSync(recover);
+              if (Date.now() - recStat.mtimeMs > GATE_STALE_MS) {
+                rmSync(recover, { recursive: true, force: true });
+              }
+            } catch (e) { if (!isIgnorable(e)) throw e; }
+          } else if (!isIgnorable(recoverError)) {
+            throw recoverError;
+          }
+        }
+        if (recovered) continue;
+      }
+      if (attempt < 599) pause(10);
+      continue;
     }
+    try {
+      gateIno = statSync(gate).ino;
+      writeFileSync(ownerFile, token, { flag: 'wx' });
+    } catch (error) {
+      if (error?.code === 'EEXIST' || error?.code === 'ENOENT') {
+        if (attempt < 599) pause(10);
+        continue;
+      }
+      try { if (!gateIno || statSync(gate).ino === gateIno) rmSync(gate, { recursive: true, force: true }); } catch {}
+      throw error;
+    }
+    acquired = true;
+    break;
   }
+  if (!acquired) throw new Error(`Could not claim ${lock}`);
   const temp = `${lock}.${pid}.${crypto.randomUUID()}.tmp`;
   try {
     try {
@@ -35,8 +104,12 @@ export function acquireWorkspaceLock(lock, pid, name, { force = false } = {}) {
     renameSync(temp, lock);
     return null;
   } finally {
-    rmSync(temp, { force: true });
-    rmSync(gate, { recursive: true, force: true });
+    try { rmSync(temp, { force: true }); } catch {}
+    try {
+      if (readFileSync(ownerFile, 'utf8') === token && (!gateIno || statSync(gate).ino === gateIno)) {
+        rmSync(gate, { recursive: true, force: true });
+      }
+    } catch {}
   }
 }
 

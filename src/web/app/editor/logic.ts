@@ -479,7 +479,7 @@ export function zOrder(siblings: string[], selected: string[], to: ZOrder): { id
   const first = siblings.indexOf(ids[0]), last = siblings.indexOf(ids.at(-1)!);
   const top = siblings.slice(-ids.length).every(id => set.has(id)), bottom = siblings.slice(0, ids.length).every(id => set.has(id));
   if (to === 'front' || to === 'forward') return top ? null : { ids, ...(to === 'front' || last + 2 >= siblings.length ? {} : { before: siblings[last + 2] }) };
-  return bottom ? null : { ids, before: to === 'back' ? siblings.find(id => !set.has(id)) : siblings[first - 1] };
+  return bottom ? null : { ids, before: to === 'back' || first === 0 ? siblings.find(id => !set.has(id)) : siblings[first - 1] };
 }
 
 // Z-order keys: ] to front, [ to back, ⌘] forward one step, ⌘[ back one step.

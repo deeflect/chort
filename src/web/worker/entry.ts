@@ -1,6 +1,7 @@
 import type { WorkerBridge } from '../../shared/worker.ts';
 import { standaloneHtml } from '../client/standalone.ts';
 import { Renderer } from '../render/apply.ts';
+import { estimateDepth } from '../render/depth-infer.ts';
 import { normalize, safeInline, safeSvg } from './normalize.ts';
 import { measure, measureContent, computed, rect } from './measure.ts';
 import { check, previewWidth } from './check.ts';
@@ -64,7 +65,10 @@ const bridge: WorkerBridge = {
     if (seconds === null) { for (const video of videos()) if (video.readyState > 0) video.currentTime = 0; return; }
     await Promise.all(videos().map(video => seek(video, seconds)));
   },
+  setPointer: pointer => renderer.setPointer(pointer),
+  compileShaders: shaders => renderer.compileShaders(shaders),
   drawShaders: (ratio, nodeId) => renderer.drawShaders(ratio, nodeId),
+  estimateDepth: imageUrl => estimateDepth(imageUrl),
 };
 
 declare global { interface Window { chortWorker: WorkerBridge } }

@@ -19,6 +19,8 @@ let moving = false;
 let committedKey: string | null = null;
 let committedZoom = NaN;
 let committedCam: Camera | null = null;
+let appliedKey: string | null = null;
+let appliedCam: Camera | null = null;
 let pageFor: (file: string) => string | null = () => null;
 let motionSink: ((zoom: number, moving: boolean) => void) | null = null;
 let easing: { key: string; to: Camera } | null = null;
@@ -33,7 +35,10 @@ export function onCamera(fn: (camera: Camera) => void): () => void {
 }
 export function registerPanLayer(el: HTMLElement, base: Camera): () => void {
   panLayers.set(el, base);
-  el.style.transform = '';
+  const current = getAppliedCamera();
+  el.style.transform = current && current.zoom === base.zoom && (current.x !== base.x || current.y !== base.y)
+    ? `translate(${current.x - base.x}px, ${current.y - base.y}px)`
+    : '';
   return () => { panLayers.delete(el); };
 }
 
@@ -63,8 +68,10 @@ function setMoving(next: boolean, zoom: number): void {
 
 // Writes the active page's camera onto the world element; also called by the canvas on render (mount, file or page switch).
 export function applyCamera(): void {
-  const camera = getCamera();
+  const key = cameraKey(), camera = getCamera();
   if (!camera) return;
+  appliedKey = key;
+  appliedCam = camera;
   canvas.style.transform = `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`;
   // The dots layer's own inline styles only: a custom property here would restyle every board node each frame.
   const grid = dotGrid(camera);
@@ -133,6 +140,7 @@ export function setCamera(camera: Camera, keepEase = false): void {
   if (!frame) frame = requestAnimationFrame(() => flush(false));
 }
 
+export const getAppliedCamera = (): Camera | null => (cameraKey() === appliedKey ? appliedCam : null) ?? getCamera();
 export const getPanCamera = (): Camera | null => (cameraKey() === committedKey ? committedCam : null) ?? getCamera();
 export const useCamera = () => useSyncExternalStore(subscribe, getCamera);
 export const usePanCamera = () => useSyncExternalStore(subscribePan, getPanCamera);

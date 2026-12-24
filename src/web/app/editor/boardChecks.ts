@@ -4,12 +4,12 @@ export const CHECK_GROUPS = ['Rendering', 'Style suggestions', 'Unchecked'] as c
 export type CheckGroup = typeof CHECK_GROUPS[number];
 
 export const checkGroup = (issue: DesignIssue): CheckGroup => issue.status === 'unchecked' ? 'Unchecked'
-  : ['lanes', 'off-token', 'spread', 'restyle'].includes(issue.rule) ? 'Style suggestions' : 'Rendering';
+  : ['lanes', 'off-token', 'spread', 'restyle', 'shader-budget'].includes(issue.rule) ? 'Style suggestions' : 'Rendering';
 
 // The issue type as a finding row names it.
 export const RULE_LABEL: Record<DesignIssue['rule'], string> = {
   overflow: 'Overflow', 'artboard-fit': 'Fit', 'tiny-text': 'Small text', contrast: 'Contrast', lanes: 'Lanes', 'off-token': 'Token',
-  spread: 'Spacing', 'missing-font': 'Font', 'missing-media': 'Media', restyle: 'Restyle', crowding: 'Crowding',
+  spread: 'Spacing', 'missing-font': 'Font', 'missing-media': 'Media', restyle: 'Restyle', crowding: 'Crowding', 'shader-budget': 'Shader',
 };
 // The full diagnostic, shown on demand. The width has its own chip, so the worker's "[390px] " prefix is dropped.
 export const checkDetail = (issue: DesignIssue) => issue.message.replace(/^\[\d+px\] /, '');

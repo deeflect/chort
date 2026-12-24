@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Code2, File, Layers2, Plus, X } from 'lucide-react';
 import { isCodePath, stripDocumentSuffix } from '../../shared/document-path.ts';
+import { commitActiveEdit } from './DesktopMenus.tsx';
 import { NewFileMenu } from './NewFile.tsx';
 import { projectTabs, type ProjectTab, tabScrollMetrics, type TabScrollState } from './logic.ts';
 import { RepoSetupHost } from './setup/RepoSetup.tsx';
@@ -93,7 +94,7 @@ export function TabBar() {
 
   return <header className="tabbar">
     <Tooltip label="Home">
-      <button type="button" className={`tab-home interactive${active === null ? ' is-active' : ''}`} aria-label="Home" aria-pressed={active === null} onClick={() => setUi({ active: null })}>
+      <button type="button" className={`tab-home interactive${active === null ? ' is-active' : ''}`} aria-label="Home" aria-pressed={active === null} onClick={() => { commitActiveEdit(); setUi({ active: null }); }}>
         <Glyph state="idle" size={16} />
       </button>
     </Tooltip>
@@ -132,11 +133,11 @@ export function TabBar() {
     {tabMenu && tabs.includes(tabMenu.file) && (() => {
       const idx = tabs.indexOf(tabMenu.file);
       return <Menu anchor={tabMenu.anchor} label="Tab" onClose={() => setTabMenu(null)} items={[
-        { label: 'Close', keycap: tabMenu.file === active ? `${MAC ? '⌘' : 'Ctrl '}W` : undefined, onSelect: () => closeTab(tabMenu.file) },
-        { label: 'Close others', disabled: tabs.length <= 1, onSelect: () => closeTabs('others', tabMenu.file) },
-        { label: 'Close to the right', disabled: idx === tabs.length - 1, onSelect: () => closeTabs('right', tabMenu.file) },
+        { label: 'Close', keycap: tabMenu.file === active ? `${MAC ? '⌘' : 'Ctrl '}W` : undefined, onSelect: () => { commitActiveEdit(); closeTab(tabMenu.file); } },
+        { label: 'Close others', disabled: tabs.length <= 1, onSelect: () => { commitActiveEdit(); closeTabs('others', tabMenu.file); } },
+        { label: 'Close to the right', disabled: idx === tabs.length - 1, onSelect: () => { commitActiveEdit(); closeTabs('right', tabMenu.file); } },
         'separator',
-        { label: 'Close all', onSelect: () => closeTabs('all') },
+        { label: 'Close all', onSelect: () => { commitActiveEdit(); closeTabs('all'); } },
       ]} />;
     })()}
   </header>;
@@ -149,11 +150,11 @@ function Tab({ file, link, active, onContextMenu }: { file: string; link?: Proje
   const name = fileName(link?.code ?? file);
   const TabIcon = link ? Layers2 : isCodePath(file) ? Code2 : File;
   return <div role="tab" tabIndex={active ? 0 : -1} aria-selected={active} className={`tab interactive${link ? ' project-tab' : ''}${active ? ' is-active' : ''}`} title={name}
-    onClick={() => setUi({ active: file })}
+    onClick={() => { commitActiveEdit(); setUi({ active: file }); }}
     onContextMenu={onContextMenu}
-    onAuxClick={event => { if (event.button === 1) closeTab(file); }}
+    onAuxClick={event => { if (event.button === 1) { commitActiveEdit(); closeTab(file); } }}
     onKeyDown={event => {
-      if ((event.key === 'Enter' || event.key === ' ') && event.target === event.currentTarget) { event.preventDefault(); setUi({ active: file }); }
+      if ((event.key === 'Enter' || event.key === ' ') && event.target === event.currentTarget) { event.preventDefault(); commitActiveEdit(); setUi({ active: file }); }
       if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
         const next = (event.key === 'ArrowRight' ? event.currentTarget.nextElementSibling : event.currentTarget.previousElementSibling) as HTMLElement | null;
         if (next?.getAttribute('role') === 'tab') { next.focus(); next.click(); }
@@ -163,6 +164,6 @@ function Tab({ file, link, active, onContextMenu }: { file: string; link?: Proje
     <span className="tab-name">{name}</span>
     {link && <span className="tab-side">{file === link.code ? 'Code' : 'Draft'}</span>}
     <IconButton icon={X} size={12} className="tab-close" label={`Close ${name}`} tabIndex={active ? 0 : -1}
-      onClick={event => { event.stopPropagation(); closeTab(file); }} />
+      onClick={event => { event.stopPropagation(); commitActiveEdit(); closeTab(file); }} />
   </div>;
 }

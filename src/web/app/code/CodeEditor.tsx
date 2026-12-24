@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Box,
   Component,
-  Terminal,
-  FolderOpen,
   Hand,
   LayoutGrid,
   Maximize2,
@@ -21,10 +18,8 @@ import {
   X,
 } from 'lucide-react';
 import type { FrameRect, ImpactShot, OutlineNode, Steps, Target, Thread } from '../../../shared/code.ts';
-import { fileName } from '../TabBar.tsx';
 import { getUi, setUi, useUi } from '../store.ts';
 import { Button, ControlRail, ControlRailDivider, ControlRailValue, IconButton, keepFocus, SkeletonShell } from '../ui/controls.tsx';
-import { Dialog, DialogBody, DialogFoot, DialogHead } from '../ui/Dialog.tsx';
 import { LocationPill, projectLocationItems } from '../LocationPill.tsx';
 import { useLinkedProject } from '../ProjectNav.tsx';
 import { takeImplementation } from '../editor/handoff.ts';
@@ -102,6 +97,9 @@ function loadOffsets(file: string): Record<string, BoardOffset> {
     return {};
   }
 }
+
+export { CodeTrustDialog } from './CodeTrustDialog.tsx';
+import { CodeTrustDialog } from './CodeTrustDialog.tsx';
 
 export default function CodeEditor({ file }: { file: string }) {
   const [outlines, setOutlines] = useState<Record<string, OutlineNode[]>>({});
@@ -207,8 +205,7 @@ export default function CodeEditor({ file }: { file: string }) {
   useModeMotion(bottom, manualEditing, { move: false, leave: '.code-history' });
   useModeMotion(dock, manualEditing, { size: true });
   useModeMotion(playback, interactMode, { move: false, leave: true });
-  const pendingSelect = useRef<Target | null>(null),
-    waiting = useRef(false);
+  const pendingSelect = useRef<Target | null>(null);
   const interact = systemOpen
     ? (interactMode || peek ? active || 'system' : null)
     : ((peek ? hoveredBoard || active : interactMode ? focusedBoard : '') || null);
@@ -1287,45 +1284,7 @@ export default function CodeEditor({ file }: { file: string }) {
           playback={{ live, reducedMotion, onReducedMotion: setReducedMotion }}
         />
       )}
-      {trustGate && (
-        <Dialog label={'Trust ' + fileName(file) + '?'} size="sm" className="code-trust" onClose={() => setPreviewOnly(true)}>
-          <DialogHead title={`Trust ${fileName(file)}?`} onClose={() => setPreviewOnly(true)} />
-          <DialogBody>
-            <p>{state.project?.manifest.boards.some(board => board.module.endsWith('.astro'))
-              ? 'Chort installs packages from the lockfile and runs Astro server code on your Mac. Trust only projects you know.'
-              : 'Chort runs this folder’s dev server and packages on your Mac.'}</p>
-            <div className="code-trust-info">
-              <FolderOpen size={14} />
-              <span>{state.project?.folder}</span>
-              <Terminal size={14} />
-              <span>Vite preview server</span>
-              {state.project?.packages != null && (
-                <>
-                  <Box size={14} />
-                  <span>{state.project.packages} packages</span>
-                </>
-              )}
-            </div>
-          </DialogBody>
-          <DialogFoot error={state.error || undefined}>
-            <Button variant="ghost" onClick={() => setPreviewOnly(true)}>Preview only</Button>
-            <Button
-              variant="primary"
-              onClick={async () => {
-                if (waiting.current) return;
-                waiting.current = true;
-                try {
-                  await state.trust();
-                } finally {
-                  waiting.current = false;
-                }
-              }}
-            >
-              Trust and run
-            </Button>
-          </DialogFoot>
-        </Dialog>
-      )}
+      {trustGate && <CodeTrustDialog file={file} project={state.project} error={state.error || undefined} onClose={() => setPreviewOnly(true)} onTrust={state.trust} />}
     </div>
   );
 }

@@ -39,13 +39,24 @@ export const recentLogs = () => lines.join('\n').split(homedir()).join('~').slic
 
 export async function sendReport(raw: Record<string, unknown>, system: SystemInfo, logs: string, url = process.env.CHORT_REPORT_URL ?? 'https://chort.design/api/report'): Promise<{ ref: string }> {
   const { text, email, screenshot, crash } = validateReport(raw);
+  let clientError: string | undefined;
   try {
     const response = await fetch(url, {
       method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({ text, email, system, logs: raw.logs === true ? logs : undefined, crash, screenshot }),
     });
-    const ref = response.ok ? (await response.json() as { ref?: unknown }).ref : undefined;
-    if (typeof ref === 'string') return { ref };
+    if (response.ok) {
+      const ref = (await response.json() as { ref?: unknown }).ref;
+      if (typeof ref === 'string') return { ref };
+    } else if (response.status === 429) {
+      clientError = 'Too many reports. Try again in a minute.';
+    } else if (response.status === 413) {
+      clientError = 'Report is too large.';
+    } else if (response.status === 400) {
+      const body = await response.json().catch(() => null) as { error?: unknown } | null;
+      const msg = typeof body?.error === 'string' ? body.error.trim() : '';
+      clientError = msg && msg.length <= 200 ? msg : 'Invalid bug report.';
+    }
   } catch {}
-  throw Error(REPORT_ERROR);
+  throw Error(clientError ?? REPORT_ERROR);
 }

@@ -47,7 +47,7 @@ function diffNodeFields(before: Node, after: Node): string[] {
   if (before.parent !== after.parent || before.order !== after.order) fields.push('moved');
   if (before.text !== after.text) fields.push('text');
   if (before.svg !== after.svg) fields.push('svg');
-  if (before.src !== after.src || before.alt !== after.alt) fields.push('src');
+  if (before.src !== after.src || before.alt !== after.alt || before.depthSrc !== after.depthSrc) fields.push('src');
   if (before.inputType !== after.inputType || before.placeholder !== after.placeholder) fields.push('input');
   if (!sameJson(before.video, after.video)) fields.push('video');
   if (!sameJson(before.shader, after.shader)) fields.push('shader');

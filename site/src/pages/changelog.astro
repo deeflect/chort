@@ -50,6 +50,18 @@ const V020_SECTIONS = [
 const RELEASES = [
   { ...latest, id: 'v' + latest.version.replaceAll('.', '-'), status: latest.version === release.version ? 'Latest beta' : 'Preview' },
   {
+    id: 'v0-2-1', version: '0.2.1', status: 'Beta', date: '2026-12-23',
+    title: 'Review sidebar persistence, Astro System and full screen',
+    summary: 'Review mode keeps its sidebar open across tabs and modes, Astro projects populate System and run full lint checks, and macOS full screen clears the traffic-light inset.',
+    items: [
+      'Draft Review mode adds the Open project panel toggle and read-only left sidebar, matching Code Review mode.',
+      'The Review sidebar stays open across pages, tabs, Draft and Code switches, and restarts until you close it.',
+      'Astro Code projects auto-populate System and sidebar counts from reusable components in src/components/ui/ and src/components/, and render explicit .astro targets in manifest.system.',
+      'Standalone Astro projects now run chort’s lint, three-tier dependency, orphan-module, raw-control, and duplicate System-flow checks on .astro files, with updated chort and chort-code skills.',
+      'macOS full screen clears the left traffic-light inset in the tab bar and bare editor.',
+    ],
+  },
+  {
     id: 'v0-2-0', version: '0.2.0', status: 'Beta', date: '2026-12-23',
     title: 'Review mode, Astro 7 and linked projects',
     summary: 'Draft and Code open in Review mode with Select ready, linked views share one workspace, and Astro 7 previews alongside React.',

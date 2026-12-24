@@ -35,4 +35,7 @@ export type ApiMethods = CodeMethods & {
   'nodes.snapshot': { params: { file: string; url: string; width: number; parent: string }; result: { nodes: NewNode[]; warnings: string[] } };
   export: { params: { file: string; nodeId: string; format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg' | 'mp4' | 'webm'; scale: number; seconds?: number }; result: Uint8Array };
   'export.handoff': { params: { file: string; nodeId: string }; result: { path: string; files: string[]; rev: number; notes: number; assets: number; warnings: string[] } };
+  'depth.status': { params: Record<string, never>; result: { ready: boolean; modelId: string; cachedBytes: number; approxMb: number } };
+  'depth.prepare': { params: Record<string, never>; result: { ready: true; modelId: string; cachedBytes: number } };
+  'depth.save': { params: { file: string; nodeId: string; dataUrl: string; applyShader?: boolean; expectedSrc?: string }; result: { depthSrc: string; rev: number } };
 };

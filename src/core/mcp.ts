@@ -30,7 +30,7 @@ export const CORE_TOOLS = new Set([
 
 const mutatingReads = new Set(['open_file', 'export', 'export_handoff', 'finish_working_on_nodes']);
 const destructive = new Set(['delete_nodes', 'archive_nodes', 'restore_checkpoint', 'manage_resources', 'detach_instance', 'write_html', 'set_tokens']);
-const idempotent = new Set(['finish_working_on_nodes', 'rename_nodes', 'set_notes', 'set_text_content', 'set_image', 'update_styles', 'set_comment_thread_status', 'update_pages', 'arrange_pages']);
+const idempotent = new Set(['finish_working_on_nodes', 'rename_nodes', 'set_notes', 'set_text_content', 'set_image', 'set_shader', 'update_styles', 'set_comment_thread_status', 'update_pages', 'arrange_pages']);
 const openWorld = new Set(['snapshot_url', 'compare_url', 'write_html', 'update_styles', 'set_image', 'import_paper', 'get_font_family_info', 'export_handoff', 'search_icons', 'report_issue']);
 
 // Only hints that differ from the MCP defaults (readOnly false, destructive true, idempotent false, openWorld true); destructive and idempotent only mean something on a write.
@@ -71,7 +71,7 @@ export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry
     const instance = url?.searchParams.get('instance');
     const sessionId = session ?? (instance ? `instance:${instance}` : undefined);
     const code = url?.searchParams.get('profile') === 'code';
-    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.2.1' }, { instructions: code ? codeInstructions : instructions, capabilities: { tools: {} } });
+    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.2.2' }, { instructions: code ? codeInstructions : instructions, capabilities: { tools: {} } });
     type McpCtx = { mcpReq: { envelope?: unknown } };
     const clientName = (ctx: McpCtx) => {
       const envelope = ctx.mcpReq.envelope as Record<string, { name?: string }> | undefined;

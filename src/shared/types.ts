@@ -5,7 +5,7 @@ export type DisabledStyle = [property: string, value: string, layerIndex?: numbe
 export type Node = {
   id: NodeId; type: 'frame' | 'text' | 'svg' | 'image' | 'video'; name: string;
   parent: string; order: string; styles: Style[]; off?: DisabledStyle[];
-  tag?: string; text?: string; svg?: string; src?: string; alt?: string; inputType?: string; placeholder?: string; video?: VideoFlags; shader?: Shader; exports?: { format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg' | 'mp4' | 'webm' | 'handoff'; scale: string; seconds?: number }[];
+  tag?: string; text?: string; svg?: string; src?: string; depthSrc?: string; alt?: string; inputType?: string; placeholder?: string; video?: VideoFlags; shader?: Shader; exports?: { format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg' | 'mp4' | 'webm' | 'handoff'; scale: string; seconds?: number }[];
   layoutSet?: string;
   locked?: boolean; // editor-only: not selectable or draggable on the canvas, never CSS
   note?: string; // developer note: plain text handoff intent, never rendered
@@ -19,7 +19,36 @@ export type Node = {
 export type Guide = { axis: 'x' | 'y'; at: number }; // x: a vertical line at that x; y: a horizontal one; whole px
 export type LayoutGrid = { kind: 'columns' | 'rows'; count: number; gutter: number; margin: number } | { kind: 'grid'; size: number };
 export type VideoFlags = { loop?: boolean; muted?: boolean; autoplay?: boolean }; // video nodes only
-export type Shader = { kind: 'mesh' | 'grain' | 'waves' | 'dots'; colors: string[]; speed: number; scale: number }; // frame nodes only
+export type ShaderLegacyKind = 'mesh' | 'grain' | 'waves' | 'dots';
+export type ShaderPresetKind =
+  | ShaderLegacyKind
+  | 'aurora' | 'nebula' | 'liquid' | 'sdf-glass' | 'grid-glow' | 'caustics'
+  | 'fluted-glass' | 'ascii' | 'halftone' | 'chromatic' | 'ripple' | 'bloom'
+  | 'god-rays' | 'window-light' | 'light-trail' | 'recursive-grid' | 'glass-ribbon' | 'halation' | 'guilloche' | 'bokeh'
+  | 'depth-relight';
+export type ShaderKind = ShaderPresetKind | 'custom';
+export type ShaderDownsample = 0.25 | 0.5 | 1;
+export type ShaderControl =
+  | { name: string; label?: string; type: 'float'; min: number; max: number; step?: number; default: number }
+  | { name: string; label?: string; type: 'color'; default: string }
+  | { name: string; label?: string; type: 'bool'; default: boolean }
+  | { name: string; label?: string; type: 'vec2'; min?: number; max?: number; default: [number, number] };
+export type ShaderParamValue = number | string | boolean | [number, number];
+export type ShaderPass = { fragment: string; downsample?: ShaderDownsample; feedback?: boolean };
+export type ShaderLayer = {
+  kind: ShaderKind;
+  name?: string;
+  enabled?: boolean;
+  colors: string[];
+  speed: number;
+  scale: number;
+  passes?: ShaderPass[];
+  controls?: ShaderControl[];
+  params?: Record<string, ShaderParamValue>;
+  downsample?: ShaderDownsample;
+};
+export type ShaderStack = { kind: 'stack'; layers: ShaderLayer[] };
+export type Shader = ShaderLayer | ShaderStack; // frame, image, and video nodes
 export type Page = { id: string; name: string; order: string; background: string; icon?: string; archive?: true; note?: string; guides?: Guide[] }; // archive: the one page holding superseded boards
 export type Comment = { id: string; nodeId: NodeId; offset: { x: number; y: number }; region?: CommentRegion; status: 'open' | 'resolved'; resolvedBy?: Actor; messages: { author: Actor; text: string; at: string; attachments?: Attachment[] }[] }; // nodeId may be a node ID or a page ID (canvas world offset)
 export type CommentRegion = { x: number; y: number; width: number; height: number }; // an area comment, in the same space as offset (board px, or canvas px on a page); the pin sits at its top-right corner

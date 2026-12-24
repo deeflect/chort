@@ -1,13 +1,13 @@
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "date": "2026-12-23",
-  "title": "Review sidebar persistence, Astro System and full screen",
-  "summary": "Review mode keeps its sidebar open across tabs and modes, Astro projects populate System and run full lint checks, and macOS full screen clears the traffic-light inset.",
+  "title": "WebGL2 shaders, 2.5D depth relighting and reliability fixes",
+  "summary": "Chort adds a 25-preset WebGL2 multi-pass shader pipeline, local WebGPU 2.5D depth relighting, MIT portable shader export, and reliability fixes across Draft, Code Mode, and core.",
   "items": [
-    "Draft Review mode adds the Open project panel toggle and read-only left sidebar, matching Code Review mode.",
-    "The Review sidebar stays open across pages, tabs, Draft and Code switches, and restarts until you close it.",
-    "Astro Code projects auto-populate System and sidebar counts from reusable components in src/components/ui/ and src/components/, and render explicit .astro targets in manifest.system.",
-    "Standalone Astro projects now run chort's lint, three-tier dependency, orphan-module, raw-control, and duplicate System-flow checks on .astro files, with updated chort and chort-code skills.",
-    "macOS full screen clears the left traffic-light inset in the tab bar and bare editor."
+    "WebGL2 multi-pass shaders add 25 presets across fills and effects plus custom GLSL stacks of up to 8 layers with live theme token binding, pointer and scroll uniforms, set_shader MCP support, and MP4 export.",
+    "Local WebGPU 2.5D depth relighting downloads Depth Anything V2 Small into the local cache, estimates a depth map on WebGPU with WASM fallback, and renders 2-pass soft area shadows, smooth normals, parallax relief, and cursor-reactive lighting.",
+    "Portable shader export generates a zero-dependency MIT chort-shaders.js runtime with automatic single-pass flattening, live CSS token updates, and prefers-reduced-motion support.",
+    "Shader polish caches color and token lookups, throttles pointer updates to animation frames, shrinks oversized buffers after export, softens depth-relight shadows, cleans up fluted-glass refraction, and fixes artifacts across sdf-glass, glass-ribbon, liquid, aurora, and grain.",
+    "Draft, Code Mode, and core reliability fixes add atomic promote and manifest saves, Code trust and runtime stop serialization, safer workspace lock recovery, hardened CSS and SVG sanitizers, WebSocket error handling, isolated text edits across tab switches, fixed page drag and z-order stacking, and clearer bug-report error messages."
   ]
 }

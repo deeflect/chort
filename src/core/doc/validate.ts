@@ -1,5 +1,5 @@
 import { ASSET_PATH, NOTE_MAX, SCHEMA_VERSION } from '../../shared/config.ts';
-import { isShader } from '../../shared/shader.ts';
+import { canHaveShader, isShader } from '../../shared/shader.ts';
 import { stateName } from '../../shared/states.ts';
 import { themeName } from '../../shared/tokens.ts';
 import type { Doc } from '../../shared/types.ts';
@@ -54,7 +54,7 @@ export function validate(doc: Doc): void {
     for (const pair of node.styles) if (!Array.isArray(pair) || pair.length !== 2 || pair.some(x => typeof x !== 'string')) throw new Error(`Invalid style at ${id}`);
     for (const pair of node.off ?? []) if (!Array.isArray(pair) || ![2, 3].includes(pair.length) || typeof pair[0] !== 'string' || typeof pair[1] !== 'string' || pair.length === 3 && (!Number.isInteger(pair[2]) || (pair[2] ?? -1) < 0)) throw new Error(`Invalid hidden style at ${id}`);
     if (node.video !== undefined && (node.type !== 'video' || !record(node.video) || Object.entries(node.video).some(([flag, on]) => !['loop', 'muted', 'autoplay'].includes(flag) || typeof on !== 'boolean'))) throw Error(`Invalid video at ${id}`);
-    if (node.shader !== undefined && (node.type !== 'frame' || !isShader(node.shader))) throw Error(`Invalid shader at ${id}`);
+    if (node.shader !== undefined && (!canHaveShader(node.type) || !isShader(node.shader))) throw Error(`Invalid shader at ${id}`);
     if (node.layoutSet !== undefined && (typeof node.layoutSet !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(node.layoutSet))) throw Error(`Invalid layout set at ${id}`);
     if (badNote(node.note)) throw Error(`Invalid note at ${id}`);
     if (badGuides(node.guides) || badGrids(node.grids)) throw Error(`Invalid guides or grids at ${id}`);
@@ -62,6 +62,7 @@ export function validate(doc: Doc): void {
     if (node.component !== undefined && (node.component !== true || node.type !== 'frame') || node.source !== undefined && typeof node.source !== 'string' || node.over !== undefined && (!Array.isArray(node.over) || node.over.some(item => typeof item !== 'string'))) throw Error(`Invalid component link at ${id}`);
     if (node.states !== undefined && (!record(node.states) || Object.entries(node.states).some(([name, pairs]) => !stateName(name) || !Array.isArray(pairs) || pairs.some(pair => !Array.isArray(pair) || pair.length !== 2 || pair.some(x => typeof x !== 'string')))) || node.state !== undefined && (typeof node.state !== 'string' || !stateName(node.state))) throw Error(`Invalid states at ${id}`);
     if (node.theme !== undefined && (node.type !== 'frame' || typeof node.theme !== 'string' || !themeName(node.theme))) throw Error(`Invalid theme at ${id}`);
+    if (node.depthSrc !== undefined && (node.type !== 'image' || typeof node.depthSrc !== 'string' || !ASSET_PATH.test(node.depthSrc))) throw new Error(`Invalid depthSrc at ${id}`);
     for (const field of ['tag', 'text', 'svg', 'src', 'alt', 'inputType', 'placeholder'] as const) if (node[field] !== undefined && typeof node[field] !== 'string') throw new Error(`Invalid ${field} at ${id}`);
   }
   for (const [name, value] of Object.entries(doc.tokens)) if (!key(name) || !name.startsWith('--') || typeof value !== 'string') throw new Error(`Invalid token ${name}`);

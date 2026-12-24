@@ -319,10 +319,16 @@ function twRule(prop: string, raw: string): { clear: (token: string) => boolean;
     case 'line-height':
       return { clear: t => /^leading-/.test(t), next: !v ? '' : TW_LEADING[v] ?? `leading-${arb(v)}` };
     case 'opacity': {
-      const num = v.endsWith('%') ? parseFloat(v) : parseFloat(v) * (parseFloat(v) <= 1 ? 100 : 1);
+      const clear = (t: string) => /^opacity-/.test(t);
+      if (varName) return { clear, next: `opacity-${arb(v)}` };
+      const num = /^-?(?:\d+(?:\.\d+)?|\.\d+)%$/.test(v)
+        ? parseFloat(v)
+        : /^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(v)
+          ? parseFloat(v) * 100
+          : NaN;
       const pct = Number.isFinite(num) ? Math.max(0, Math.min(100, Math.round(num))) : NaN;
       const next = !v || Number.isNaN(pct) ? '' : pct % 5 === 0 ? `opacity-${pct}` : `opacity-[${pct}%]`;
-      return { clear: t => /^opacity-/.test(t), next };
+      return { clear, next };
     }
     default: throw Error('Unsupported style property');
   }

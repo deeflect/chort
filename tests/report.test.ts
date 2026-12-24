@@ -40,11 +40,15 @@ describe('core report', () => {
     } finally { await server.close(); }
   });
 
-  it('turns HTTP and network failures into one message', async () => {
+  it('turns HTTP 5xx and network failures into one message while surfacing 429 and 400', async () => {
     const server = await stub(500, { error: 'secret detail' });
     await expect(sendReport({ text: 'x' }, system, '', server.url)).rejects.toThrow("Couldn't reach chort.design");
     await server.close();
     await expect(sendReport({ text: 'x' }, system, '', server.url)).rejects.toThrow("Couldn't reach chort.design");
+    const limited = await stub(429, { error: 'Too many reports.' });
+    try { await expect(sendReport({ text: 'x' }, system, '', limited.url)).rejects.toThrow('Too many reports'); } finally { await limited.close(); }
+    const bad = await stub(400, { error: 'Invalid email' });
+    try { await expect(sendReport({ text: 'x' }, system, '', bad.url)).rejects.toThrow('Invalid email'); } finally { await bad.close(); }
   });
 
   it('serves redacted logs, system info and sends through the API', async () => {

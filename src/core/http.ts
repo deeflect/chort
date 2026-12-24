@@ -22,14 +22,14 @@ function parseByteRange(range: string, size: number): { start: number; end: numb
   else if (parts?.[2] && Number(parts[2]) > 0) start = Math.max(0, size - Number(parts[2]));
   return Number.isSafeInteger(start) && start < size && start <= end ? { start, end } : null;
 }
-async function serveAsset(res: import('node:http').ServerResponse, asset: AssetResult, range: string | undefined) {
+async function serveAsset(res: import('node:http').ServerResponse, asset: AssetResult, range: string | undefined, cacheControl = IMMUTABLE_CACHE) {
   if (asset.mime === 'image/svg+xml') res.setHeader('content-security-policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:");
   const size = 'path' in asset ? asset.size ?? (await stat(asset.path)).size : asset.bytes.byteLength;
   const parsed = range === undefined ? undefined : parseByteRange(range, size);
   if (parsed === null) { res.writeHead(416, { 'content-range': `bytes */${size}`, 'accept-ranges': 'bytes' }); res.end(); return; }
   const headers: Record<string, string> = parsed
-    ? { 'content-type': asset.mime, 'accept-ranges': 'bytes', 'cache-control': IMMUTABLE_CACHE, 'content-range': `bytes ${parsed.start}-${parsed.end}/${size}`, 'content-length': String(parsed.end - parsed.start + 1) }
-    : { 'content-type': asset.mime, 'accept-ranges': 'bytes', 'cache-control': IMMUTABLE_CACHE, 'content-length': String(size) };
+    ? { 'content-type': asset.mime, 'accept-ranges': 'bytes', 'cache-control': cacheControl, 'content-range': `bytes ${parsed.start}-${parsed.end}/${size}`, 'content-length': String(parsed.end - parsed.start + 1) }
+    : { 'content-type': asset.mime, 'accept-ranges': 'bytes', 'cache-control': cacheControl, 'content-length': String(size) };
   res.writeHead(parsed ? 206 : 200, headers);
   if ('path' in asset) {
     const stream = createReadStream(asset.path, parsed ? { start: parsed.start, end: parsed.end } : undefined);
@@ -48,13 +48,13 @@ export function guard(req: { headers: Record<string, string | string[] | undefin
   return origin === undefined || (typeof origin === 'string' && [`http://127.0.0.1:${port}`, `http://localhost:${port}`, browserOrigin].includes(origin));
 }
 
-export function createHttp(deps: { port: number; frameOrigins?: () => string[]; root?: string; vite?: ViteDevServer; api?: Api; browserOrigin?: string; thumb?: (file: string, board?: string) => Promise<Bytes>; portRef?: (file: string, id: string) => Promise<Bytes>; asset?: (file: string, hash: string, ext?: string) => Promise<AssetResult>; upload?: (file: string, bytes: Uint8Array, mime: string) => Promise<unknown>; font?: (name: string) => Promise<Bytes>; mcp?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void> }): Promise<Server> {
+export function createHttp(deps: { port: number; frameOrigins?: () => string[]; root?: string; vite?: ViteDevServer; api?: Api; browserOrigin?: string; thumb?: (file: string, board?: string) => Promise<Bytes>; portRef?: (file: string, id: string) => Promise<Bytes>; asset?: (file: string, hash: string, ext?: string) => Promise<AssetResult>; upload?: (file: string, bytes: Uint8Array, mime: string) => Promise<unknown>; font?: (name: string) => Promise<Bytes>; depthModel?: (name: string) => Promise<AssetResult>; mcp?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void> }): Promise<Server> {
   const server = createServer((req, res) => {
     if (!guard(req, (server.address() as AddressInfo)?.port ?? deps.port, deps.browserOrigin)) { res.writeHead(403); res.end('Forbidden'); return; }
     res.setHeader('x-content-type-options', 'nosniff');
     const sockets = ['ws://127.0.0.1:'+deps.port,'ws://localhost:'+deps.port];
     if (deps.browserOrigin) sockets.push(deps.browserOrigin.replace(/^http/,'ws'));
-    res.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' " + sockets.join(' ') + "; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; frame-src 'self' " + (deps.frameOrigins?.() ?? []).join(' '));
+    res.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' " + sockets.join(' ') + "; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; frame-src 'self' " + (deps.frameOrigins?.() ?? []).join(' '));
     if (req.method === 'GET' && req.url?.startsWith('/code-frame?')) {
       const target = frameTarget(new URL(req.url,'http://local'),deps.frameOrigins?.() ?? []);
       if (!target) { res.writeHead(404); res.end(); return; }
@@ -83,7 +83,7 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
         } catch (error) { res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: (error as Error).message })); }
       })(); return;
     }
-    if (req.method === 'GET' && (req.url?.startsWith('/api/thumb?') || req.url?.startsWith('/api/port-ref?') || req.url?.startsWith('/files/') || req.url?.startsWith('/fonts/'))) {
+    if (req.method === 'GET' && (req.url?.startsWith('/api/thumb?') || req.url?.startsWith('/api/port-ref?') || req.url?.startsWith('/files/') || req.url?.startsWith('/fonts/') || req.url?.startsWith('/models/depth-anything-v2-small/'))) {
       // Cross-site pages cannot probe which files, boards or fonts exist through <img>/<link> loads.
       res.setHeader('cross-origin-resource-policy', 'same-site');
       void (async () => {
@@ -94,6 +94,13 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
             const asset = match ? await deps.asset?.(decodeURIComponent(match[1]), match[2], match[3]) : undefined;
             if (!asset) throw Error('Not found');
             await serveAsset(res, asset, req.headers.range);
+            return;
+          }
+          if (url.pathname.startsWith('/models/depth-anything-v2-small/')) {
+            const name = decodeURIComponent(url.pathname.slice('/models/depth-anything-v2-small/'.length));
+            const modelFile = await deps.depthModel?.(name);
+            if (!modelFile) throw Error('Not found');
+            await serveAsset(res, modelFile, req.headers.range, 'no-cache');
             return;
           }
           let result: Bytes | undefined;

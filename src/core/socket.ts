@@ -30,6 +30,7 @@ type Deps = { server: Server; open: ReturnType<typeof createOpenDocuments>; even
 
 export function createSocket(deps: Deps) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
+  wss.on('error', () => {});
   const clients = new Map<WebSocket, { watched: Set<string>; snapshot: (file: string) => Promise<void> }>();
   const broadcast = (message: ServerMessage, filter?: (watched: Set<string>) => boolean) => {
     let payload: string | undefined;
@@ -57,6 +58,7 @@ export function createSocket(deps: Deps) {
     wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws));
   });
   wss.on('connection', ws => {
+    ws.on('error', () => ws.terminate());
     const watched = new Set<string>();
     const send = (message: ServerMessage) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message)); };
     async function snapshot(file: string) {

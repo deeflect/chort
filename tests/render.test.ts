@@ -63,7 +63,7 @@ describe('renderer patches', () => {
   it('falls back per shader kind and clears the failure on mount', async () => {
     const result = await page.evaluate(async () => {
       const { ShaderPainter } = await (new Function('return import("/render/shaders.ts")'))();
-      const proto = WebGLRenderingContext.prototype;
+      const proto = WebGL2RenderingContext.prototype;
       const { shaderSource, getShaderParameter } = proto;
       const sources = new WeakMap<WebGLShader, string>();
       proto.shaderSource = function (shader, source) { sources.set(shader, source); return shaderSource.call(this, shader, source); };
@@ -199,10 +199,10 @@ describe('renderer patches', () => {
     try {
       expect((await stage.capture('a', 'png')).bytes.length).toBeGreaterThan(0);
       const worker = (await browser.pages()).find(item => item !== page && item.url().endsWith('/worker.html'))!;
-      const gl = await worker.evaluate(() => !!document.createElement('canvas').getContext('webgl'));
+      const gl = await worker.evaluate(() => !!document.createElement('canvas').getContext('webgl2'));
       if (gl) expect((await stage.capture('a', 'png')).fallback).toBeUndefined();
       // A lost context makes every shader draw the gradient, like a page with no WebGL.
-      await worker.evaluate(() => { WebGLRenderingContext.prototype.isContextLost = () => true; });
+      await worker.evaluate(() => { WebGL2RenderingContext.prototype.isContextLost = () => true; });
       expect((await stage.capture('a', 'png')).fallback).toEqual(['mesh']);
       expect((await stage.capture('t', 'png')).fallback).toEqual(['mesh']);
       expect((await stage.capture('b', 'webp')).fallback).toEqual(['dots']);

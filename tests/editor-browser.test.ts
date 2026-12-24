@@ -401,6 +401,53 @@ it('preserves guides and grids through the cut and paste events', async () => {
   });
 });
 
+it('keeps hover wireframe aligned with a child layer measured mid-pan', async () => {
+  const { created: [child] } = await alpha.commit({ name: 'insertNodes', args: { parent: alpha.board, nodes: [{
+    type: 'frame', name: 'Pan Hover Target', styles: [['position', 'absolute'], ['left', '60px'], ['top', '50px'], ['width', '140px'], ['height', '110px'], ['background-color', '#3366cc']],
+  }] } });
+  const selector = `[data-artboard-id="${alpha.board}"] >>> [data-node-id="${child}"]`;
+  const target = (await page.waitForSelector(selector))!;
+  await page.mouse.move(10, 10);
+  const vp = (await (await page.waitForSelector('.viewport'))!.boundingBox())!;
+  // Pan with Space+drag so PanFollow shifts via GPU transform (unsettled for 150ms), then immediately hover the uncached child.
+  await page.keyboard.down('Space');
+  await page.mouse.move(vp.x + vp.width / 2, vp.y + vp.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(vp.x + vp.width / 2 - 120, vp.y + vp.height / 2 - 45, { steps: 3 });
+  await page.mouse.up();
+  await page.keyboard.up('Space');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const moved = (await target.boundingBox())!;
+  await page.mouse.move(moved.x + moved.width / 2, moved.y + moved.height / 2);
+  await page.waitForSelector('.hover-outline');
+  const midPan = await page.evaluate(sel => {
+    const o = document.querySelector('.hover-outline')!.getBoundingClientRect();
+    const host = document.querySelector(`[data-artboard-id="${sel.board}"]`)!;
+    const el = host.shadowRoot!.querySelector(`[data-node-id="${sel.child}"]`)!.getBoundingClientRect();
+    return { dx: Math.abs(o.left - el.left), dy: Math.abs(o.top - el.top), dw: Math.abs(o.width - el.width), dh: Math.abs(o.height - el.height) };
+  }, { board: alpha.board, child });
+  expect(midPan.dx).toBeLessThanOrEqual(2);
+  expect(midPan.dy).toBeLessThanOrEqual(2);
+  expect(midPan.dw).toBeLessThanOrEqual(3);
+  expect(midPan.dh).toBeLessThanOrEqual(3);
+
+  // After pan settles (150ms), the cached world box must stay aligned on re-hover.
+  await new Promise(resolve => setTimeout(resolve, 220));
+  await page.mouse.move(moved.x + moved.width / 2 + 2, moved.y + moved.height / 2 + 2);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const settled = await page.evaluate(sel => {
+    const o = document.querySelector('.hover-outline')!.getBoundingClientRect();
+    const host = document.querySelector(`[data-artboard-id="${sel.board}"]`)!;
+    const el = host.shadowRoot!.querySelector(`[data-node-id="${sel.child}"]`)!.getBoundingClientRect();
+    return { dx: Math.abs(o.left - el.left), dy: Math.abs(o.top - el.top), dw: Math.abs(o.width - el.width), dh: Math.abs(o.height - el.height) };
+  }, { board: alpha.board, child });
+  expect(settled.dx).toBeLessThanOrEqual(2);
+  expect(settled.dy).toBeLessThanOrEqual(2);
+  expect(settled.dw).toBeLessThanOrEqual(3);
+  expect(settled.dh).toBeLessThanOrEqual(3);
+  await alpha.commit({ name: 'removeNodes', args: { ids: [child] } });
+});
+
 it.each(['keyboard', 'context menu', 'cut'])('keeps the canvas stable while a %s deletion waits to commit', async method => {
   const { created: [layer, child] } = await alpha.commit({ name: 'insertNodes', args: { parent: alpha.board, nodes: [{
     type: 'frame', name: 'Delete target', styles: [['position', 'absolute'], ['left', '100px'], ['top', '70px'], ['width', '100px'], ['height', '80px'], ['background-color', 'red']],

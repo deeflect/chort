@@ -5,6 +5,7 @@ import { rect } from './measure.ts';
 import { systemIssues, tokenKind } from '../../shared/system.ts';
 import { isSystemFontFamily } from '../../shared/font-family.ts';
 import { describeCrowd, findTextCrowding } from '../../shared/text-crowding.ts';
+import { shaderStats } from '../../shared/shader.ts';
 
 let paint: CanvasRenderingContext2D | null | undefined;
 const resolved = new Map<string, [number, number, number, number] | null>(); // canvas readback is slow; computed colors repeat across nodes
@@ -259,9 +260,17 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
       const outer = rect(renderer, boundary.id);
       if (outer && (box.x < outer.x - .5 || box.y < outer.y - .5 || box.x + box.width > outer.x + outer.width + .5 || box.y + box.height > outer.y + outer.height + .5)) { issues.push({ rule: 'overflow', nodeId: node.id, message: `${node.name} leaves ${boundary.name}; resize or wrap it, or let ${boundary.name} grow` }); break; }
     }
-    if (element.tagName === 'IMG' && (element as HTMLImageElement).complete && !(element as HTMLImageElement).naturalWidth ||
-        element.tagName === 'VIDEO' && (!element.getAttribute('src') || (element as HTMLVideoElement).error)) {
+    const mediaEl = element.tagName === 'IMG' || element.tagName === 'VIDEO' ? element : element.querySelector(':scope > img[data-shader-source], :scope > video[data-shader-source]');
+    if (mediaEl && (mediaEl.tagName === 'IMG' && (mediaEl as HTMLImageElement).complete && !(mediaEl as HTMLImageElement).naturalWidth ||
+        mediaEl.tagName === 'VIDEO' && (!mediaEl.getAttribute('src') || (mediaEl as HTMLVideoElement).error))) {
       issues.push({ rule: 'missing-media', nodeId: node.id, message: `${node.name} has no available ${node.type} source` });
+    }
+    if (node.shader) {
+      const stats = shaderStats(node.shader);
+      const fullResPx = stats.fullResPasses * box.width * box.height;
+      if (stats.passes > 6 || fullResPx > 8_000_000) {
+        issues.push({ rule: 'shader-budget', nodeId: node.id, message: `${node.name} shader uses ${stats.passes} passes (${Math.round(fullResPx / 1e6 * 10) / 10} MP full-res); downsample soft passes to 0.5× or 0.25×` });
+      }
     }
     if (node.type === 'text') {
       if (['clip', 'hidden'].includes(css.overflowY) && !(parseInt(css.webkitLineClamp) > 0) && element.scrollHeight > element.clientHeight + 1) issues.push({ rule: 'overflow', nodeId: node.id, message: `${node.name} text is clipped vertically; let its height grow` });

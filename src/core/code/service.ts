@@ -96,6 +96,34 @@ export function createCode(deps: Deps) {
   const thumbSynced = new Map<string,number>();
   const activeRoots = new Map<string,string>();
   let closed = false;
+  async function enqueue<T>(keys: string[], fn: () => Promise<T>): Promise<T> {
+    const unique = [...new Set(keys)];
+    const prev = unique.map(k => pending.get(k)).filter((p): p is Promise<unknown> => !!p);
+    const work = (prev.length ? Promise.allSettled(prev) : Promise.resolve()).then(fn);
+    for (const k of unique) pending.set(k, work);
+    try { return await work; } finally {
+      for (const k of unique) if (pending.get(k) === work) pending.delete(k);
+    }
+  }
+  function verifyTrust(manifest: Manifest, stamp: string, root: string, rootStamp: string) {
+    const native = !manifest.linkedRoot && manifest.boards.some(b => b.module.endsWith('.astro'));
+    const grant = deps.state.get().codeTrust?.[stamp];
+    const trusted = grant?.identity === stamp && (!native || grant.astro === true);
+    if (!trusted) {
+      throw Error(native ? 'Trust this Code project first. Open it in Chort and approve Astro execution.' : 'Ask the user to click Trust in the Chort window, then retry.');
+    }
+    if (manifest.linkedRoot) {
+      const link = grant.link;
+      if (!link || link.alias !== manifest.linkedRoot || link.root !== root || link.identity !== rootStamp) {
+        throw Error('Link the trusted repo checkout first');
+      }
+    }
+    return { grant, mode: astroMode(manifest, grant) };
+  }
+  async function startTrustedRuntime(root: string, dir: string, rootStamp: string, stamp: string, manifest: Manifest) {
+    const { mode } = verifyTrust(manifest, stamp, root, rootStamp);
+    return { ...await runtime.start(root, dir, rootStamp, stamp, mode), mode };
+  }
   async function pruneBoardThumbs(dir: string, boardIds: Set<string>) {
     const cache = join(dir, '.cache');
     for (const name of await readdir(cache).catch(() => [])) {
@@ -161,26 +189,45 @@ export function createCode(deps: Deps) {
       if (closed) return;
       if (thumbInFlight.has(file)) { thumbQueued.add(file); return; }
       const job = (async () => {
+        let stamp = '';
         try {
           const { dir: path, docPath } = await deps.files.located(file);
           const dir = await realpath(path), manifest = await readManifest(docPath);
           if (!manifest.boards.length) return;
-          const stamp = await identity(dir), grant = deps.state.get().codeTrust?.[stamp];
+          stamp = await identity(dir);
+          const initialGrant = deps.state.get().codeTrust?.[stamp];
           const native = !manifest.linkedRoot && manifest.boards.some(b => b.module.endsWith('.astro'));
-          if (grant?.identity !== stamp || (native && grant.astro !== true)) return;
-          const root = manifest.linkedRoot ? grant.link?.root : dir;
-          if (!root || !runtime.status(root, astroMode(manifest, grant) === 'project').running) return;
-          const rootStamp = manifest.linkedRoot ? grant.link!.identity : stamp;
-          const startRev = runtime.status(root).revision ?? 0;
-          const { origin, bundle } = await runtime.start(root, dir, rootStamp, stamp, astroMode(manifest, grant));
+          if (initialGrant?.identity !== stamp || (native && initialGrant.astro !== true)) return;
+          const root = manifest.linkedRoot ? initialGrant.link?.root : dir;
+          const rootStamp = manifest.linkedRoot ? initialGrant.link?.identity : stamp;
+          if (!root || !rootStamp) return;
+          const liveGrant = () => {
+            if (closed) return null;
+            const g = deps.state.get().codeTrust?.[stamp];
+            if (g?.identity !== stamp || (native && g.astro !== true)) return null;
+            if (manifest.linkedRoot && (!g.link || g.link.alias !== manifest.linkedRoot || g.link.root !== root || g.link.identity !== rootStamp)) return null;
+            return g;
+          };
+          const started = await enqueue([...new Set([dir, root])].map(r => `root:${r}:review`), async () => {
+            const g = liveGrant();
+            if (!g) return null;
+            const mode = astroMode(manifest, g);
+            if (!runtime.status(root, mode === 'project').running) return null;
+            const startRev = runtime.status(root).revision ?? 0;
+            const session = await runtime.start(root, dir, rootStamp, stamp, mode);
+            if (!liveGrant()) { await runtime.forget(dir).catch(() => {}); return null; }
+            return { ...session, startRev };
+          });
+          if (!started) return;
+          const { origin, bundle, startRev } = started;
           await pruneBoardThumbs(dir, new Set(manifest.boards.map(b => b.id)));
           let allOk = true;
           await withBrowser(async browser => {
-            for (let i = 0; i < manifest.boards.length && !closed; i++) {
+            for (let i = 0; i < manifest.boards.length && !closed && liveGrant(); i++) {
               const b = manifest.boards[i];
               try {
                 const { thumbnail, boardThumbnail, errors } = await runReview(new URL('/__board/'+b.id+'?bundle='+bundle,origin), b.viewports[0], [], 'webp', browser);
-                if (closed) break;
+                if (closed || !liveGrant()) break;
                 if (thumbnail && !errors.length) {
                   await writeThumb(dir, boardThumbnail ?? thumbnail, b.id);
                   if (i === 0) await writeThumb(dir, thumbnail);
@@ -188,11 +235,11 @@ export function createCode(deps: Deps) {
               } catch { allOk = false; continue; }
             }
           });
-          if (allOk && !closed && !thumbQueued.has(file)) thumbSynced.set(file, startRev);
+          if (allOk && !closed && liveGrant() && !thumbQueued.has(file)) thumbSynced.set(file, startRev);
         } catch { /* Best-effort background thumbnail refresh. */ }
         finally {
           thumbInFlight.delete(file);
-          if (thumbQueued.delete(file) && !closed) scheduleThumb(file, 0);
+          if (thumbQueued.delete(file) && !closed && (!stamp || deps.state.get().codeTrust?.[stamp]?.identity === stamp)) scheduleThumb(file, 0);
         }
       })();
       thumbInFlight.set(file, job);
@@ -255,22 +302,33 @@ export function createCode(deps: Deps) {
         throw Error('Only a project that already runs Astro pages can run its Astro config and integrations.');
       }
       if (project && link && (await realpath(link.root).catch(() => '') !== link.root || await identity(link.root) !== link.identity)) throw Error('Link the trusted repo checkout first');
-      await runtime.forget(dir); picks.delete(stamp); thumbSynced.delete(file);
-      if (a.trusted === false) {
-        const timer = thumbTimers.get(file);
-        if (timer) { clearTimeout(timer); thumbTimers.delete(file); }
-        thumbQueued.delete(file);
-      }
-      await deps.state.update(s => {
-        s.codeTrust ??= {};
-        if (a.trusted === false) delete s.codeTrust[stamp];
-        else if (native) s.codeTrust[stamp] = { identity: stamp, astro: true, ...(project && { project: true as const }) };
-        else {
-          const next = s.codeTrust[stamp] ??= { identity: stamp };
-          if (next.link && a.project !== undefined) { if (project) next.link.project = true; else delete next.link.project; }
+      const active = activeRoots.get(file);
+      const roots = [dir, ...(link?.root ? [link.root] : []), ...(active ? [active] : [])];
+      return enqueue(roots.flatMap(r => [`root:${r}`, `root:${r}:review`]), async () => {
+        picks.delete(stamp); thumbSynced.delete(file);
+        if (a.trusted === false) {
+          const timer = thumbTimers.get(file);
+          if (timer) { clearTimeout(timer); thumbTimers.delete(file); }
+          thumbQueued.delete(file);
+          activeRoots.delete(file);
+          await deps.state.update(s => {
+            s.codeTrust ??= {};
+            delete s.codeTrust[stamp];
+          });
+          await runtime.forget(dir);
+          return { trusted: false };
         }
+        await runtime.forget(dir);
+        await deps.state.update(s => {
+          s.codeTrust ??= {};
+          if (native) s.codeTrust[stamp] = { identity: stamp, astro: true, ...(project && { project: true as const }) };
+          else {
+            const next = s.codeTrust[stamp] ??= { identity: stamp };
+            if (next.link && a.project !== undefined) { if (project) next.link.project = true; else delete next.link.project; }
+          }
+        });
+        return { trusted: true };
       });
-      return { trusted: a.trusted !== false };
     }
     const trusted = grant?.identity === stamp && (!native || grant.astro === true);
     const readUsage = async () => {
@@ -317,14 +375,34 @@ export function createCode(deps: Deps) {
     if (!trusted) throw Error(native ? 'Trust this Code project first. Open it in Chort and approve Astro execution.' : 'Ask the user to click Trust in the Chort window, then retry.');
     if (action === 'link') {
       const root = await realpath(str('root'));
-      const linked = { alias: manifest.linkedRoot ?? 'repo', root, identity: await identity(root) };
-      await runtime.forget(dir);
-      if (!manifest.linkedRoot) {
-        const raw = await readFile(docPath,'utf8');
-        if (!await replaceFile(docPath,JSON.stringify({ ...JSON.parse(raw), linkedRoot: linked.alias },null,2)+'\n',raw)) throw Error('Manifest changed');
-      }
-      await deps.state.update(s => { s.codeTrust![stamp].link = linked; });
-      return { linkedRoot: linked.alias, root };
+      const active = activeRoots.get(file);
+      const roots = [dir, root, ...(grant?.link?.root ? [grant.link.root] : []), ...(active ? [active] : [])];
+      return enqueue(roots.flatMap(r => [`root:${r}`, `root:${r}:review`]), async () => {
+        const currentGrant = deps.state.get().codeTrust?.[stamp];
+        if (currentGrant?.identity !== stamp || (native && currentGrant.astro !== true)) {
+          throw Error(native ? 'Trust this Code project first. Open it in Chort and approve Astro execution.' : 'Ask the user to click Trust in the Chort window, then retry.');
+        }
+        const linked = { alias: manifest.linkedRoot ?? 'repo', root, identity: await identity(root) };
+        await runtime.forget(dir);
+        activeRoots.delete(file);
+        let rollback: { raw: string; updated: string } | undefined;
+        if (!manifest.linkedRoot) {
+          const raw = await readFile(docPath,'utf8');
+          const updated = JSON.stringify({ ...JSON.parse(raw), linkedRoot: linked.alias },null,2)+'\n';
+          if (!await replaceFile(docPath, updated, raw)) throw Error('Manifest changed');
+          rollback = { raw, updated };
+        }
+        try {
+          await deps.state.update(s => {
+            if (s.codeTrust?.[stamp]?.identity !== stamp) throw Error('Trust this Code project first');
+            s.codeTrust[stamp].link = linked;
+          });
+        } catch (err) {
+          if (rollback) await replaceFile(docPath, rollback.raw, rollback.updated).catch(() => {});
+          throw err;
+        }
+        return { linkedRoot: linked.alias, root };
+      });
     }
     let root = dir, rootStamp = stamp;
     if (manifest.linkedRoot) {
@@ -335,15 +413,18 @@ export function createCode(deps: Deps) {
     if (action === 'project-mode') {
       // Switches an already trusted Astro project between the static preview and its own dev server. It never trusts, links or widens anything else.
       const on = z.boolean().parse(a.project);
-      if (astroMode(manifest, grant) === false || !manifest.boards.some(b => b.module.endsWith('.astro'))) throw Error('Only a trusted project that already runs Astro pages can run its Astro config and integrations.');
-      if (a.identity !== rootStamp) throw Error('The project folder changed since you reviewed it. Review it again.');
-      await runtime.forget(dir); await runtime.stop(root); picks.delete(stamp);
-      await deps.state.update(s => {
-        const entry = s.codeTrust?.[stamp], scope = manifest.linkedRoot ? entry?.link : entry;
-        if (!scope || scope.identity !== rootStamp || scope.astro !== true) throw Error('Trust this Code project first');
-        if (on) scope.project = true; else delete scope.project;
+      return enqueue([dir, root].flatMap(r => [`root:${r}`, `root:${r}:review`]), async () => {
+        const { mode } = verifyTrust(manifest, stamp, root, rootStamp);
+        if (mode === false || !manifest.boards.some(b => b.module.endsWith('.astro'))) throw Error('Only a trusted project that already runs Astro pages can run its Astro config and integrations.');
+        if (a.identity !== rootStamp) throw Error('The project folder changed since you reviewed it. Review it again.');
+        await runtime.forget(dir); await runtime.stop(root); picks.delete(stamp);
+        await deps.state.update(s => {
+          const entry = s.codeTrust?.[stamp], scope = manifest.linkedRoot ? entry?.link : entry;
+          if (!scope || scope.identity !== rootStamp || scope.astro !== true) throw Error('Trust this Code project first');
+          if (on) scope.project = true; else delete scope.project;
+        });
+        return { project: on };
       });
-      return { project: on };
     }
     if (action === 'status') {
       const st = runtime.status(root, astroMode(manifest, grant) === 'project');
@@ -352,12 +433,20 @@ export function createCode(deps: Deps) {
       }
       return st;
     }
-    if (action === 'stop') { await runtime.stop(root); return runtime.status(root, astroMode(manifest, grant) === 'project'); }
+    if (action === 'stop') {
+      return enqueue([dir, root].flatMap(r => [`root:${r}`, `root:${r}:review`]), async () => {
+        await runtime.stop(root);
+        activeRoots.delete(file);
+        return runtime.status(root, astroMode(manifest, deps.state.get().codeTrust?.[stamp]) === 'project');
+      });
+    }
     if (action === 'restart') {
-      await runtime.stop(root);
-      await runtime.start(root, dir, rootStamp, stamp, astroMode(manifest, grant));
-      activeRoots.set(file, root);
-      return runtime.status(root, astroMode(manifest, grant) === 'project');
+      return enqueue([dir, root].flatMap(r => [`root:${r}`, `root:${r}:review`]), async () => {
+        await runtime.stop(root);
+        const { mode } = await startTrustedRuntime(root, dir, rootStamp, stamp, manifest);
+        activeRoots.set(file, root);
+        return runtime.status(root, mode === 'project');
+      });
     }
     const target = action === 'drift' || (action === 'origin' && a.action === 'accept-drift') ? boardIdSchema.parse(a.id) : a.boardId;
     const board = manifest.boards.find(b => b.id === target);
@@ -517,11 +606,15 @@ export function createCode(deps: Deps) {
     }
     const finishing = action === 'finish';
     if (finishing && (manifest.linkedRoot || !board?.origin)) throw Error('Finish requires a board created from a Draft in a standalone project.');
-    if ((finishing || action === 'check') && native && astroMode(manifest, grant) !== 'project' && (await astroSurface(root)).config) {
+    if (!acceptance && !finishing && !['start','capture','check','compare','drift','to-canvas'].includes(action)) throw Error('Unknown Code Canvas action');
+    const isReviewAction = action === 'capture' || action === 'check' || action === 'drift' || action === 'compare' || action === 'finish' || !!acceptance;
+    const rootKeys = [...new Set([dir, root])].map(r => `root:${r}${isReviewAction ? ':review' : ''}`);
+    return enqueue(rootKeys, async () => {
+    const { mode: currentAstroMode } = verifyTrust(manifest, stamp, root, rootStamp);
+    if ((finishing || action === 'check') && native && currentAstroMode !== 'project' && (await astroSurface(root)).config) {
       throw Error('Enable Project mode in Chort before checking a custom Astro config.');
     }
-    if (!acceptance && !finishing && !['start','capture','check','compare','drift','to-canvas'].includes(action)) throw Error('Unknown Code Canvas action');
-    let { origin, bundle } = await runtime.start(root, dir, rootStamp, stamp, astroMode(manifest, grant));
+    let { origin, bundle } = await startTrustedRuntime(root, dir, rootStamp, stamp, manifest);
     activeRoots.set(file, root);
     const boardUrl = (id: string, kind: 'board' | 'element' | 'component' = 'board') => new URL(`/__${kind}/${id}?bundle=${bundle}`,origin);
     if (action === 'to-canvas') {
@@ -632,7 +725,7 @@ export function createCode(deps: Deps) {
         }
         if (isOutdatedDep(res.errors)) {
           // Concurrent inspections share one runner restart per call.
-          restart ??= runtime.stop(root).then(() => runtime.start(root, dir, rootStamp, stamp, astroMode(manifest, grant))).then(next => { ({ origin, bundle } = next); });
+          restart ??= runtime.stop(root).then(() => startTrustedRuntime(root, dir, rootStamp, stamp, manifest)).then(next => { ({ origin, bundle } = next); });
           await restart;
           res = await attempt();
         }
@@ -759,7 +852,7 @@ export function createCode(deps: Deps) {
     const custom = explicitSize || a.state !== undefined || a.steps !== undefined;
     if (final && custom) throw Error('Final check runs every declared state and viewport. Omit state, steps, width and height.');
     // A project grant already covers the site's config, which astro check loads. Without the checker installed it would stop to ask.
-    const projectCheck = !native && astroMode(manifest, grant) === 'project' && await localFile(root, 'node_modules/@astrojs/check/package.json').then(() => true, () => false);
+    const projectCheck = !native && astroMode(manifest, deps.state.get().codeTrust?.[stamp]) === 'project' && await localFile(root, 'node_modules/@astrojs/check/package.json').then(() => true, () => false);
     const oxlint = !manifest.linkedRoot && !native && await localFile(root, 'package.json')
       .then(file => readFile(file, 'utf8')).then(text => !!JSON.parse(text).devDependencies?.oxlint, () => false);
     const { diagnostics: typeAndLint, lint: rawLint, sources: allSources } = await checks(root, rev, projectCheck ? 'project' : native, oxlint);
@@ -868,13 +961,16 @@ export function createCode(deps: Deps) {
       ...(coverage ? { coverage } : {}),
       ...(seeded.length ? { seeded, ...(manifest.linkedRoot && { linked: true }) } : {}),
     };
+    });
   }
   return { runtime, isRunning: (file: string) => { const r = activeRoots.get(file); return !!r && runtime.status(r).running; }, async call(action: string, a: Record<string,unknown>): Promise<unknown> {
     const isReview = action === 'capture' || action === 'check' || action === 'drift' || action === 'compare' || action === 'finish' || (action === 'origin' && a.action === 'accept-drift');
-    const key = String(a.file ?? (a.target as { file?: string } | undefined)?.file ?? a.root ?? '') + (isReview ? ':review' : '');
-    const work = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(() => dispatch(action,a));
-    pending.set(key,work);
-    try { return await work; } finally { if (pending.get(key) === work) pending.delete(key); }
+    const isLifecycle = action === 'trust' || action === 'project-mode' || action === 'stop' || action === 'restart' || action === 'link';
+    const baseKey = String(a.file ?? (a.target as { file?: string } | undefined)?.file ?? a.root ?? '');
+    const keys = isLifecycle
+      ? [`file:${baseKey}`, `file:${baseKey}:review`]
+      : [`file:${baseKey}${isReview ? ':review' : ''}`];
+    return enqueue(keys, () => dispatch(action, a));
   }, async close() {
     closed = true;
     thumbQueued.clear();

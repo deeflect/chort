@@ -15,18 +15,20 @@ function focusedElement() {
   return field;
 }
 
+const EDITABLE = 'input:not([type="button"], [type="checkbox"], [type="radio"], [type="range"], [type="submit"]), textarea, [contenteditable]:not([contenteditable="false"])';
+
 export function commitActiveEdit() {
   if (!getUi().active) return;
-  // Inspector fields commit on blur. The canvas edit may still be active while an inspector field has focus.
+  // Inspector fields commit on blur. Only blur editable inputs so tab/button focus is preserved.
   const field = focusedElement();
-  if (field instanceof HTMLElement) field.blur();
+  if (field instanceof HTMLElement && field.closest(EDITABLE)) field.blur();
   getTextEdit()?.finish();
 }
 
 function menuFocus() {
   const field = focusedElement();
   return {
-    text: !!field?.closest('input:not([type="button"], [type="checkbox"], [type="radio"], [type="range"], [type="submit"]), textarea, [contenteditable]:not([contenteditable="false"])'),
+    text: !!field?.closest(EDITABLE),
     modal: !!field?.closest('[aria-modal="true"], [role="menu"]'),
   };
 }

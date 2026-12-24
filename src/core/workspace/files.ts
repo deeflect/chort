@@ -1,8 +1,10 @@
 import { flows, isAstroSystemComponent, projectLinks, projectPages, sharedElements, type ProjectIndex } from '../../shared/project-nav.ts';
-import { cp, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { FileInfo } from '../../shared/types.ts';
+import { manifestSchema } from '../../shared/code.ts';
 import { readManifest } from '../code/manifest.ts';
+import { replaceFile } from '../code/source.ts';
 import { CODE_SUFFIX, isCodePath, bundleSuffix, DOCUMENT_SUFFIX, LEGACY_DOCUMENT_SUFFIX, isDocumentPath, stripDocumentSuffix } from '../../shared/document-path.ts';
 import { emptyDoc } from '../doc/migrate.ts';
 import { createTemplateDoc, type TemplateId } from '../templates.ts';
@@ -266,24 +268,35 @@ export function createFiles(deps: Deps) {
     return (await listResources()).find(item => item.id === id)!;
   }
   // Keep Code projects linked when their source draft is renamed, moved, archived or restored.
-  async function relinkDraftOrigins(renames: { from: string; to: string }[]) {
+  async function relinkDraftOrigins(renames: { from: string; to: string }[], knownCodeFiles?: string[]) {
     const map = new Map(renames.filter(r => r.from !== r.to && !isCodePath(r.from)).map(r => [r.from, r.to]));
     if (!map.size) return;
-    const entries: string[] = [];
-    await walk(root, '', entries, []);
-    for (const file of entries.filter(isCodePath)) {
+    let codeFiles = knownCodeFiles;
+    if (!codeFiles) {
+      const entries: string[] = [];
+      await walk(root, '', entries, []);
+      codeFiles = entries.filter(isCodePath);
+    }
+    for (const file of codeFiles) {
       try {
         const { docPath } = await located(file);
-        const manifest = await readManifest(docPath);
-        let changed = false;
-        for (const entry of [...manifest.boards, ...(manifest.system?.elements ?? []), ...(manifest.system?.components ?? [])]) {
-          if (!entry.origin) continue;
-          const next = map.get(entry.origin.file);
-          if (next) { entry.origin.file = next; changed = true; }
-        }
-        if (changed) {
-          await writeFile(docPath, JSON.stringify(manifest, null, 2) + '\n');
-          counts.delete(file);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const info = await lstat(docPath);
+          if (!info.isFile() || info.size > 1024 * 1024) throw Error('Invalid chort.json');
+          const raw = await readFile(docPath, 'utf8');
+          const manifest = manifestSchema.parse(JSON.parse(raw));
+          let changed = false;
+          for (const entry of [...manifest.boards, ...(manifest.system?.elements ?? []), ...(manifest.system?.components ?? [])]) {
+            if (!entry.origin) continue;
+            const next = map.get(entry.origin.file);
+            if (next) { entry.origin.file = next; changed = true; }
+          }
+          if (!changed) break;
+          if (await replaceFile(docPath, JSON.stringify(manifest, null, 2) + '\n', raw)) {
+            counts.delete(file);
+            break;
+          }
+          if (attempt === 1) throw Error('Manifest changed while relinking');
         }
       } catch (error) { console.warn(`chort could not update draft link in ${file}:`, (error as Error).message); }
     }
@@ -307,7 +320,7 @@ export function createFiles(deps: Deps) {
       return { from: id, to, type: item.type };
     });
     if (new Set(moves.map(item => item.to)).size !== moves.length) throw Error('Duplicate destination');
-    const affected = (await list()).flatMap(item => moves.filter(move => item.file === move.from || move.type === 'folder' && item.file.startsWith(`${move.from}/`)).map(move => ({ from: item.file, to: `${move.to}${item.file.slice(move.from.length)}` })));
+    const affected = resources.filter(item => item.type === 'file').flatMap(item => moves.filter(move => item.id === move.from || move.type === 'folder' && item.id.startsWith(`${move.from}/`)).map(move => ({ from: item.id, to: `${move.to}${item.id.slice(move.from.length)}` })));
     const lock = async <T>(files: string[], fn: () => Promise<T>): Promise<T> => files.length && deps.exclusive ? deps.exclusive(files[0], () => lock(files.slice(1), fn)) : fn();
     return lock([...new Set(affected.map(item => item.from))].sort(), async () => {
       for (const item of affected) await deps.flush?.(item.from);
@@ -335,7 +348,9 @@ export function createFiles(deps: Deps) {
         for (const dir of createdDirs.reverse()) await rmdir(dir).catch(() => {});
         throw error;
       }
-      await relinkDraftOrigins(affected);
+      const movedCode = new Map(affected.filter(item => isCodePath(item.from)).map(item => [item.from, item.to]));
+      const codeFiles = resources.filter(item => item.type === 'file' && isCodePath(item.id)).map(item => movedCode.get(item.id) ?? item.id);
+      await relinkDraftOrigins(affected, codeFiles);
       for (const item of affected) if (item.from !== item.to) deps.events.emit('fileMoved', { from: item.from, to: item.to });
       deps.events.emit('files', {});
       return { moved: moves.filter(item => item.from !== item.to).map(item => item.to), alreadyThere: moves.filter(item => item.from === item.to).map(item => item.to) };

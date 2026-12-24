@@ -36,7 +36,7 @@ describe('camera channel', () => {
   it('shifts registered pan layers directly on pure pan without notifying pan subscribers until zoom or settle', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const { getPanCamera, registerPanLayer, setCamera, syncCamera, usePanCamera } = await import('../src/web/app/editor/camera.ts');
+      const { getAppliedCamera, getPanCamera, registerPanLayer, setCamera, syncCamera, usePanCamera } = await import('../src/web/app/editor/camera.ts');
       usePanCamera();
       let panNotified = 0;
       const unsub = subscribe(() => panNotified++);
@@ -53,7 +53,13 @@ describe('camera channel', () => {
       frames.shift()!(0);
       expect(layer.style.transform).toBe('translate(30px, -12px)');
       expect(getPanCamera()).toEqual({ x: 0, y: 0, zoom: 1 });
+      expect(getAppliedCamera()).toEqual({ x: 30, y: -12, zoom: 1 });
       expect(panNotified).toBe(0);
+
+      // A mid-pan React re-render re-registers PanFollow with the committed base and must preserve the live pan offset.
+      unregister();
+      const unregister2 = registerPanLayer(layer, { x: 0, y: 0, zoom: 1 });
+      expect(layer.style.transform).toBe('translate(30px, -12px)');
 
       // Idle settle commits pan layers once.
       vi.advanceTimersByTime(160);
@@ -65,7 +71,7 @@ describe('camera channel', () => {
       frames.shift()!(0);
       expect(panNotified).toBe(2);
 
-      unregister();
+      unregister2();
       unsub();
     } finally {
       vi.useRealTimers();

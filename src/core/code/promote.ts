@@ -7,6 +7,7 @@ import type { createOpenDocuments } from '../workspace/open.ts';
 import type { createWorkspaceState } from '../workspace/state.ts';
 import type { createExporter } from '../export.ts';
 import { buildByParent, captureReference, formatTokensCss, handoffAssetReader, inspectBoard, slug, type DocCapturer } from '../handoff.ts';
+import { buildPortableRuntime, collectSubtreeShaders, mergePortableRuntime, PORTABLE_RUNTIME_DTS, type ShaderExportSummary } from '../shader-export.ts';
 import { manifestSchema, type PromotePlan, type ReviewChange } from '../../shared/code.ts';
 import { stripDocumentSuffix } from '../../shared/document-path.ts';
 import { getJsx } from '../../shared/jsx.ts';
@@ -14,7 +15,7 @@ import { firstPage } from '../../shared/pages.ts';
 import { formatTailwindTokensCss, tailwindTokenMap } from '../../shared/tokens.ts';
 import type { Doc, Node } from '../../shared/types.ts';
 import { unknownNode } from '../doc/ops.ts';
-import { comments, privateDir } from './comments.ts';
+import { appendComments, comments, privateDir } from './comments.ts';
 import { implementationsOf } from './implementations.ts';
 import { id as boardIdSchema, identity, readManifest, type Manifest, type Origin, type PromoteMode, type PromoteResult } from './manifest.ts';
 import { matchLines, repoMatcher, type RepoMatches } from './repo-matches.ts';
@@ -137,6 +138,7 @@ function renderSeedTsx(opts: {
   exportName: string;
   jsx: string;
   sheet?: string;
+  shaderRuntime?: string;
 }): string {
   // Rewrite content-addressed assets to Vite's /assets/... public path.
   const rewritten = opts.jsx.replace(ASSET_REF, '/assets/$1.$2');
@@ -147,11 +149,16 @@ function renderSeedTsx(opts: {
   const safeName = sanitizeInline(opts.nodeName);
   const lines = [
     `// Seeded from ${safeSource} (${safeName}, rev ${opts.rev}). Reference: .chort-port/${opts.portId}/`,
-    ...(opts.sheet ? [`import "./${opts.sheet}.css";`, ''] : []),
-    ...(needsCssCast ? ["import type { CSSProperties as ChortCssProperties } from 'react';", ''] : []),
+    ...(opts.shaderRuntime ? [`import { useEffect, useRef } from 'react';`, `import { mountShaders } from ${JSON.stringify(opts.shaderRuntime)};`] : []),
+    ...(opts.sheet ? [`import "./${opts.sheet}.css";`] : []),
+    ...(needsCssCast ? ["import type { CSSProperties as ChortCssProperties } from 'react';"] : []),
+    ...(opts.shaderRuntime || opts.sheet || needsCssCast ? [''] : []),
     `export function ${opts.exportName}() {`,
+    ...(opts.shaderRuntime ? ['  const shaderRoot = useRef<HTMLDivElement>(null);', '  useEffect(() => mountShaders(shaderRoot.current), []);'] : []),
     '  return (',
+    ...(opts.shaderRuntime ? ['    <div ref={shaderRoot} style={{ display: "contents" }}>'] : []),
     indented,
+    ...(opts.shaderRuntime ? ['    </div>'] : []),
     '  );',
     '}',
     '',
@@ -242,7 +249,7 @@ function buildPortMarkdown(opts: {
   ].join('\n');
 }
 
-async function writeSafeFile(root: string, rel: string, data: string | Uint8Array, createOnly = false) {
+async function writeSafeFile(root: string, rel: string, data: string | Uint8Array, createOnly = false): Promise<boolean> {
   const full = join(root, rel);
   const parent = dirname(full);
   // Check every existing ancestor before mkdir can follow a symlink out of the project.
@@ -260,11 +267,32 @@ async function writeSafeFile(root: string, rel: string, data: string | Uint8Arra
     const prev = createOnly ? undefined : await readFile(full, 'utf8').catch(() => undefined);
     const ok = await replaceFile(full, data, prev);
     if (!ok) throw Error(`Refused to overwrite existing file ${rel}`);
+    return true;
   } else {
     const tmp = join(parent, `.chort-${crypto.randomUUID()}.tmp`);
     try {
       await writeFile(tmp, data, { flag: 'wx' });
+      if (createOnly) {
+        try {
+          await link(tmp, full);
+          return true;
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code === 'EEXIST') return false;
+          if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOSYS' || code === 'ENOTSUP' || code === 'EOPNOTSUPP') {
+            try {
+              await writeFile(full, data, { flag: 'wx' });
+              return true;
+            } catch (wxErr) {
+              if ((wxErr as NodeJS.ErrnoException).code === 'EEXIST') return false;
+              throw wxErr;
+            }
+          }
+          throw e;
+        }
+      }
       await rename(tmp, full);
+      return true;
     } finally {
       await rm(tmp, { force: true });
     }
@@ -471,6 +499,7 @@ type PacketData = {
   incomingTokensCss?: string;
   existingRepoMatches?: RepoMatches;
   shared?: string[];
+  shaderRuntime?: { code: string; summary: ShaderExportSummary };
 };
 type PacketFiles = [path: string, data: string | Uint8Array][];
 
@@ -506,6 +535,7 @@ function packetFiles(portId: string, data: PacketData): PacketFiles {
     components,
     fonts: [...fonts.values()],
     assets,
+    ...(data.shaderRuntime ? { shaders: data.shaderRuntime.summary } : {}),
     warnings,
   };
   const md = buildPortMarkdown({
@@ -533,6 +563,7 @@ function packetFiles(portId: string, data: PacketData): PacketFiles {
   });
   return [
     ...(typeof data.screenshot !== 'string' ? [['screenshot.png', data.screenshot] as PacketFiles[number]] : []),
+    ...(data.shaderRuntime ? [['chort-shaders.js', data.shaderRuntime.code] as PacketFiles[number], ['chort-shaders.d.ts', PORTABLE_RUNTIME_DTS] as PacketFiles[number]] : []),
     ...(!data.module?.endsWith('.astro') ? [['board.jsx', `${data.jsx}\n`] as PacketFiles[number]] : []),
     ['nodes.jsx', `${data.snapshot}\n`],
     ['manifest.json', `${JSON.stringify(portManifest, null, 2)}\n`],
@@ -696,6 +727,7 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
   };
 
   const palettes: string[] = [];
+  const allShaders: import('../../shared/types.ts').Shader[] = [];
   const allWarnings: string[] = [];
   if (sheet?.conflicts.length) allWarnings.push('Using existing project values for ' + sheet.conflicts.join(', '));
   const allFonts = new Map<string, { family: string; weights: string[]; styles: string[]; source?: string }>();
@@ -735,7 +767,10 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
       seeded: true,
     };
     const size = { ...(inspected.width ? { width: inspected.width } : {}), ...(inspected.height ? { height: inspected.height } : {}) };
-    const packet = { sourceFile, rev, mode, jsx, snapshot, screenshot, inspected, doc, incomingTokensCss: incomingTokens, existingRepoMatches: matchRepo?.(inspected.nodes) };
+    const nodeShaders = collectSubtreeShaders(doc, nodeId).map(s => s.shader);
+    const shaderRuntime = nodeShaders.length ? buildPortableRuntime(nodeShaders) : undefined;
+    if (nodeShaders.length) allShaders.push(...nodeShaders);
+    const packet = { sourceFile, rev, mode, jsx, snapshot, screenshot, inspected, doc, incomingTokensCss: incomingTokens, existingRepoMatches: matchRepo?.(inspected.nodes), ...(shaderRuntime ? { shaderRuntime } : {}) };
 
     if (mode === 'pin') {
       const targetBoard = (args.target?.targetBoardId
@@ -762,7 +797,7 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
       const fontCategories = current.linkedRoot ? undefined : portable?.categories ?? new Map<string, string>();
       // Formatted before planShared hashes it and before the plan id, so preview, write and format:check agree.
       const generated = await planShared(root, current.shared ?? [], itemId, (known, reserved) =>
-        formatAstro(astroSource(doc, nodeId, itemId, sanitized, posix.relative('src/pages', css), { origin: sourceFile, known, reserved, fontCategories })));
+        formatAstro(astroSource(doc, nodeId, itemId, sanitized, posix.relative('src/pages', css), { origin: sourceFile, known, reserved, fontCategories, shaders: nodeShaders.length > 0 })));
       source = generated.page;
       for (const [path, code] of generated.files) {
         if (!path.startsWith('src/components/chort/' + itemId + '/') || path.includes('..') || extra.has(path)) throw Error('Invalid generated component path');
@@ -789,7 +824,10 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
       allWarnings.push(...generated.warnings);
     } else {
       const board = !current.linkedRoot && mode === 'board' && args.includeTokens !== false ? reactBoard(doc, nodeId, itemId, sanitized) : undefined;
-      source = renderSeedTsx({ sourceFile, nodeName: safeNodeName, rev, portId, exportName, jsx: board?.jsx ?? jsx, sheet: board && itemId });
+      const runtimeImport = !current.linkedRoot && nodeShaders.length > 0
+        ? posix.relative(dirname(relModule), 'chort-shaders.js').replace(/^(?!\.)/, './')
+        : undefined;
+      source = renderSeedTsx({ sourceFile, nodeName: safeNodeName, rev, portId, exportName, jsx: board?.jsx ?? jsx, sheet: board && itemId, shaderRuntime: runtimeImport });
       if (board) {
         if (board.palette) palettes.push(board.palette);
         extra.set('boards/' + itemId + '.css', await formatSource('board.css', board.css));
@@ -841,6 +879,19 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
         origin,
       });
     }
+  }
+
+  if (allShaders.length && mode !== 'pin' && (sheet || !current.linkedRoot)) {
+    const runtimeBase = sheet ? 'src/scripts/chort-shaders' : 'chort-shaders';
+    const jsPath = `${runtimeBase}.js`;
+    const dtsPath = `${runtimeBase}.d.ts`;
+    const existingJs = created ? undefined : await readFile(join(root, jsPath), 'utf8').catch(() => undefined);
+    const existingDts = created ? undefined : await readFile(join(root, dtsPath), 'utf8').catch(() => undefined);
+    const nextJs = existingJs ? mergePortableRuntime(existingJs, allShaders).code : buildPortableRuntime(allShaders).code;
+    if (existingJs === undefined) extra.set(jsPath, nextJs);
+    else if (existingJs !== nextJs) updates.set(jsPath, { previous: existingJs, next: nextJs });
+    if (existingDts === undefined) extra.set(dtsPath, PORTABLE_RUNTIME_DTS);
+    else if (existingDts !== PORTABLE_RUNTIME_DTS) updates.set(dtsPath, { previous: existingDts, next: PORTABLE_RUNTIME_DTS });
   }
 
   // Replace template starter welcome board (and update main.tsx) on newly created projects.
@@ -932,6 +983,7 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
   let made: string | undefined;
   const createdPaths: string[] = [];
   let tokensWrite: { path: string; previous: string | undefined; next: string } | undefined;
+  let manifestWrite: { path: string; previous: string; next: string } | undefined;
   const rewritten: { path: string; previous: string; next: string }[] = [];
   try {
     if (created) {
@@ -949,14 +1001,17 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
       });
     }
 
+    let assetsCopied = 0;
     for (const asset of assets.values()) {
       if (!asset.data) continue;
-      await writeSafeFile(root, asset.path, asset.data);
-      createdPaths.push(join(root, asset.path));
+      if (await writeSafeFile(root, asset.path, asset.data, true)) {
+        createdPaths.push(join(root, asset.path));
+        assetsCopied++;
+      }
     }
 
     for (const [path, contents] of extra) {
-      await writeSafeFile(root, path, contents, true);
+      if (!await writeSafeFile(root, path, contents, true)) throw Error(`Refused to overwrite existing file ${path}`);
       createdPaths.push(join(root, path));
     }
     // Compare-and-swap against the previewed bytes, so an edit made after the preview is never overwritten.
@@ -967,21 +1022,22 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
       rewritten.push({ path: full, previous, next });
     }
     const results: PromoteResult['items'] = [];
+    const pendingPins: { item: typeof planned[number]; payload: Record<string, unknown> }[] = [];
     for (const item of planned) {
       if (item.source === undefined) {
         createdPaths.push(await writePacketFiles(dir, item.portId, item.packet));
         const pinText = `Draft reference · ${item.name} · ${sourceFile} (rev ${rev})\n.chort-port/${item.portId}/PORT.md`;
-        const thread = await comments(dir, 'comment', {
-          boardId: item.id,
-          source: `${item.module}:1:1`,
-          text: pinText,
-        }) as { id: string; boardId: string; messages: { text: string; at: string }[] };
-        const last = thread.messages.at(-1);
-        if (last) deps.emitComment?.({ file: targetFile, kind: 'comment', threadId: thread.id, boardId: thread.boardId, text: last.text, at: last.at });
-        results.push({ id: item.id, kind: 'pin', module: item.module, portId: item.portId, threadId: thread.id });
+        pendingPins.push({
+          item,
+          payload: {
+            boardId: item.id,
+            source: `${item.module}:1:1`,
+            text: pinText,
+          },
+        });
         continue;
       }
-      await writeSafeFile(root, item.module!, item.source, true);
+      if (!await writeSafeFile(root, item.module!, item.source, true)) throw Error(`Refused to overwrite existing file ${item.module!}`);
       createdPaths.push(join(root, item.module!));
       createdPaths.push(await writePacketFiles(dir, item.portId, item.packet));
       results.push({ id: item.id, kind: item.kind, module: item.module, portId: item.portId });
@@ -1000,6 +1056,7 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
 
     if (nextManifest !== undefined) {
       if (!await replaceFile(docPath, nextManifest, rawManifest)) throw Error('Manifest changed while promoting');
+      if (rawManifest !== undefined) manifestWrite = { path: docPath, previous: rawManifest, next: nextManifest };
       if (created) {
         let seededPrimary = false;
         for (const item of planned) {
@@ -1011,7 +1068,20 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
           }
         }
       }
-      deps.scheduleThumb?.(targetFile, 400);
+    }
+
+    const pinThreads = pendingPins.length
+      ? await appendComments(dir, pendingPins.map(p => p.payload))
+      : [];
+    if (nextManifest !== undefined) deps.scheduleThumb?.(targetFile, 400);
+    for (let i = 0; i < pendingPins.length; i++) {
+      const { item } = pendingPins[i];
+      const thread = pinThreads[i];
+      results.push({ id: item.id, kind: 'pin', module: item.module, portId: item.portId, threadId: thread.id });
+    }
+    for (const thread of pinThreads) {
+      const last = thread.messages.at(-1);
+      if (last) deps.emitComment?.({ file: targetFile, kind: 'comment', threadId: thread.id, boardId: thread.boardId, text: last.text, at: last.at });
     }
     deps.emitFiles?.();
 
@@ -1020,7 +1090,7 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
       created,
       items: results,
       tokensAdded: sheet?.added ?? tokens?.added ?? 0,
-      assetsCopied: [...assets.values()].filter(asset => asset.data).length,
+      assetsCopied,
       warnings: plan.warnings,
     };
   } catch (err) {
@@ -1031,6 +1101,9 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
     } else {
       for (const path of createdPaths.reverse()) await rm(path, { recursive: true, force: true }).catch(() => {});
       for (const { path, previous, next } of rewritten.reverse()) await replaceFile(path, previous, next).catch(() => {});
+      if (manifestWrite) {
+        await replaceFile(manifestWrite.path, manifestWrite.previous, manifestWrite.next).catch(() => {});
+      }
       if (tokensWrite) {
         // Compare-and-swap so a tokens.css edited after our write is never clobbered.
         const { path, previous, next } = tokensWrite;

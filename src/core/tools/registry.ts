@@ -4,7 +4,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { SystemInfo } from '../../shared/api.ts';
-import type { Actor, Commit, Doc, Node } from '../../shared/types.ts';
+import type { Actor, Commit, Doc, Node, Shader, ShaderLayer } from '../../shared/types.ts';
+import { canHaveShader, defaultLayer, MAX_SHADER_CONTROLS, MAX_SHADER_FRAGMENT_CHARS, MAX_SHADER_LAYERS, MAX_SHADER_PASSES, SCALE, SHADER_ALL_KINDS, SHADER_CONTROL_NAME, SPEED } from '../../shared/shader.ts';
 import { formatIssueMarkdown, githubIssueUrl } from '../../shared/report.ts';
 import { authoredPx, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard, type LayoutRect } from '../../shared/layout.ts';
 import { BOARD_BACKGROUND, type NewNode, type Operation } from '../../shared/ops.ts';
@@ -25,6 +26,7 @@ import { createTurns } from '../turns.ts';
 import { createAgents } from '../agents.ts';
 import { createWorkerManager } from '../worker/bridge.ts';
 import { createAssets, ingestStyleUrls } from '../assets.ts';
+import { createDepthModels } from '../depth.ts';
 import { createFonts } from '../fonts.ts';
 import { iconStyles } from '../icon-library.ts';
 import { createIcons } from '../icons.ts';
@@ -46,6 +48,7 @@ type Deps = {
   focus: ReturnType<typeof createFocus>; turns: ReturnType<typeof createTurns>;
   agents: ReturnType<typeof createAgents>; workers: ReturnType<typeof createWorkerManager>;
   assets: ReturnType<typeof createAssets>; fonts: ReturnType<typeof createFonts>;
+  depthModels?: ReturnType<typeof createDepthModels>;
   icons?: ReturnType<typeof createIcons>;
   exporter: ReturnType<typeof createExporter>; appRoot?: string;
   system?: SystemInfo; reportSend?: typeof sendReport; reportLogs?: () => string;
@@ -84,7 +87,21 @@ const ordered = (items: Node[]) => items.sort((a, b) => a.order < b.order ? -1 :
 const children = (doc: Doc, parent: string) => ordered(Object.values(doc.nodes).filter(node => node.parent === parent));
 const assertNode = (doc: Doc, nodeId: string) => { const node = doc.nodes[nodeId]; if (!node) throw Error(unknownNode(nodeId)); return node; };
 const cssName = (name: string) => name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`).toLowerCase();
-const glob = (pattern: string) => new RegExp(`^${pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i');
+const glob = (pattern: string) => {
+  const needle = pattern.toLowerCase().replace(/\*+/g, '*');
+  return (value: string) => {
+    const hay = value.toLowerCase();
+    let p = 0, s = 0, star = -1, match = 0;
+    while (s < hay.length) {
+      if (p < needle.length && needle[p] === hay[s]) { p++; s++; }
+      else if (p < needle.length && needle[p] === '*') { star = p++; match = s; }
+      else if (star >= 0) { p = star + 1; s = ++match; }
+      else return false;
+    }
+    while (p < needle.length && needle[p] === '*') p++;
+    return p === needle.length;
+  };
+};
 const color = (value: string) => {
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
   if (hex) { const full = hex[1].length === 3 ? [...hex[1]].map(x => x + x).join('') : hex[1]; return [0, 2, 4].map(i => parseInt(full.slice(i, i + 2), 16)).join(','); }
@@ -92,8 +109,13 @@ const color = (value: string) => {
   return rgb ? `${rgb[1]},${rgb[2]},${rgb[3]}` : null;
 };
 const MEDIA_GUIDE = `Video layer: <video src="https://…/clip.mp4" loop muted autoplay style="width:…;height:…"> in write_html (mp4, webm or mov up to 100 MB; the canvas shows the first frame).
-Shader fill: put data-shader='{"kind":"mesh","colors":["#5B8CFF","#FF7A59"],"speed":0.5,"scale":1}' on a frame (kind mesh, grain, waves or dots; 2–4 hex colours; speed 0–2; scale 0.25–4).
-Video export: export with {format: "mp4" or "webm", scale: "1x", durationSeconds: 5} (1–60 s, 30 fps, scale up to 2x). It needs ffmpeg on the machine; only shader fills and video layers move, and audio is not included.`;
+Shaders & effects (WebGL2): use set_shader({nodeIds, shader}) or data-shader='...' on frame, image, or video nodes.
+  • 25 presets: fills (mesh, grain, waves, dots, aurora, nebula, liquid, sdf-glass, grid-glow, caustics, glass-ribbon) and image/video effects (fluted-glass, ascii, halftone, chromatic, ripple, bloom, god-rays, window-light, light-trail, recursive-grid, halation, guilloche, bokeh, depth-relight). Colors accept #RRGGBB[AA] or var(--token).
+  • Stacks: {kind: "stack", layers: [...]} chains ordered shaders/effects (up to 8).
+  • Custom GLSL ES 3.00: {kind: "custom", passes: [{fragment, downsample?: 0.25|0.5|1, feedback?: boolean}], controls?: [{name, type: "float"|"color"|"bool"|"vec2", ...}], params?: {...}}. Write either vec4 shade(vec2 uv, vec2 q) (prelude provides u_time, u_delta, u_frame, u_resolution, u_dpr, u_mouse, u_scroll, u_tex, u_orig, u_prev, u_depth_map, u_has_tex, u_has_orig, u_has_depth_map, u_tex_size, u_colors, u_count, u_scale, sampleTex, sampleOrig, samplePrev, sampleDepth, sampleNormal, fbm, noise, col, ramp, plus u_<control>) or a full #version 300 es fragment shader. Shaders compile-verify in headless WebGL2 before committing.
+  • Local 2.5D depth: depth-relight (or generateDepth: true on set_shader) runs local Depth Anything V2 on image nodes and binds u_depth_map + sampleDepth()/sampleNormal().
+  • Verify animated/interactive states with get_screenshot({nodeId, time: 1.5, pointer: {x: 0.5, y: 0.5, down: true}}).
+Video export: export with {format: "mp4" or "webm", scale: "1x", durationSeconds: 5} (1–60 s, 30 fps, scale up to 2x). It needs ffmpeg on the machine; only shaders and video layers move, and audio is not included.`;
 // The review step only pays when it says what to look at, so the list rides on the check result instead of the guide.
 function reviewContext(doc: Doc, id: string) {
   let board = doc.nodes[id];
@@ -175,10 +197,11 @@ const describeChanges = (changes: Change[]) => changes.slice(-6).map(change => {
   return `${nodes.length ? nodes.slice(0, 4).join('; ') + (nodes.length > 4 ? ` and ${nodes.length - 4} more layers` : '') : 'no layers'} by ${change.by} (rev ${change.rev})`;
 }).join('; ');
 // Unguarded writes of these tools are checked field by field against what other sessions changed since this session last read.
-const FIELD_CHECKED = new Set(['update_styles', 'set_text_content', 'set_image', 'move_nodes', 'delete_nodes', 'write_html']);
+const FIELD_CHECKED = new Set(['update_styles', 'set_text_content', 'set_image', 'set_shader', 'move_nodes', 'delete_nodes', 'write_html']);
 // The layers a checked write can overwrite. A delete or replace takes its descendants with it; a move carries them along unchanged.
 function overwritten(name: string, args: Record<string, any>, doc: Doc): string[] {
   if (name === 'move_nodes') return args.moves.map((move: { nodeId: string }) => move.nodeId);
+  if (name === 'set_shader') return args.nodeIds;
   if (name !== 'delete_nodes' && !(name === 'write_html' && args.mode === 'replace')) return updateTargets(args);
   const kids = byParent(doc), out = new Set<string>();
   const visit = (nodeId: string) => { out.add(nodeId); for (const node of kids.get(nodeId) ?? []) visit(node.id); };
@@ -734,22 +757,30 @@ export function createToolRegistry(deps: Deps) {
     const doc = ctx.entry.store.snapshot();
     if (a.nodeId ? !doc.nodes[a.nodeId] : a.pageId && !doc.pages[a.pageId]) throw Error(a.nodeId ? unknownNode(a.nodeId) : `Unknown page: ${a.pageId}`);
     const inside = (node: Node, root: string) => { let current: Node | undefined = node; while (current) { if (current.id === root || current.parent === root) return true; current = doc.nodes[current.parent]; } return false; };
-    let found = Object.values(doc.nodes).filter(node => (!a.type || node.type === a.type) && (!a.query || [node.name, node.text, node.id].some(value => value?.toLowerCase().includes(a.query.toLowerCase()))) && (a.nodeId ? inside(node, a.nodeId) : !a.pageId || inside(node, a.pageId)));
+    const needle = a.query?.toLowerCase();
+    let found = Object.values(doc.nodes).filter(node => (!a.type || node.type === a.type) && (!needle || [node.name, node.text, node.id].some(value => value?.toLowerCase().includes(needle))) && (a.nodeId ? inside(node, a.nodeId) : !a.pageId || inside(node, a.pageId)));
     if (a.textValue) {
       const values = await ctx.entry.store.run(() => ctx.worker.textValues(found.map(node => node.id)), ctx.signal, () => { void ctx.worker.interrupt?.(); });
-      const pattern = glob(a.textValue);
-      found = found.filter(node => node.type === 'text' && pattern.test(values[node.id] ?? ''));
+      const matchText = glob(a.textValue);
+      found = found.filter(node => node.type === 'text' && matchText(values[node.id] ?? ''));
     }
     if (a.filters?.length) {
       const computed = await ctx.entry.store.run(() => ctx.worker.computed(found.map(node => node.id)), ctx.signal);
-      found = found.filter(node => a.filters.every((filter: { styleName?: string; styleValue?: string }) => {
+      const compiled = (a.filters as { styleName?: string; styleValue?: string }[]).map(filter => {
+        const token = filter.styleValue ? (filter.styleValue.startsWith('--') ? `var(${filter.styleValue})` : filter.styleValue) : undefined;
+        return {
+          matchName: filter.styleName ? glob(cssName(filter.styleName)) : null,
+          matchValue: token !== undefined ? glob(token) : null,
+          targetColor: token !== undefined ? color(token) : null,
+        };
+      });
+      found = found.filter(node => compiled.every(({ matchName, matchValue, targetColor }) => {
         const styles = computed[node.id]?.styles ?? {};
-        const names = Object.keys(styles).filter(name => !filter.styleName || glob(cssName(filter.styleName)).test(name));
+        const names = Object.keys(styles).filter(name => !matchName || matchName(name));
         return names.some(name => {
-          if (!filter.styleValue) return true;
+          if (!matchValue) return true;
           const value = styles[name], authored = node.styles.find(([property]) => property === name)?.[1] ?? '';
-          const token = filter.styleValue.startsWith('--') ? `var(${filter.styleValue})` : filter.styleValue;
-          return glob(token).test(value) || glob(token).test(authored) || color(token) !== null && color(token) === color(value);
+          return matchValue(value) || matchValue(authored) || targetColor !== null && targetColor === color(value);
         });
       }));
     }
@@ -772,9 +803,10 @@ export function createToolRegistry(deps: Deps) {
     return { text: `${ctx.file}: ${source} (${image.width}×${image.height}px original)`, images: [{ data: image.data, mimeType: 'image/jpeg' }] };
   });
   const sheetPick = z.union([z.literal('all'), z.array(z.string().min(1)).min(1).max(12)]);
-  add('get_screenshot', 'read', 'check', 'Preview a node, optionally at a board width or state/theme. Use states/themes for a contact sheet.', z.object({ ...file, nodeId: id, width: z.number().int().min(280).max(3840).optional(), scale: z.number().positive().max(4).default(1), format: z.enum(['png', 'webp', 'jpg']).default('webp'), maxLongEdge: z.number().int().min(64).max(2400).default(1200), maxAspect: z.number().positive().max(20).optional(), region: rect.optional(), stateNodeId: id.optional(), state: z.string().min(1).optional(), theme: z.string().min(1).optional(), states: sheetPick.optional(), themes: sheetPick.optional() }), async (a, ctx) => {
+  const pointerArg = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), down: z.boolean().optional(), clickTime: z.number().min(0).max(3600).optional() });
+  add('get_screenshot', 'read', 'check', 'Preview a node, optionally at a board width, state/theme, shader time or pointer. Use states/themes for a contact sheet.', z.object({ ...file, nodeId: id, width: z.number().int().min(280).max(3840).optional(), scale: z.number().positive().max(4).default(1), format: z.enum(['png', 'webp', 'jpg']).default('webp'), maxLongEdge: z.number().int().min(64).max(2400).default(1200), maxAspect: z.number().positive().max(20).optional(), region: rect.optional(), stateNodeId: id.optional(), state: z.string().min(1).optional(), theme: z.string().min(1).optional(), states: sheetPick.optional(), themes: sheetPick.optional(), time: z.number().min(0).max(3600).optional(), pointer: pointerArg.optional() }), async (a, ctx) => {
     const mediaWarning = (ids?: string[]) => ids?.length ? `\nUnavailable media: ${ids.join(', ')}.` : '';
-    const target = { ...(a.stateNodeId && {stateNodeId:a.stateNodeId}), ...(a.width && {width:a.width}) };
+    const target = { ...(a.stateNodeId && {stateNodeId:a.stateNodeId}), ...(a.width && {width:a.width}), ...(a.time !== undefined && { time: a.time }), ...(a.pointer !== undefined && { pointer: a.pointer }) };
     if (a.stateNodeId && !a.state && !a.states) throw Error('Pass state or states with stateNodeId.');
     if (a.states && a.themes) throw Error('Pass either states or themes for a contact sheet, not both.');
     if (a.state && a.states) throw Error('Pass either state or states, not both.');
@@ -979,6 +1011,22 @@ export function createToolRegistry(deps: Deps) {
     if (!snapshot.nodes[a.targetNodeId] && !snapshot.pages[a.targetNodeId]) throw Error(unknownNode(a.targetNodeId));
     // Run HTML normalization and external image fetches before acquiring the per-document write queue.
     const { nodes, ignoredStyles, warnings: importWarnings } = await importHtml(snapshot, a.html, { parent: a.targetNodeId, mode: a.mode }, { normalize: ctx.worker.normalize, assets: deps.assets, fileDir: deps.files.path(ctx.file), signal: ctx.signal });
+    // Pre-compile any shaders present in the imported HTML in headless WebGL2 before committing.
+    const importedShaders: Shader[] = [];
+    const collectShaders = (list: NewNode[]) => {
+      for (const n of list) {
+        if (n.shader) importedShaders.push(n.shader);
+        if (n.children?.length) collectShaders(n.children);
+      }
+    };
+    collectShaders(nodes);
+    if (importedShaders.length && typeof ctx.worker.compileShaders === 'function') {
+      const issues = await ctx.entry.store.run(() => ctx.worker.compileShaders(importedShaders), ctx.signal, () => { void ctx.worker.interrupt?.(); });
+      if (issues.length) {
+        const detail = issues.flatMap(issue => issue.errors.map(err => `shader[${issue.index}] layer ${err.layer} pass ${err.pass}: ${err.message}`)).join('\n');
+        throw Error(`GLSL compile failed; document unchanged:\n${detail}`);
+      }
+    }
     const warnings = [...importWarnings];
     let boxes: Record<string, unknown> = {};
     let createdNodes: Node[] = [];
@@ -1176,6 +1224,122 @@ export function createToolRegistry(deps: Deps) {
     }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
     return resultFor(ctx.file, { updated: a.updates.map((item: { nodeId: string }) => item.nodeId), rev: commit.rev });
   }, updateTargets);
+  const shaderDownsampleInput = z.union([z.literal(0.25), z.literal(0.5), z.literal(1)]);
+  const shaderValInput = z.union([z.number().finite(), z.boolean(), z.string(), z.tuple([z.number().finite(), z.number().finite()])]);
+  const shaderLayerInput = z.object({
+    kind: z.enum(SHADER_ALL_KINDS),
+    name: z.string().min(1).max(80).optional(),
+    enabled: z.boolean().optional(),
+    colors: z.array(z.string().min(1).max(80)).min(2).max(4).optional(),
+    speed: z.number().min(SPEED[0]).max(SPEED[1]).optional(),
+    scale: z.number().min(SCALE[0]).max(SCALE[1]).optional(),
+    passes: z.array(z.object({ fragment: z.string().trim().min(1).max(MAX_SHADER_FRAGMENT_CHARS), downsample: shaderDownsampleInput.optional(), feedback: z.boolean().optional() })).min(1).max(MAX_SHADER_PASSES).optional(),
+    controls: z.array(z.object({ name: z.string().regex(SHADER_CONTROL_NAME), label: z.string().min(1).max(60).optional(), type: z.enum(['float', 'color', 'bool', 'vec2']), min: z.number().finite().optional(), max: z.number().finite().optional(), step: z.number().positive().finite().optional(), default: shaderValInput })).max(MAX_SHADER_CONTROLS).optional(),
+    params: z.record(z.string().regex(SHADER_CONTROL_NAME), shaderValInput).optional(),
+    downsample: shaderDownsampleInput.optional(),
+  });
+  const shaderInput = z.union([
+    shaderLayerInput,
+    z.object({ kind: z.literal('stack'), layers: z.array(shaderLayerInput).min(1).max(MAX_SHADER_LAYERS) }),
+  ]);
+  const normalizeLayerInput = (raw: Record<string, any>): ShaderLayer => {
+    const base = defaultLayer(raw.kind);
+    return {
+      ...raw,
+      ...(raw.kind === 'custom' ? {
+        name: raw.name ?? base.name,
+        passes: raw.passes ?? base.passes,
+        ...(raw.controls !== undefined ? { controls: raw.controls } : base.controls ? { controls: base.controls } : {}),
+      } : {}),
+      colors: raw.colors ?? base.colors,
+      speed: raw.speed ?? base.speed,
+      scale: raw.scale ?? base.scale,
+    } as ShaderLayer;
+  };
+  add('set_shader', 'write', 'write', 'Set or clear a WebGL2 shader, effect stack, or custom GLSL ES 3.00 shader on frame, image, or video nodes. Compiles in headless WebGL2 before committing.', z.object({ ...file, ...expectedRev, nodeIds: ids, shader: shaderInput.nullable(), generateDepth: z.boolean().optional() }), async (a, ctx) => {
+    const snapshot = ctx.entry.store.snapshot();
+    if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
+    for (const nodeId of a.nodeIds as string[]) {
+      const node = assertNode(snapshot, nodeId);
+      if (!canHaveShader(node.type)) throw Error(`Shader requires a frame, image, or video node: ${nodeId} is ${node.type}`);
+    }
+    const normalized: Shader | null = a.shader === null ? null : a.shader.kind === 'stack'
+      ? { kind: 'stack', layers: a.shader.layers.map(normalizeLayerInput) }
+      : normalizeLayerInput(a.shader);
+    const op = parseOperation('setShader', { ids: a.nodeIds, shader: normalized }, ctx.actor);
+    if (normalized && typeof ctx.worker.compileShaders === 'function') {
+      const issues = await ctx.entry.store.run(() => ctx.worker.compileShaders([normalized]), ctx.signal, () => { void ctx.worker.interrupt?.(); });
+      if (issues.length) {
+        const detail = issues.flatMap(issue => issue.errors.map(err => `layer ${err.layer} pass ${err.pass}: ${err.message}`)).join('\n');
+        throw Error(`GLSL compile failed; document unchanged:\n${detail}`);
+      }
+    }
+    const usesDepthRelight = normalized !== null && (normalized.kind === 'stack' ? normalized.layers : [normalized]).some(l => l.kind === 'depth-relight');
+    const wantDepth = a.generateDepth === true || (usesDepthRelight && a.generateDepth !== false);
+    const depthEntries: Array<{ id: string; expectedSrc: string; op: Operation; url: string }> = [];
+    const createdDepthAssets = new Map<string, { path: string; claim?: number }>();
+    const cleanupDepthAssets = async (urls: Iterable<string>) => {
+      const candidates = [...new Set(urls)].filter(url => createdDepthAssets.has(url));
+      if (!candidates.length) return;
+      await ctx.entry.store.exclusive(async () => {
+        const serialized = JSON.stringify(ctx.entry.store.snapshot());
+        const fileDir = deps.files.path(ctx.entry.store.file);
+        await Promise.all(candidates.map(url => {
+          const info = createdDepthAssets.get(url);
+          if (!info || deps.assets.canDelete?.(info.path, info.claim) === false || serialized.includes(url)) return;
+          return rm(join(fileDir, url), { force: true }).catch(() => {});
+        }));
+      }).catch(() => {});
+    };
+    let depthWarning: string | undefined;
+    const committedDepth: Record<string, string> = {};
+    let commit: Commit;
+    try {
+      if (wantDepth) {
+        if (!deps.depthModels || typeof ctx.worker.estimateDepth !== 'function') {
+          if (a.generateDepth === true) depthWarning = 'Depth estimation is unavailable in this environment.';
+        } else {
+          const imageTargets = (a.nodeIds as string[])
+            .map(nodeId => snapshot.nodes[nodeId])
+            .filter((n): n is Node => !!n && n.type === 'image' && !!n.src && (a.generateDepth === true || !n.depthSrc));
+          if (imageTargets.length) {
+            await deps.depthModels.ensure(ctx.signal);
+            const fileDir = deps.files.path(ctx.file);
+            for (const imgNode of imageTargets) {
+              const est = await ctx.entry.store.run(() => ctx.worker.estimateDepth(imgNode.src!), ctx.signal, () => { void ctx.worker.interrupt?.(); });
+              const ingested = await deps.assets.ingest(est.dataUrl, fileDir, ctx.signal);
+              if (ingested.created) createdDepthAssets.set(ingested.url, { path: ingested.path, claim: ingested.claim });
+              depthEntries.push({ id: imgNode.id, expectedSrc: imgNode.src!, op: parseOperation('setDepth', { id: imgNode.id, depthSrc: ingested.url }, ctx.actor), url: ingested.url });
+            }
+          } else if (a.generateDepth === true) {
+            depthWarning = 'No image nodes with a source image in nodeIds; depth map not generated.';
+          }
+        }
+      }
+      commit = await ctx.commit(async doc => {
+        for (const nodeId of a.nodeIds as string[]) {
+          const node = assertNode(doc, nodeId);
+          if (!canHaveShader(node.type)) throw Error(`Shader requires a frame, image, or video node: ${nodeId} is ${node.type}`);
+        }
+        const validDepthOps: Operation[] = [];
+        for (const key of Object.keys(committedDepth)) delete committedDepth[key];
+        for (const item of depthEntries) {
+          const live = doc.nodes[item.id];
+          if (!live || live.type !== 'image' || live.src !== item.expectedSrc) continue;
+          if (a.generateDepth !== true && live.depthSrc) continue;
+          validDepthOps.push(item.op);
+          committedDepth[item.id] = item.url;
+        }
+        return validDepthOps.length ? { name: 'batch', args: { operations: [...validDepthOps, op] } } : op;
+      }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
+    } catch (error) {
+      await cleanupDepthAssets(createdDepthAssets.keys());
+      throw error;
+    }
+    const committedUrls = new Set(Object.values(committedDepth));
+    await cleanupDepthAssets([...createdDepthAssets.keys()].filter(url => !committedUrls.has(url)));
+    return resultFor(ctx.file, { updated: a.nodeIds, ...(Object.keys(committedDepth).length ? { depth: committedDepth } : {}), ...(depthWarning ? { warning: depthWarning } : {}), rev: commit.rev });
+  }, targets('nodeIds'));
   add('duplicate_nodes', 'write', 'write', 'Duplicate nodes with descendants. Returns an ID map, or one map per copy root when sources overlap.', z.object({ ...file, nodes: z.array(z.object({ id, parentId: id.optional() })).min(1).describe('Required array, e.g. nodes: [{id: "n2"}].') }), async (a, ctx) => {
     let roots: { from: string; to: string; name: string }[] = [];
     let mappings: [string, string][][] = [];
@@ -1413,9 +1577,9 @@ export function createToolRegistry(deps: Deps) {
   const tokenValue = z.union([z.string(), z.number()]);
   add('get_tokens', 'tokens', 'read', 'Read design tokens and theme overrides.', z.object({ ...file, types: z.array(tokenType).optional(), namePattern: z.string().optional(), format: z.enum(['json', 'css', 'tailwind', 'shadcn']).default('json'), offset: z.number().int().nonnegative().default(0) }), async (a, ctx) => {
     const doc = ctx.entry.store.snapshot();
-    const pattern = a.namePattern && glob(a.namePattern);
+    const matchName = a.namePattern && glob(a.namePattern);
     const allEntries = Object.entries(doc.tokens);
-    const entries = allEntries.filter(([name]) => (!a.types || a.types.includes(doc.tokenMeta[name]?.type)) && (!pattern || pattern.test(name)));
+    const entries = allEntries.filter(([name]) => (!a.types || a.types.includes(doc.tokenMeta[name]?.type)) && (!matchName || matchName(name)));
     const rest = entries.slice(a.offset);
     const next = (shown: number) => a.offset + shown < entries.length ? { total: entries.length, truncated: true, next: [{ tool: 'get_tokens', args: { ...a, fileId: ctx.file, offset: a.offset + shown } }] } : undefined;
     const themesOf = (name: string) => {

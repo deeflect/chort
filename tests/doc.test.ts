@@ -601,11 +601,15 @@ describe('parity document migration and ordering', () => {
     expect(() => validate(doc)).toThrow('Invalid video');
   });
 
-  it('sets and removes a shader on frames only, undoably, and copies it on duplicate', async () => {
+  it('sets and removes a shader on frames, images and videos, undoably, and copies it on duplicate', async () => {
     const store = createStore({ file: 'test.chort', doc: emptyDoc() });
     await store.commit(human, 'p', { name: 'addPage', args: { name: 'P' } });
     const page = Object.keys(store.snapshot().pages)[0];
-    const [frame, text] = (await store.commit(human, 'n', parseOperation('insertNodes', { parent: page, nodes: [{ type: 'frame', name: 'F', styles: [], children: [{ type: 'text', name: 'T', styles: [], text: 'x' }] }] }, human))).created;
+    const [frame, text, img, vid] = (await store.commit(human, 'n', parseOperation('insertNodes', { parent: page, nodes: [{ type: 'frame', name: 'F', styles: [], children: [
+      { type: 'text', name: 'T', styles: [], text: 'x' },
+      { type: 'image', name: 'I', styles: [], src: 'assets/a.png' },
+      { type: 'video', name: 'V', styles: [], src: 'assets/a.mp4' },
+    ] }] }, human))).created;
     const shader = { kind: 'waves', colors: ['#112233', '#445566AA'], speed: 1, scale: 2 };
     const commit = await store.commit(human, 's', parseOperation('setShader', { ids: [frame], shader }, human));
     expect(commit.label).toBe('Edited shader');
@@ -619,7 +623,11 @@ describe('parity document migration and ordering', () => {
     expect(store.snapshot().nodes[frame].shader).toEqual(shader);
     await store.undo(); await store.undo();
     expect(store.snapshot().nodes[frame].shader).toBeUndefined();
-    await expect(store.commit(human, 'x', parseOperation('setShader', { ids: [text], shader }, human))).rejects.toThrow('Not a frame node');
+    await store.commit(human, 'm', parseOperation('setShader', { ids: [img, vid], shader: { kind: 'fluted-glass', colors: ['#0F172A', '#5B8CFF'], speed: 0.25, scale: 1 } }, human));
+    expect(store.snapshot().nodes[img].shader?.kind).toBe('fluted-glass');
+    expect(store.snapshot().nodes[vid].shader?.kind).toBe('fluted-glass');
+    validate(store.snapshot());
+    await expect(store.commit(human, 'x', parseOperation('setShader', { ids: [text], shader }, human))).rejects.toThrow('Not a frame, image, or video node');
     for (const bad of [{ ...shader, kind: 'plasma' }, { ...shader, colors: ['#112233'] }, { ...shader, colors: ['red', '#112233'] }, { ...shader, colors: Array(5).fill('#112233') }, { ...shader, speed: 3 }, { ...shader, scale: 0.1 }, { ...shader, extra: 1 }])
       expect(() => parseOperation('setShader', { ids: [frame], shader: bad }, human)).toThrow();
     const doc = structuredClone(store.snapshot());

@@ -17,6 +17,7 @@ export type Operation =
   | { name: 'setText'; args: { id: NodeId; text: string } }
   | { name: 'setSvg'; args: { id: NodeId; svg: string } }
   | { name: 'setImage'; args: { updates: { id: NodeId; src: string; alt?: string }[] } }
+  | { name: 'setDepth'; args: { id: NodeId; depthSrc: string | null } }
   | { name: 'setVideo'; args: { ids: NodeId[]; video: VideoFlags } }
   | { name: 'setShader'; args: { ids: NodeId[]; shader: Shader | null } }
   | { name: 'renameNodes'; args: { ids: NodeId[]; name: string } }

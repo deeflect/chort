@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -76,6 +76,27 @@ function sanitizeSvgCss(css: string): string {
 
 const FORBIDDEN_SVG_TAGS = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed', 'applet', 'base', 'meta', 'link', 'handler', 'listener']);
 const FORBIDDEN_SVG_TAG_RE = /<(?:[\w-]+:)?(?:script|foreignObject|iframe|object|embed|applet|base|meta|link|handler|listener)\b/i;
+const XML_NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", colon: ':', tab: '\t', newline: '\n' };
+
+function decodeXmlEntities(value: string): string {
+  return value.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|([a-zA-Z]+));?/gi, (full, hex?: string, dec?: string, named?: string) => {
+    if (hex || dec) {
+      const code = parseInt((hex ?? dec)!, hex ? 16 : 10);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    }
+    return XML_NAMED_ENTITIES[named!.toLowerCase()] ?? full;
+  });
+}
+
+function isDangerousAnimation(rawAttrs: string): boolean {
+  for (const match of rawAttrs.matchAll(/([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    if (match[1].toLowerCase() !== 'attributename') continue;
+    const raw = match[2] ?? match[3] ?? match[4] ?? '';
+    const normalized = decodeXmlEntities(raw).replace(/[\x00-\x1f]/g, '').trim();
+    if (/(?:^|:)(?:href|src|action|formaction)$|^on/i.test(normalized)) return true;
+  }
+  return false;
+}
 
 function sanitizeSvgTag(tag: string, rawAttrs: string, close: string): string {
   if (!rawAttrs) return `<${tag}${close}>`;
@@ -160,7 +181,7 @@ function sanitizeSvgBytes(bytes: Uint8Array): Uint8Array {
       continue;
     }
     if (inStyle) continue;
-    const dangerousAnim = (lower === 'animate' || lower === 'set') && /\battributeName\s*=\s*(?:"[^"]*(?:href|^on)[^"]*"|'[^']*(?:href|^on)[^']*'|[^\s>]*(?:href|^on)[^\s>]*)/i.test(rawAttrs);
+    const dangerousAnim = (lower === 'animate' || lower === 'set') && isDangerousAnimation(rawAttrs);
     if (FORBIDDEN_SVG_TAGS.has(lower) || dangerousAnim) {
       if (!isSelfClosing && (lastClose.get(lower) ?? -1) >= pos) { skipTag = lower; skipDepth = 1; }
       else out += ' ';
@@ -270,7 +291,17 @@ export function createAssets({ root, fetch: request, resolveHost }: { root: stri
     if (!inside(await realWorkspace, dir) || !isDocumentPath(dir)) throw new Error('File is outside the workspace');
     return dir;
   }
-  async function ingestBytes(bytes: Uint8Array, fileDir: string, mime?: string) {
+  const claims = new Map<string, number>();
+  const bumpClaim = (path: string) => {
+    const next = (claims.get(path) ?? 0) + 1;
+    claims.delete(path);
+    claims.set(path, next);
+    if (claims.size > 2048) claims.delete(claims.keys().next().value!);
+    return next;
+  };
+  const canDelete = (path: string, claim?: number) => claim !== undefined && claims.get(path) === claim;
+  type IngestResult = { hash: string; path: string; mime: string; url: string; created?: boolean; claim?: number };
+  async function ingestBytes(bytes: Uint8Array, fileDir: string, mime?: string): Promise<IngestResult> {
     const ext = imageType(bytes);
     const cleanMime = mime?.split(';')[0].trim().toLowerCase();
     if (!ext || (cleanMime && mimeAliases[cleanMime] !== ext)) throw new Error('Unsupported image or video');
@@ -287,17 +318,38 @@ export function createAssets({ root, fetch: request, resolveHost }: { root: stri
     if (await realpath(dir) !== dir) throw new Error('Asset directory is a symlink');
     try {
       if (await realpath(path) === path && (await stat(path)).isFile()) {
-        return { hash, path, mime: mimeByExt[ext], url: `assets/${hash}.${ext}` };
+        bumpClaim(path);
+        return { hash, path, mime: mimeByExt[ext], url: `assets/${hash}.${ext}`, created: false };
       }
     } catch { /* file does not exist yet */ }
     const temp = join(dir, `.${randomUUID()}.tmp`);
+    let created = false;
     try {
       await writeFile(temp, bytes, { flag: 'wx' });
-      await rename(temp, path);
+      try {
+        await link(temp, path);
+        created = true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') {
+          if (await realpath(path) !== path || !(await stat(path)).isFile()) throw new Error('Asset path is unsafe');
+        } else if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOSYS' || code === 'ENOTSUP' || code === 'EOPNOTSUPP') {
+          try {
+            await writeFile(path, bytes, { flag: 'wx' });
+            created = true;
+          } catch (wxErr) {
+            if ((wxErr as NodeJS.ErrnoException).code !== 'EEXIST') throw wxErr;
+            if (await realpath(path) !== path || !(await stat(path)).isFile()) throw new Error('Asset path is unsafe');
+          }
+        } else {
+          throw error;
+        }
+      }
     } finally { await rm(temp, { force: true }); }
-    return { hash, path, mime: mimeByExt[ext], url: `assets/${hash}.${ext}` };
+    const claim = bumpClaim(path);
+    return { hash, path, mime: mimeByExt[ext], url: `assets/${hash}.${ext}`, created, ...(created && { claim }) };
   }
-  async function ingest(src: string, fileDir: string, signal?: AbortSignal, allowedLocalOrigin?: string) {
+  async function ingest(src: string, fileDir: string, signal?: AbortSignal, allowedLocalOrigin?: string): Promise<IngestResult> {
     if (/^data:/i.test(src)) {
       const { bytes, mime } = decodeDataImage(src);
       return ingestBytes(bytes, fileDir, mime);
@@ -404,5 +456,5 @@ export function createAssets({ root, fetch: request, resolveHost }: { root: stri
     if (await realpath(folder) !== folder) throw Error('Unsafe export path');
     return folder;
   }
-  return { ingest, ingestBytes, resolve: resolveAsset, exportsDir };
+  return { ingest, ingestBytes, resolve: resolveAsset, exportsDir, canDelete };
 }

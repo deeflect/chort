@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Blend, Image as ImageIcon, Plus, RotateCw, Sparkles, Square, Type } from 'lucide-react';
-import type { Doc, Node, Shader } from '../../../../../shared/types.ts';
-import { SCALE, SHADER_DEFAULT, SPEED } from '../../../../../shared/shader.ts';
+import type { Doc, Node } from '../../../../../shared/types.ts';
+import { canHaveShader, defaultLayer, SHADER_DEFAULT } from '../../../../../shared/shader.ts';
 import { addFill, convertLayer, editFill, gradientCss, layerCss, moveFill, readFill, removeFill, solidText, TEXT_GRADIENT, textGradient, toggleFill, writeTextGradient, type FillRow, type Gradient, type Layer, type Place, type Stop } from '../../../../inspect/fill.ts';
 import { toggleFamily } from '../../../../inspect/box.ts';
 import { authored, bind, detach, toggleDeclaration, write, type SetStylesArgs } from '../../../../inspect/model.ts';
@@ -11,13 +11,12 @@ import { Menu, type MenuItem } from '../../../ui/Menu.tsx';
 import { Tooltip } from '../../../ui/Tooltip.tsx';
 import { ColorField } from './ColorField.tsx';
 import { apply, createColourToken, field, type Ctx } from './context.ts';
-import { formatCss } from '../../../../inspect/color.ts';
-import { readColour } from './ColourPicker.tsx';
 import { run, useEditor } from '../../state.ts';
 import { IMAGE_ACCEPT, newTokenName, uploadMime } from '../../logic.ts';
 import { TokenEditor } from '../../TokenEditor.tsx';
 import { choice, NumberField, Select } from './NumberField.tsx';
 import { Section } from './Section.tsx';
+import { ShaderRows, setShader } from './Shader.tsx';
 import { overRing } from '../../Components.tsx';
 import { byAgent, Eye_, hidden, pickOf, Remove, text, TOKEN, useReorder } from './rows.tsx';
 
@@ -208,7 +207,7 @@ function FillRows({ ctx, node, rows, title = 'Fill', extra }: { ctx: Ctx; node: 
     { label: 'Solid', icon: Square, onSelect: () => apply(() => addFill(node, { type: 'solid', color: '#FFFFFF' })) },
     { label: 'Gradient', icon: Blend, onSelect: () => apply(() => addFill(node, { type: 'gradient', gradient: { kind: 'linear', angle: 180, positioned: false, stops: [{ color: '#FFFFFF', at: 0 }, { color: '#000000', at: 100 }] } })) },
     { label: 'Image', icon: ImageIcon, onSelect: () => pickImage(file, node) },
-    ...(node.type === 'frame' && !node.shader ? [{ label: 'Shader', icon: Sparkles, onSelect: () => setShader(node, SHADER_DEFAULT) }] : []),
+    ...(canHaveShader(node.type) && !node.shader ? [{ label: 'Shader', icon: Sparkles, onSelect: () => setShader(node, node.type === 'frame' ? SHADER_DEFAULT : defaultLayer('fluted-glass')) }] : []),
   ];
   const [kind, setKind] = useState<{ index: number; anchor: DOMRect } | null>(null);
   const edit = (index: number, layer: Layer, place?: Place) => apply(() => editFill(node, index, layer, place));
@@ -232,7 +231,7 @@ function FillRows({ ctx, node, rows, title = 'Fill', extra }: { ctx: Ctx; node: 
   return <>
     {rows.length || node.shader || extra ? <Section title={title} onAdd={setMenu}>
       <div className="ins-rows" ref={drag.list}>
-        {node.shader && <ShaderRows node={node} shader={node.shader} />}
+        {node.shader && <ShaderRows node={node} shader={node.shader} doc={ctx.doc} uploadImage={uploadImage} />}
         {rows.map((row, i) => { const { layer } = row; const { className = '', ...reorder } = drag.row(i) as { className?: string };
           return <div key={i} className={`ins-row${row.on ? '' : ' is-off'}${className}`} {...reorder}>
           {drag.grip(i)}
@@ -265,50 +264,6 @@ function FillRows({ ctx, node, rows, title = 'Fill', extra }: { ctx: Ctx; node: 
       {openRow.layer.type === 'raw' && <NumberField label="Layer" value={openRow.layer.css} className="is-wide" {...text} onCommit={css => edit(open!.index, { type: 'raw', css })} />}
       <PlaceFields place={openRow.place} onChange={place => edit(open!.index, openRow.layer, place)} />
     </Popover>}
-  </>;
-}
-
-const SHADER_KINDS: [Shader['kind'], string][] = [['mesh', 'Mesh'], ['grain', 'Grain'], ['waves', 'Waves'], ['dots', 'Dots']];
-const setShader = (node: Node, shader: Shader | null) => void run({ name: 'setShader', args: { ids: [node.id], shader } });
-// A bounded decimal field: typed, stepped and scrubbed in `unit` steps, clamped to [lo, hi].
-const decimal = ([lo, hi]: readonly [number, number], unit: number) => {
-  const fit = (n: number) => String(Math.min(hi, Math.max(lo, Math.round(n / unit) * unit)).toFixed(2).replace(/\.?0+$/, ''));
-  return { format: (css: string) => css, parse: (text: string) => Number.isFinite(parseFloat(text)) ? fit(parseFloat(text)) : null, stepBy: (css: string, delta: number) => fit(Number(css) + delta * unit) };
-};
-
-// Shader: kind, 2 to 4 colours (written as hex), speed and scale; each change is one setShader.
-function ShaderRows({ node, shader }: { node: Node; shader: Shader }) {
-  const edit = (next: Partial<Shader>) => setShader(node, { ...shader, ...next });
-  const hex = (css: string) => { const colour = readColour(css); return colour && formatCss(colour.rgb, colour.alpha, 'hex', 'srgb'); };
-  const { file } = useEditor();
-  const [kind, setKind] = useState<DOMRect | null>(null);
-  // Leaving the shader puts its colours into a fill row; one batch, one undo step.
-  const swap = (layer: Layer, place?: Place) => void run({ name: 'batch', args: { operations: [
-    { name: 'setShader', args: { ids: [node.id], shader: null } }, { name: 'setStyles', args: addFill(node, layer, place) }] } });
-  const gradient = () => { const g = convertLayer({ type: 'solid', color: shader.colors[0] }, 'gradient') as Extract<Layer, { type: 'gradient' }>;
-    return { ...g, gradient: { ...g.gradient, stops: g.gradient.stops.map((stop, i) => ({ ...stop, color: shader.colors[i] })) } }; };
-  return <>
-    <div className="ins-row">
-      <Select label="Shader kind" lead={Sparkles} className="ins-row-main" value={SHADER_KINDS.find(([kind]) => kind === shader.kind)?.[1] ?? 'Mesh'}
-        items={() => SHADER_KINDS.map(([kind, name]) => choice(name, kind === shader.kind, () => kind !== shader.kind && edit({ kind })))} />
-      <Tooltip label="Fill type"><IconButton icon={Sparkles} label="Shader fill type" aria-haspopup="menu" aria-expanded={!!kind} onClick={event => setKind(kind ? null : event.currentTarget.getBoundingClientRect())} /></Tooltip>
-      {kind && <Menu anchor={kind} align="end" label="Fill type" onClose={() => setKind(null)} items={[
-        choice('Solid', false, () => swap({ type: 'solid', color: shader.colors[0] }), Square),
-        choice('Gradient', false, () => swap(gradient()), Blend),
-        choice('Image', false, () => uploadImage(file, url => swap({ type: 'image', url: `url("${url}")` }, { size: 'cover', position: 'center', repeat: 'no-repeat' })), ImageIcon),
-        choice('Shader', true, () => {}, Sparkles)]} />}
-      <Tooltip label="Add colour"><IconButton icon={Plus} label="Add shader colour" disabled={shader.colors.length >= 4} onClick={() => edit({ colors: [...shader.colors, shader.colors.at(-1)!] })} /></Tooltip>
-      <Remove label="shader" onRemove={() => setShader(node, null)} />
-    </div>
-    {shader.colors.map((color, i) => <div key={i} className="ins-row">
-      <ColorField label={`Shader colour ${i + 1}`} value={color} tokens={{}} onBind={() => {}}
-        onCommit={css => { const next = hex(css); if (next && next !== color) edit({ colors: shader.colors.map((c, k) => k === i ? next : c) }); }} />
-      <Remove label={`shader colour ${i + 1}`} disabled={shader.colors.length <= 2} onRemove={() => edit({ colors: shader.colors.filter((_, k) => k !== i) })} />
-    </div>)}
-    <div className="ins-grid">
-      <NumberField label="Shader speed" lead="S" value={String(shader.speed)} {...decimal(SPEED, 0.1)} onCommit={css => edit({ speed: Number(css) })} />
-      <NumberField label="Shader scale" lead="Z" value={String(shader.scale)} {...decimal(SCALE, 0.05)} onCommit={css => edit({ scale: Number(css) })} />
-    </div>
   </>;
 }
 

@@ -772,7 +772,8 @@ html.arrive .loader { display: flex; position: fixed; left: 50%; top: 50%; z-ind
 html.arrive:not(.settled) .nav-glyph { opacity: 0; }
 [data-land] { position: relative; }
 html.arrive [data-land] { transition: opacity var(--duration-base) var(--ease); }
-html.arrive [data-land]:not(.is-landed) { opacity: 0; visibility: hidden; }
+html.arrive [data-land]:not(.is-landed):not(.hero) { opacity: 0; visibility: hidden; }
+html.building .hero:not(.is-landed) { opacity: 0; visibility: hidden; }
 
 /* The app's WorkingOutline (Home.css), same values: 1px mark at 50% and a comet lapping every 3.2s; fades out when the turn ends. */
 .working-outline { position: absolute; inset: 0; pointer-events: none; transition: opacity 300ms ease-out; }

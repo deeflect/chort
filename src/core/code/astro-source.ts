@@ -1,7 +1,7 @@
 import { dirname, posix } from 'node:path';
 import { id as boardId } from '../../shared/code.ts';
 import type { getJsx } from '../../shared/jsx.ts';
-import { shaderFallback } from '../../shared/shader.ts';
+import { serializeShader, shaderFallback } from '../../shared/shader.ts';
 import { isBoundary, mainOf, shownState, stateName, stateStyles, statesOf } from '../../shared/states.ts';
 import { themeName } from '../../shared/tokens.ts';
 import type { Doc, Node, Style } from '../../shared/types.ts';
@@ -65,7 +65,7 @@ type Component = { name: string; path: string; props: string[]; states: string[]
 type Call = { part: Component; values: string[]; pick?: string };
 // A file every page may import: a Draft main's component or the page layout. `key` names its Draft identity.
 export type SharedFile = { key: string; name: string; path: string; source: string; props: string[]; states: string[] };
-export type AstroOptions = { origin?: string; known?: Map<string, string>; reserved?: Iterable<string>; fontCategories?: ReadonlyMap<string, string | undefined> };
+export type AstroOptions = { origin?: string; known?: Map<string, string>; reserved?: Iterable<string>; fontCategories?: ReadonlyMap<string, string | undefined>; shaders?: boolean };
 
 const rule = (selector: string, styles: Style[]) =>
   `  ${selector} {\n${styles.map(([key, value]) => `    ${key}: ${value};`).join('\n')}\n  }`;
@@ -194,9 +194,13 @@ export function astroSource(doc: Doc, nodeId: string, id: string, sanitized: Par
     seen.add(at.id);
     theme ??= at.theme;
   }
+  let hasShaders = false;
   const withShader = (node: Node, styles: Style[]) => {
-    if (node.shader) warnings.add('Draft shaders export as static backgrounds.');
-    if (node.shader && !styles.some(([key]) => /^background(?:-color|-image)?$/.test(key))) styles.unshift(['background', shaderFallback(node.shader)]);
+    if (node.shader) {
+      hasShaders = true;
+      if (!options.shaders) warnings.add('Draft shaders export as static backgrounds.');
+    }
+    if (node.shader && node.type === 'frame' && !styles.some(([key]) => /^background(?:-color|-image)?$/.test(key))) styles.unshift(['background', shaderFallback(node.shader)]);
     return styles;
   };
   // An instance shares its main's component only while it mirrors that main: same layers and styles, content-only overrides.
@@ -205,7 +209,7 @@ export function astroSource(doc: Doc, nodeId: string, id: string, sanitized: Par
     if (node === def) return true;
     if (node.over?.some(key => !content.has(key))) return false;
     if (node.over?.includes('@text') && (plain(sanitized[node.id]?.text ?? '') === undefined || plain(sanitized[def.id]?.text ?? def.text ?? '') === undefined)) return false;
-    if (!top && (node.type !== def.type || JSON.stringify(node.styles) !== JSON.stringify(def.styles))) return false;
+    if (!top && (node.type !== def.type || JSON.stringify(node.styles) !== JSON.stringify(def.styles) || JSON.stringify(node.shader) !== JSON.stringify(def.shader) || node.depthSrc !== def.depthSrc)) return false;
     const kids = byParent.get(node.id) ?? [], defs = byParent.get(def.id) ?? [];
     return kids.length === defs.length && kids.every((kid, i) => kid.source === defs[i].id && clean(kid, defs[i], false));
   }
@@ -221,6 +225,12 @@ export function astroSource(doc: Doc, nodeId: string, id: string, sanitized: Par
     const shown = pick ?? inherited;
     if (shown !== undefined && !stateName(shown)) throw Error('Invalid Astro state');
     const attrs = tag === 'button' ? ['type="button"'] : [];
+    if (options.shaders && node.shader && (node.type === 'frame' || node.type === 'image' || node.type === 'video')) {
+      attrs.push(`data-shader={${literal(serializeShader(node.shader))}}`);
+    }
+    if (options.shaders && node.type === 'image' && node.depthSrc) {
+      attrs.push(`data-depth-src={${literal(assetPath(node.depthSrc))}}`);
+    }
     const label = node.name.trim() || tag;
     if (tag === 'button') inert.button.add(label);
     if (tag === 'a') inert.link.add(label);
@@ -480,6 +490,9 @@ export function astroSource(doc: Doc, nodeId: string, id: string, sanitized: Par
   if (inert.visual.size) warnings.add(`Plain elements styled or named as controls: ${named(inert.visual)}. Make each a button or link in the Draft, or add its behavior in source.`);
   shared.push({ key: 'layout', name: layoutName, path: `src/layouts/${layoutName}.astro`, source: layout, props: ['title'], states: [] });
   const imports = [[call.part.name, call.part.path], [layoutName, `src/layouts/${layoutName}.astro`]].sort(([, a], [, b]) => a < b ? -1 : 1);
+  const shaderScript = options.shaders && hasShaders
+    ? `\n<script>\n  import { mountShaders } from "${relative('src/pages/page.astro', 'src/scripts/chort-shaders.js')}";\n  mountShaders();\n</script>\n`
+    : '';
   const page = `---
 ${imports.map(([name, path]) => `import ${name} from "${relative('src/pages/page.astro', path)}";`).join('\n')}
 import "${sheet}";
@@ -488,6 +501,6 @@ import "${sheet}";
 <${layoutName} title={${literal(root.name)}}>
 ${element(call, '', '  ')}
 </${layoutName}>
-`;
+${shaderScript}`;
   return { page, files, shared, warnings: [...warnings] };
 }

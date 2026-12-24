@@ -15,6 +15,7 @@ export function label(op: Operation, doc: Doc): string {
     case 'setText': return `Edited ${doc.nodes[op.args.id]?.name ?? 'text'}`;
     case 'setSvg': return 'Edited vector';
     case 'setImage': return 'Edited image';
+    case 'setDepth': return 'Edited 3D depth';
     case 'setVideo': return 'Edited video';
     case 'setShader': return 'Edited shader';
     case 'renameNodes': return `Renamed ${op.args.ids.length} layer${op.args.ids.length === 1 ? '' : 's'}`;

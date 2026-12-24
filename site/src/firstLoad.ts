@@ -63,11 +63,14 @@ export function firstLoad() {
     stage.style.clipPath = `inset(0 0 ${Math.max(0, H - h)}px 0)`;
     update({ height: h });
   };
+  let ended = false, frame = 0;
   root.style.setProperty('--slow', `${SLOW}`);
   camera(from.x, from.y, fit);
   reveal(0);
-  void stage.offsetWidth; // the first clip lands without a transition
-  stage.style.transition = 'clip-path calc(150ms * var(--slow)) var(--ease)'; // the edge below moves with the same ease
+  // Schedule the clip transition on the next animation frame so the initial clip lands without forcing synchronous layout.
+  frame = requestAnimationFrame(() => {
+    if (!ended) stage.style.transition = 'clip-path calc(150ms * var(--slow)) var(--ease)'; // the edge below moves with the same ease
+  });
   update({ on: true, phase: 'build', fit, width: W, outlines: [] });
   agent.take('arrival', null);
 
@@ -90,7 +93,6 @@ export function firstLoad() {
 
   // Hand-over: the comet fades and the label glyph swirls to done, then the camera alone moves to scale 1 with the page's top-left at the viewport's.
   // Nothing fades or unmounts during the move; at its end the transform is the identity, so dropping the wrappers changes no pixel.
-  let ended = false, frame = 0;
   const finish = () => {
     if (ended) return;
     ended = true;

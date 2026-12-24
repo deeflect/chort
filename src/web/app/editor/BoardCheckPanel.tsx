@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ALargeSmall, AlignStartVertical, ArrowLeft, BetweenVerticalStart, Braces, Check, ChevronDown, ChevronLeft, ChevronRight, Contrast, FoldHorizontal,
-  ImageOff, LoaderCircle, MoveHorizontal, MoveVertical, Paintbrush, Play, RotateCw, Smartphone, Type, type LucideIcon,
+  ImageOff, LoaderCircle, MoveHorizontal, MoveVertical, Paintbrush, Play, RotateCw, Smartphone, Sparkles, Type, type LucideIcon,
 } from 'lucide-react';
 import type { DesignIssue } from '../../../shared/worker.ts';
 import { IconButton, PlainButton } from '../ui/controls.tsx';
@@ -12,7 +12,7 @@ import { CHECK_GROUPS, RULE_LABEL, checkDetail, checkGroup, type CheckGroup } fr
 const STALE = 'Board changed since this check';
 const RULE_ICON: Record<DesignIssue['rule'], LucideIcon> = {
   overflow: MoveHorizontal, 'artboard-fit': MoveVertical, 'tiny-text': ALargeSmall, contrast: Contrast, lanes: AlignStartVertical, 'off-token': Braces,
-  spread: BetweenVerticalStart, 'missing-font': Type, 'missing-media': ImageOff, restyle: Paintbrush, crowding: FoldHorizontal,
+  spread: BetweenVerticalStart, 'missing-font': Type, 'missing-media': ImageOff, restyle: Paintbrush, crowding: FoldHorizontal, 'shader-budget': Sparkles,
 };
 const TONE: Record<CheckGroup, string> = { Rendering: 'danger', 'Style suggestions': 'warn', Unchecked: 'quiet' };
 const SHORT: Record<CheckGroup, string> = { Rendering: 'Rendering', 'Style suggestions': 'Style', Unchecked: 'Unchecked' };

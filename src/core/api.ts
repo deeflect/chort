@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import type { createCode } from './code/service.ts';
-import { readFile } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { localIconLibrary } from './icon-library.ts';
 import { createAgents } from './agents.ts';
 import { createAssets } from './assets.ts';
+import { createDepthModels } from './depth.ts';
 import { applyOperation, unknownNode } from './doc/ops.ts';
 import { pixelDiffPng, summarizeDocDiff } from './doc/diff.ts';
 import { parseOperation } from './doc/parse.ts';
@@ -21,6 +22,7 @@ import { recentLogs, sendReport } from './report.ts';
 import type { SystemInfo } from '../shared/api.ts';
 import { getJsx } from '../shared/jsx.ts';
 import { bindTokens } from '../shared/system.ts';
+import { defaultLayer, makeShader, shaderLayers } from '../shared/shader.ts';
 import type { Actor, Doc } from '../shared/types.ts';
 import type { Operation } from '../shared/ops.ts';
 import { firstPage } from '../shared/pages.ts';
@@ -32,11 +34,12 @@ import { isCodePath } from '../shared/document-path.ts';
 import { stripDocumentSuffix } from '../shared/document-path.ts';
 const humanActor: Actor = { kind: 'human', id: 'local', name: 'You' };
 type Sanitizer = (file: string, items: { id: string; text?: string; svg?: string }[]) => Promise<Record<string, { text?: string; svg?: string }>>;
-type Deps = { workers?: Pick<ReturnType<typeof import('./worker/bridge.ts').createWorkerManager>, 'get'>; code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: Pick<ReturnType<typeof import('./fonts.ts').createFonts>, 'list' | 'info'>; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets>; turns?: Pick<ReturnType<typeof createTurns>, 'noteCommit'> };
+type Deps = { workers?: Pick<ReturnType<typeof import('./worker/bridge.ts').createWorkerManager>, 'get'>; code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: Pick<ReturnType<typeof import('./fonts.ts').createFonts>, 'list' | 'info'>; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets>; depthModels?: ReturnType<typeof createDepthModels>; turns?: Pick<ReturnType<typeof createTurns>, 'noteCommit'> };
 
 export function createApi(deps: Deps) {
   const mcpUrl = `http://127.0.0.1:${deps.port}/mcp`;
   const assets = deps.assets ?? createAssets({ root: deps.root });
+  const depthModels = deps.depthModels ?? createDepthModels();
   return async (method: string, raw: unknown, signal?: AbortSignal): Promise<{ body: unknown; mime?: string }> => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('Expected JSON object');
     let a = raw as Record<string, unknown>;
@@ -404,6 +407,54 @@ export function createApi(deps: Deps) {
         }, signal);
       }
       case 'nodes.import': if (!deps.importer) throw Error('Import unavailable'); return { body: await deps.importer.html(str('file'), str('html'), str('parent')) };
+      case 'depth.status': {
+        return { body: await depthModels.status() };
+      }
+      case 'depth.prepare': {
+        return { body: await depthModels.ensure(signal) };
+      }
+      case 'depth.save': {
+        const file = str('file'), nodeId = str('nodeId'), dataUrl = str('dataUrl');
+        if (!/^data:image\/png;base64,[A-Za-z0-9+/=\s]+$/i.test(dataUrl)) throw Error('Depth map must be a base64 PNG data URL');
+        const expectedSrc = a.expectedSrc === undefined ? undefined : str('expectedSrc');
+        const applyShader = a.applyShader !== false;
+        const entry = await deps.open.get(file);
+        const current = entry.store.snapshot().nodes[nodeId];
+        if (!current) throw Error(unknownNode(nodeId));
+        if (current.type !== 'image') throw Error('3D Depth requires an image node');
+        if (expectedSrc !== undefined && current.src !== expectedSrc) throw Error('Image source changed during depth estimation');
+        const fileDir = deps.files.path(file);
+        const ingested = await assets.ingest(dataUrl, fileDir, signal);
+        let commit;
+        try {
+          commit = await entry.store.commit(humanActor, crypto.randomUUID(), async doc => {
+            const node = doc.nodes[nodeId];
+            if (!node) throw Error(unknownNode(nodeId));
+            if (node.type !== 'image') throw Error('3D Depth requires an image node');
+            if (expectedSrc !== undefined && node.src !== expectedSrc) throw Error('Image source changed during depth estimation');
+            const ops: Operation[] = [parseOperation('setDepth', { id: nodeId, depthSrc: ingested.url }, humanActor)];
+            if (applyShader) {
+              const existing = shaderLayers(node.shader);
+              if (!existing.some(l => l.kind === 'depth-relight')) {
+                const next = makeShader([defaultLayer('depth-relight'), ...existing]);
+                ops.push(parseOperation('setShader', { ids: [nodeId], shader: next }, humanActor));
+              }
+            }
+            return ops.length === 1 ? ops[0] : { name: 'batch', args: { operations: ops } };
+          });
+        } catch (err) {
+          if (ingested.created && deps.assets?.canDelete?.(ingested.path, ingested.claim) !== false) {
+            await entry.store.exclusive(async () => {
+              if (deps.assets?.canDelete?.(ingested.path, ingested.claim) !== false && !JSON.stringify(entry.store.snapshot()).includes(ingested.url)) {
+                await unlink(resolve(deps.files.path(entry.store.file), ingested.url)).catch(() => {});
+              }
+            }).catch(() => {});
+          }
+          throw err;
+        }
+        deps.turns?.noteCommit(file, humanActor);
+        return { body: { depthSrc: ingested.url, rev: commit.rev } };
+      }
       case 'nodes.snapshot': {
         if (!deps.importer) throw Error('Import unavailable');
         const width = Number(a.width ?? 1440);

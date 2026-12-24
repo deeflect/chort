@@ -1,14 +1,14 @@
-import type { Doc, Patch } from '../../shared/types.ts';
-import type { Box, WorkerBridge } from '../../shared/worker.ts';
+import type { Doc, Patch, Shader } from '../../shared/types.ts';
+import type { Box, ShaderPointer, WorkerBridge } from '../../shared/worker.ts';
 import { gotoWorker, launchBrowser } from './browser.ts';
 import { captureUrl, digestPage, snapshotPage, type BoardSnapshot } from './snapshot.ts';
-import { BROWSER_RECYCLE_CAPTURES } from '../../shared/config.ts';
+import { ASSET_PATH, BROWSER_RECYCLE_CAPTURES } from '../../shared/config.ts';
 import { fontKey, localFamilies } from '../../shared/font-family.ts';
 import { isBoundary, mainAt, mainOf, statesOf } from '../../shared/states.ts';
 import { checkVideo, encodeVideo, VIDEO_FPS, type VideoFormat } from '../export.ts';
 
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>['newPage']>>;
-type CaptureOptions = { width?: number; maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string; stateNodeId?: string; theme?: string };
+type CaptureOptions = { width?: number; maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string; stateNodeId?: string; theme?: string; time?: number; pointer?: ShaderPointer };
 // The fonts a page needs change only with added nodes, tokens, or a node's fontKey fields; a resize, reorder or colour change keeps them.
 export const fontsMayChange = (previous: Doc, next: Doc, patches: Patch[]) => patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'themes' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : fontKey(previous.nodes[path[1]]) !== fontKey(next.nodes[path[1]])));
 
@@ -107,7 +107,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
       while (Date.now() < deadline && videos.some(video => video.getAttribute('src') && !video.error && (video.readyState < 2 || video.seeking))) await new Promise(done => setTimeout(done, 50));
       if (videos.length) await new Promise<void>(done => { const t = setTimeout(done, 100); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); done(); })); });
       return [...images.filter(image => !image.naturalWidth), ...videos.filter(video => video.error || video.readyState < 2)]
-        .filter(el => el.checkVisibility({ visibilityProperty: true })).map(el => el.dataset.nodeId!);
+        .filter(el => el.checkVisibility({ visibilityProperty: true })).map(el => el.dataset.nodeId ?? (el.closest('[data-node-id]') as HTMLElement | null)?.dataset.nodeId ?? '');
     }, nodeId);
     // Shaders draw at the export scale (time 0 unless setTime froze another) before the screenshot.
     const fallback = await target.evaluate((ratio, id) => window.chortWorker.drawShaders(ratio, id), scale, nodeId);
@@ -242,6 +242,20 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
       async normalizeBatch(items: Parameters<WorkerBridge['normalizeBatch']>[0]) { return items.length ? run(page => page.evaluate(items => window.chortWorker.normalizeBatch(items), items)) : []; },
       async sanitizeMarkup(markup: Parameters<WorkerBridge['sanitizeMarkup']>[0]) { return run(page => page.evaluate(markup => window.chortWorker.sanitizeMarkup(markup), markup)); },
       async sanitizeMarkupBatch(items: Parameters<WorkerBridge['sanitizeMarkupBatch']>[0]) { return items.length ? run(page => page.evaluate(items => window.chortWorker.sanitizeMarkupBatch(items), items)) : {}; },
+      async compileShaders(shaders: Shader[]) { return shaders.length ? run(page => page.evaluate(list => window.chortWorker.compileShaders(list), shaders)) : []; },
+      async estimateDepth(source: string) {
+        if (!ASSET_PATH.test(source)) throw Error(`Depth estimation requires a local document asset path, got: ${source}`);
+        const url = `${deps.assetPrefix?.(currentFile) ?? `/files/${encodeURIComponent(currentFile)}/assets/`}${source.slice('assets/'.length)}`;
+        return run(async page => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            return await Promise.race([
+              page.evaluate(u => window.chortWorker.estimateDepth(u), url),
+              new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error('Depth estimation timed out')), 60_000); }),
+            ]);
+          } finally { if (timer) clearTimeout(timer); }
+        });
+      },
       async measure(ids: string[]) { return run(page => page.evaluate(ids => window.chortWorker.measure(ids), ids)); },
       async measureCanvas(ids: string[]) { return run(page => page.evaluate(ids => window.chortWorker.measureCanvas(ids), ids)); },
       async standaloneHtml(id: string) {
@@ -345,12 +359,12 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           return target.evaluate((nodeId, fitAxes) => window.chortWorker.measureContent(nodeId, fitAxes), id, axes);
         });
       },
-      async captureSheet(nodeId: string, format: 'png' | 'jpg' | 'webp', scale = 1, entries: { label: string; state?: string; theme?: string }[], options: Pick<CaptureOptions, 'width' | 'maxLongEdge' | 'region' | 'maxAspect' | 'stateNodeId'> = {}): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; missingMedia?: string[] }> {
+      async captureSheet(nodeId: string, format: 'png' | 'jpg' | 'webp', scale = 1, entries: { label: string; state?: string; theme?: string }[], options: Pick<CaptureOptions, 'width' | 'maxLongEdge' | 'region' | 'maxAspect' | 'stateNodeId' | 'time' | 'pointer'> = {}): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; missingMedia?: string[] }> {
         return withOp(async () => {
           if (!entries.length) throw Error('Contact sheet needs at least one state or theme');
           const missingMedia = new Set<string>();
           const tiles: { label: string; data: string; width: number; height: number }[] = [];
-          const tileOptions = { ...(options.region ? { region: options.region } : {}), ...(options.maxAspect ? { maxAspect: options.maxAspect } : {}) };
+          const tileOptions = { ...(options.region ? { region: options.region } : {}), ...(options.maxAspect ? { maxAspect: options.maxAspect } : {}), ...(options.time !== undefined ? { time: options.time } : {}), ...(options.pointer !== undefined ? { pointer: options.pointer } : {}) };
           for (const entry of entries) {
             const shot = await stage.capture(nodeId, 'png', scale, { ...tileOptions, width: options.width, stateNodeId: options.stateNodeId, ...(entry.state !== undefined ? { state: entry.state } : {}), ...(entry.theme !== undefined ? { theme: entry.theme } : {}) });
             for (const id of shot.missingMedia ?? []) missingMedia.add(id);
@@ -410,6 +424,8 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           if (options.width !== undefined && !doc.pages[doc.nodes[nodeId]?.parent]) throw Error('Pass a board nodeId to preview a width.');
           const previewed = options.state !== undefined;
           const themed = options.theme !== undefined;
+          const timed = options.time !== undefined;
+          const pointed = options.pointer !== undefined;
           try {
             if (previewed) {
               const targetState = options.state === 'default' ? undefined : options.state;
@@ -420,6 +436,8 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
               await target.evaluate((id, theme) => window.chortWorker.previewTheme(id, theme), nodeId, targetTheme);
             }
             if (options.width !== undefined) await target.evaluate((id, width) => window.chortWorker.previewWidth(id,width), nodeId, options.width);
+            if (pointed) await target.evaluate(pointer => window.chortWorker.setPointer(pointer), options.pointer!);
+            if (timed) await target.evaluate(seconds => window.chortWorker.setTime(seconds), options.time!);
             await isolate(target, nodeId);
             const { box, fallback, missingMedia } = await prepare(target, nodeId, scale);
             if (format === 'svg') {
@@ -465,6 +483,8 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             captureCount++;
             return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, box, ...(fallback.length ? { fallback } : {}), ...(missingMedia.length ? { missingMedia } : {}) };
           } finally {
+            if (pointed) await target.evaluate(() => window.chortWorker.setPointer(null)).catch(() => { /* page closed or crashed */ });
+            if (timed) await target.evaluate(() => window.chortWorker.setTime(null)).catch(() => { /* page closed or crashed */ });
             if (options.width !== undefined) await target.evaluate(id => window.chortWorker.previewWidth(id), nodeId).catch(() => { /* page closed or crashed */ });
             if (previewed) await target.evaluate(() => window.chortWorker.previewState(null)).catch(() => { /* page closed or crashed */ });
             if (themed) await target.evaluate(() => window.chortWorker.previewTheme(null)).catch(() => { /* page closed or crashed */ });

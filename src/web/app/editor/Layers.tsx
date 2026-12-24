@@ -9,7 +9,8 @@ import { isInstance } from './components.ts';
 import { childMap, dotRows, dropTarget, flattenLayers, inLayerOrder, isHidden, layerRange, tokenPrefix, tokenType, touchedWithin, type Drop } from './logic.ts';
 import { NodeMenu, toggleHidden, toggleLocked } from './NodeMenu.tsx';
 import { useDots, useTurnMarks } from './live.ts';
-import { reveal, run, select } from './state.ts';
+import { getUi } from '../store.ts';
+import { pageOf, reveal, run, select } from './state.ts';
 import { LayerFilter, LayerFilterEmpty } from './LayerFilter.tsx';
 import { filterLayers, setTokenFilter, tokenUses, useTokenFilter } from './layerFilter.ts';
 import { TokenPreview } from './TokenEditor.tsx';
@@ -103,6 +104,7 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
   const [scrollTop, setScrollTop] = useState(0);
   const [viewHeight, setViewHeight] = useState(600);
   const dragged = useRef(false);
+  const cancelDrag = useRef<(() => void) | null>(null);
   const anchor = useRef<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   // doc is patched in place (client/state.ts), so rev is what marks a change to it.
@@ -175,10 +177,15 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
     return () => window.removeEventListener('chort:collapse-layers', collapse);
   }, []);
 
+  useEffect(() => () => cancelDrag.current?.(), []);
+
   const toggle = (id: string) => { if (filtered) return; const next = new Set(expanded); if (!next.delete(id)) next.add(id); setExpanded(next); };
 
   function down(event: React.PointerEvent, id: string) {
     if (event.button !== 0 || renaming || filtered) return; // filtered rows are not siblings, so no drag reorder
+    cancelDrag.current?.();
+    const originFile = getUi().active;
+    const originPage = page;
     const ids = selection.includes(id) ? selection : [id];
     const startY = event.clientY;
     let target: Drop | null = null, dragging = false;
@@ -193,6 +200,7 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
       setDrop(target);
     };
     const stop = () => {
+      if (cancelDrag.current === cancel) cancelDrag.current = null;
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', cancel);
@@ -200,9 +208,12 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
     };
     const up = () => {
       stop();
-      if (dragging && target) void run({ name: 'moveNodes', args: { ids: inLayerOrder(doc, page, ids), parent: target.parent, before: target.before } });
+      if (dragging && target && originFile && getUi().active === originFile && pageOf(originFile) === originPage) {
+        void run({ name: 'moveNodes', args: { ids: inLayerOrder(doc, originPage, ids), parent: target.parent, before: target.before } });
+      }
     };
-    const cancel = () => { target = null; stop(); };
+    const cancel = () => { target = null; dragging = false; stop(); };
+    cancelDrag.current = cancel;
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', cancel);

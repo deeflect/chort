@@ -6,6 +6,7 @@ import { mainOf } from '../shared/states.ts';
 import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss } from '../shared/tokens.ts';
 import type { Capture } from './export.ts';
 import { unknownNode } from './doc/ops.ts';
+import { buildPortableRuntime, collectSubtreeShaders, PORTABLE_RUNTIME_DTS } from './shader-export.ts';
 
 // A note's later lines stay inside its Markdown bullet.
 const indent = (note: string) => note.replace(/\r?\n/g, '\n  ');
@@ -187,7 +188,7 @@ export async function inspectBoard(
   const usedBy = new Map<string, string[]>();
   for (const node of subtree) {
     if ((node.type === 'image' || node.type === 'video') && !node.src) warnings.push(`${node.type} unavailable: ${node.name} (${node.id}) has no source.`);
-    const text = [node.src ?? '', node.svg ?? '', node.text ?? '', ...[node.styles, ...Object.values(node.states ?? {})].flat().map(([, value]) => resolve(value, themes.get(node.id)))].join('\n');
+    const text = [node.src ?? '', node.depthSrc ?? '', node.svg ?? '', node.text ?? '', ...[node.styles, ...Object.values(node.states ?? {})].flat().map(([, value]) => resolve(value, themes.get(node.id)))].join('\n');
     for (const path of new Set(text.match(assetRef) ?? [])) usedBy.set(path, [...usedBy.get(path) ?? [], node.id]);
   }
   if (typeof screenshot === 'string') warnings.push(`Screenshot skipped: ${screenshot}`);
@@ -239,6 +240,12 @@ export async function buildHandoff(input: HandoffInput) {
   files['board.jsx'] = `${input.jsx}\n`;
   const tokensCss = formatTokensCss(doc, input.format);
   if (tokensCss) files['tokens.css'] = tokensCss;
+  const boardShaders = collectSubtreeShaders(doc, nodeId).map(s => s.shader);
+  const shaderBundle = boardShaders.length ? buildPortableRuntime(boardShaders) : undefined;
+  if (shaderBundle) {
+    files['chort-shaders.js'] = shaderBundle.code;
+    files['chort-shaders.d.ts'] = PORTABLE_RUNTIME_DTS;
+  }
 
   const size = width && height ? `${width} × ${height} px` : 'not known (no authored px size and no measurement)';
   const brief = doc.brief?.trim();
@@ -251,6 +258,7 @@ export async function buildHandoff(input: HandoffInput) {
     '## What is here',
     `- \`board.jsx\`: the design as JSX with ${tailwind ? 'Tailwind classes' : 'inline styles'} and node ids. This is the source of truth.`,
     ...(files['tokens.css'] ? [`- \`tokens.css\`: the design tokens as ${tokensDesc}; \`board.jsx\` refers to them with \`var()\`.`] : []),
+    ...(shaderBundle ? [`- \`chort-shaders.js\` (+ \`chort-shaders.d.ts\`): MIT-licensed, zero-dependency WebGL2 runtime tree-shaken for the ${shaderBundle.summary.count} shader(s) on this board (${shaderBundle.summary.flattenedPasses} GPU pass${shaderBundle.summary.flattenedPasses === 1 ? '' : 'es'}${shaderBundle.summary.savedPasses > 0 ? `, flattened from ${shaderBundle.summary.originalPasses}` : ''}).`] : []),
     ...(assets.length ? ['- `assets/`: every image and video the design uses, named as `board.jsx` references them.'] : []),
     ...(files['screenshot.png'] ? ['- `screenshot.png`: how the design rendered, at 1x.'] : []),
     '- `manifest.json`: nodes, notes, tokens, fonts, assets and warnings as data.',
@@ -269,6 +277,7 @@ export async function buildHandoff(input: HandoffInput) {
     '## Port rules',
     `- Build from \`board.jsx\`${files['tokens.css'] ? ' and `tokens.css`' : ''}. Take every size, colour, spacing and type value from ${files['tokens.css'] ? 'them' : 'it'}, never from the screenshot.`,
     ...(shadcn ? SHADCN_PORT_RULES : []),
+    ...(shaderBundle ? ['- Mount live shaders by importing `{ mountShaders }` from `./chort-shaders.js` and calling `mountShaders()` on mount (e.g. `useEffect(() => mountShaders(), [])` in React). Tokens (`var(--…)`) and `prefers-reduced-motion` update automatically.'] : []),
     ...(assets.length ? ['- Use the files in `assets/` as they are; do not swap, crop or regenerate them.'] : []),
     '- Add no content, control or state that is not in this bundle or in the notes. When something is missing, ask.',
     `- When done, screenshot the build at ${width && height ? `${width} × ${height} px` : 'the root size'} (or run \`compare_url({nodeId: "${root.id}", url})\`), save it next to \`screenshot.png\`, and list every difference in spacing, type, colour and assets before reporting done.`,
@@ -282,7 +291,7 @@ export async function buildHandoff(input: HandoffInput) {
     page: page ? { id: page.id, name: page.name, ...(page.note ? { note: page.note } : {}) } : undefined,
     ...(systemPage?.note ? { systemNote: systemPage.note } : {}),
     root: { id: root.id, name: root.name, ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) },
-    nodes, notes, tokens: doc.tokens, themes: doc.themes, fonts: [...fonts.values()], assets, warnings,
+    nodes, notes, tokens: doc.tokens, themes: doc.themes, fonts: [...fonts.values()], assets, ...(shaderBundle ? { shaders: shaderBundle.summary } : {}), warnings,
   };
   files['manifest.json'] = `${JSON.stringify(manifest, null, 2)}\n`;
   files['HANDOFF.md'] = md;
@@ -297,6 +306,12 @@ export async function buildBatchHandoff(input: BatchHandoffInput) {
   const files: Record<string, string | Uint8Array> = {};
   const sharedFonts = new Map<string, Font>();
   const sharedAssets = new Map<string, { path: string; bytes: number; usedBy: string[] }>();
+  const batchShaders = input.boards.flatMap(item => collectSubtreeShaders(doc, item.nodeId).map(s => s.shader));
+  const batchShaderBundle = batchShaders.length ? buildPortableRuntime(batchShaders) : undefined;
+  if (batchShaderBundle) {
+    files['chort-shaders.js'] = batchShaderBundle.code;
+    files['chort-shaders.d.ts'] = PORTABLE_RUNTIME_DTS;
+  }
   const allWarnings: string[] = [];
   const usedDirs = new Set<string>();
   const pageNotes = new Map<string, { name: string; note: string }>();
@@ -376,6 +391,7 @@ export async function buildBatchHandoff(input: BatchHandoffInput) {
     '- `boards/<slug>/screenshot.png`: how each board rendered, at 1x.',
     '- `boards/<slug>/manifest.json`: per-board nodes, component links, notes, fonts, assets and warnings.',
     ...(files['tokens.css'] ? [`- \`tokens.css\`: shared design tokens for all boards as ${tokensDesc}; every \`board.jsx\` refers to them with \`var()\`.`] : []),
+    ...(batchShaderBundle ? [`- \`chort-shaders.js\` (+ \`chort-shaders.d.ts\`): MIT-licensed, zero-dependency WebGL2 runtime tree-shaken for the ${batchShaderBundle.summary.count} shader(s) across these boards (${batchShaderBundle.summary.flattenedPasses} GPU pass${batchShaderBundle.summary.flattenedPasses === 1 ? '' : 'es'}${batchShaderBundle.summary.savedPasses > 0 ? `, flattened from ${batchShaderBundle.summary.originalPasses}` : ''}).`] : []),
     ...(sharedAssets.size ? ['- `assets/`: deduplicated images and videos at the bundle root, matching every `assets/...` path in `boards/*/board.jsx`.'] : []),
     '- `manifest.json`: root index of boards, shared tokens, fonts, assets and warnings.',
     '',
@@ -395,6 +411,7 @@ export async function buildBatchHandoff(input: BatchHandoffInput) {
     '## Port rules',
     `- Build from each \`boards/<slug>/board.jsx\`${files['tokens.css'] ? ' and the shared `tokens.css`' : ''}. Take every size, colour, spacing and type value from them, never from the screenshots.`,
     ...(shadcn ? SHADCN_PORT_RULES : []),
+    ...(batchShaderBundle ? ['- Mount live shaders by importing `{ mountShaders }` from `../../chort-shaders.js` (at the bundle root) and calling `mountShaders()` on mount (e.g. `useEffect(() => mountShaders(), [])` in React). Tokens (`var(--…)`) and `prefers-reduced-motion` update automatically.'] : []),
     ...(sharedAssets.size ? ['- Use the files in `assets/` as they are; do not swap, crop or regenerate them.'] : []),
     '- Add no content, control or state that is not in this bundle or in the notes. When something is missing, ask.',
     '- When done with each board, screenshot the build at the board’s root size (or run `compare_url({nodeId, url})`), compare against `boards/<slug>/screenshot.png`, and list every difference in spacing, type, colour and assets before reporting done.',
@@ -409,6 +426,7 @@ export async function buildBatchHandoff(input: BatchHandoffInput) {
     ...(brief ? { brief } : {}),
     ...(systemPage?.note ? { systemNote: systemPage.note } : {}),
     tokens: doc.tokens, themes: doc.themes, fonts: [...sharedFonts.values()], assets: [...sharedAssets.values()],
+    ...(batchShaderBundle ? { shaders: batchShaderBundle.summary } : {}),
     boards: boardSummaries, warnings: allWarnings,
   };
   files['manifest.json'] = `${JSON.stringify(rootManifest, null, 2)}\n`;

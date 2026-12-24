@@ -1,5 +1,5 @@
-import type { Doc, Node, Patch } from '../../shared/types.ts';
-import type { MountOptions } from '../../shared/worker.ts';
+import type { Doc, Node, Patch, Shader } from '../../shared/types.ts';
+import type { MountOptions, ShaderCompileIssue, ShaderPointer } from '../../shared/worker.ts';
 import { safeCssValue, safeInline, safeSvg } from '../worker/normalize.ts';
 import { themeDeclarations } from '../../shared/tokens.ts';
 import { ShaderPainter } from './shaders.ts';
@@ -81,7 +81,8 @@ export class Renderer {
         affected.add(id);
         if (previous) affected.add(previous.parent);
         const changed = patch.path.length === 2 && patch.value as Node | undefined;
-        if (previous && changed && (previous.type !== changed.type || (previous.tag === 'input') !== (changed.tag === 'input'))) this.remove(id);
+        if (previous && changed && (previous.type !== changed.type || (previous.tag === 'input') !== (changed.tag === 'input') || (previous.type === 'image' || previous.type === 'video') && Boolean(previous.shader) !== Boolean(changed.shader))) this.remove(id);
+        if (previous && (previous.type === 'image' || previous.type === 'video') && patch.path.length === 3 && patch.path[2] === 'shader' && Boolean(previous.shader) !== (patch.op !== 'remove' && Boolean(patch.value))) this.remove(id);
         if (changed) affected.add(changed.parent);
         if (patch.path[2] === 'state' || patch.path[2] === 'component' || patch.path.length === 2 && (changed && (changed.state !== undefined || changed.component) || previous?.state !== undefined || previous?.component)) deep.add(id); // a pick or a boundary changed
       }
@@ -92,7 +93,8 @@ export class Renderer {
     }
     if (tokens) {
       this.updateTokens();
-      for (const node of Object.values(this.doc.nodes)) if (node.theme) affected.add(node.id);
+      this.shaders.invalidateStyles();
+      for (const node of Object.values(this.doc.nodes)) if (node.theme || this.themePreview?.root === node.id) affected.add(node.id);
     }
     for (const id of affected) if (this.hosts.has(id) && !this.isVisibleArtboard(this.doc.nodes[id])) this.remove(id);
     for (const id of affected) {
@@ -102,9 +104,21 @@ export class Renderer {
         this.createArtboard(node);
       }
     }
-    for (const id of affected) {
-      const node = this.doc.nodes[id];
-      if (node && this.elements.has(id)) this.updateElement(node);
+    const synced = tokens ? new Set<string>() : null;
+    if (tokens) {
+      for (const id of affected) {
+        const node = this.doc.nodes[id];
+        if (node && this.elements.has(id) && !node.shader) this.updateElement(node);
+      }
+      for (const id of affected) {
+        const node = this.doc.nodes[id];
+        if (node && this.elements.has(id) && node.shader) { this.updateElement(node); synced!.add(id); }
+      }
+    } else {
+      for (const id of affected) {
+        const node = this.doc.nodes[id];
+        if (node && this.elements.has(id)) this.updateElement(node);
+      }
     }
     for (const id of affected) if (this.doc.nodes[id] || this.hosts.has(id)) this.reconcile(id);
     for (const page of this.visiblePages()) for (const id of this.kids.get(page) ?? []) {
@@ -116,6 +130,13 @@ export class Renderer {
       }
     }
     this.restyle(...deep);
+    if (tokens) {
+      let needsDraw = synced!.size > 1 && [...synced!].some(id => this.doc.nodes[id]?.theme || this.themePreview?.root === id);
+      if (!needsDraw) {
+        for (const id of this.elements.keys()) if (this.shaders.has(id) && !synced!.has(id)) { needsDraw = true; break; }
+      }
+      if (needsDraw) this.shaders.drawAll();
+    }
   }
 
   // Shows a main or instance in a state without changing the document (the editor's state preview); it wins over the pick. null ends it.
@@ -129,10 +150,12 @@ export class Renderer {
   previewTheme(rootId: string | null, name?: string): void {
     const before = this.themePreview?.root;
     this.themePreview = rootId ? { root: rootId, name } : null;
+    this.shaders.invalidateStyles();
     for (const id of new Set([before, rootId].filter((id): id is string => !!id))) {
       const node = this.doc.nodes[id];
       if (node && this.elements.has(id)) this.updateElement(node);
     }
+    this.shaders.drawAll();
   }
 
   private restyle(...ids: string[]): void {
@@ -149,6 +172,15 @@ export class Renderer {
   setFontFaces(css: string): void { if (this.fontStyle.textContent !== css) this.fontStyle.textContent = css; }
   // A number freezes every shader at that time and draws now (exports); null returns to live time.
   setTime(seconds: number | null): void { this.shaders.setTime(seconds); }
+  setPointer(pointer: ShaderPointer | null): void { this.shaders.setPointer(pointer); }
+  compileShaders(shaders: Shader[]): ShaderCompileIssue[] {
+    const issues: ShaderCompileIssue[] = [];
+    shaders.forEach((shader, index) => {
+      const result = this.shaders.compile(shader);
+      if (!result.ok) issues.push({ index, errors: result.errors });
+    });
+    return issues;
+  }
   setCamera(zoom: number, moving: boolean): void { this.shaders.setCamera(zoom, moving); }
   drawShaders(ratio?: number, nodeId?: string): string[] { return this.shaders.drawAll(ratio, nodeId === undefined ? undefined : this.elements.get(nodeId)); }
 
@@ -208,7 +240,17 @@ export class Renderer {
   }
 
   private makeElement(node: Node): HTMLElement {
-    const element = node.type === 'image' ? document.createElement('img') : node.type === 'video' ? this.makeVideo() : node.type === 'text' && node.tag === 'input' ? document.createElement('input') : document.createElement('div');
+    const shadedMedia = (node.type === 'image' || node.type === 'video') && Boolean(node.shader);
+    let element: HTMLElement;
+    if (shadedMedia) {
+      element = document.createElement('div');
+      const media = node.type === 'image' ? document.createElement('img') : this.makeVideo();
+      media.dataset.shaderSource = 'true';
+      media.style.cssText = 'display:block;width:100%;height:100%;object-fit:inherit;object-position:inherit;opacity:0;pointer-events:none;border-radius:inherit';
+      element.append(media);
+    } else {
+      element = node.type === 'image' ? document.createElement('img') : node.type === 'video' ? this.makeVideo() : node.type === 'text' && node.tag === 'input' ? document.createElement('input') : document.createElement('div');
+    }
     element.dataset.nodeId = node.id;
     if (node.type === 'svg') element.dataset.kind = 'svg';
     this.elements.set(node.id, element);
@@ -293,18 +335,32 @@ export class Renderer {
         }
       }
     }
-    if (node.type === 'image' && el instanceof HTMLImageElement) {
-      const src = node.src && /^(?:assets\/|\/assets\/)/.test(node.src) && !node.src.includes('..') ? this.assetUrl(node.src) : '';
-      if ((el.getAttribute('src') ?? '') !== src) { if (src) el.src = src; else el.removeAttribute('src'); }
-      el.decoding = 'async';
-      el.alt = node.alt ?? (src ? node.name : '');
+    let mediaEl: HTMLImageElement | HTMLVideoElement | null = null;
+    let depthUrl = '';
+    if (node.type === 'image') {
+      const img = el instanceof HTMLImageElement ? el : el.querySelector<HTMLImageElement>(':scope > img[data-shader-source]');
+      if (img) {
+        const src = node.src && /^(?:assets\/|\/assets\/)/.test(node.src) && !node.src.includes('..') ? this.assetUrl(node.src) : '';
+        if ((img.getAttribute('src') ?? '') !== src) { if (src) img.src = src; else img.removeAttribute('src'); }
+        img.decoding = 'async';
+        img.alt = node.alt ?? (src ? node.name : '');
+        mediaEl = img;
+      }
+      if (node.depthSrc && /^(?:assets\/|\/assets\/)/.test(node.depthSrc) && !node.depthSrc.includes('..')) {
+        depthUrl = this.assetUrl(node.depthSrc);
+      }
     }
-    if (node.type === 'video' && el instanceof HTMLVideoElement) {
-      const src = node.src && /^(?:assets\/|\/assets\/)/.test(node.src) && !node.src.includes('..') ? this.assetUrl(node.src) : '';
-      if ((el.getAttribute('src') ?? '') !== src) { if (src) el.src = src; else { el.removeAttribute('src'); el.load(); } }
-      el.loop = node.video?.loop === true;
+    if (node.type === 'video') {
+      const video = el instanceof HTMLVideoElement ? el : el.querySelector<HTMLVideoElement>(':scope > video[data-shader-source]');
+      if (video) {
+        const src = node.src && /^(?:assets\/|\/assets\/)/.test(node.src) && !node.src.includes('..') ? this.assetUrl(node.src) : '';
+        if ((video.getAttribute('src') ?? '') !== src) { if (src) video.src = src; else { video.removeAttribute('src'); video.load(); } }
+        video.loop = node.video?.loop === true;
+        mediaEl = video;
+      }
     }
     if (node.type === 'frame') this.shaders.sync(node.id, el, node.shader);
+    else if (node.type === 'image' || node.type === 'video') this.shaders.sync(node.id, el, node.shader, mediaEl, depthUrl || null);
   }
 
   private assetUrl(src: string): string {

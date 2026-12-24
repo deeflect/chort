@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CircleAlert, Copy, Check, FileText, Image, Lock, Monitor, TriangleAlert, X } from 'lucide-react';
 import type { ReportInput, SystemInfo } from '../../../../shared/api.ts';
-import { CHORT_REPO_URL, githubIssueUrl } from '../../../../shared/report.ts';
+import { CHORT_REPO_URL, REPORT_ERROR, githubIssueUrl, validateReport } from '../../../../shared/report.ts';
 import { Button, Field, IconButton, Switch, TextArea, useCopy } from '../controls.tsx';
 import { Dialog } from '../Dialog.tsx';
 import { Glyph } from '../glyph/Glyph.tsx';
@@ -26,18 +26,28 @@ export function ReportDialog({ send, system, loadLogs, capture, crash, onClose }
   const [text, setText] = useState(''), [email, setEmail] = useState('');
   const [logs, setLogs] = useState(true), [shoot, setShoot] = useState(false), [viewing, setViewing] = useState(false);
   const [logText, setLogText] = useState<string | null>(null);
-  const [phase, setPhase] = useState<'edit' | 'sending' | 'failed' | 'sent'>('edit'), [ref, setRef] = useState('');
+  const [phase, setPhase] = useState<'edit' | 'sending' | 'failed' | 'sent'>('edit'), [ref, setRef] = useState(''), [error, setError] = useState('');
   useEffect(() => {
     let live = true;
     loadLogs?.().then(data => { if (live) setLogText(data); }, () => { if (live) setLogText(''); });
     return () => { live = false; };
   }, []);
 
+  const messageOf = (err: unknown) => (err instanceof Error ? err.message.trim() : typeof err === 'string' ? err.trim() : '') || REPORT_ERROR;
   const input = (): ReportInput => ({ text: text.trim(), ...(email.trim() && { email: email.trim() }), logs, ...(shoot && capture && { screenshot: capture }), ...(crash && { crash }) });
   const submit = () => {
     if (phase === 'sending' || !text.trim()) return;
+    const payload = input();
+    try {
+      validateReport(payload);
+    } catch (err) {
+      setError(messageOf(err));
+      setPhase('failed');
+      return;
+    }
+    setError('');
     setPhase('sending');
-    send(input()).then(result => { setRef(result.ref); setPhase('sent'); }, () => setPhase('failed'));
+    send(payload).then(result => { setRef(result.ref); setPhase('sent'); }, err => { setError(messageOf(err)); setPhase('failed'); });
   };
   const asText = [text.trim(), email.trim() && `Email: ${email.trim()}`, system && systemLine(system), crash && `Crash:\n${crash}`, logs && logText && `Logs:\n${logText}`].filter(Boolean).join('\n\n');
   const issueHref = githubIssueUrl({
@@ -61,9 +71,9 @@ export function ReportDialog({ send, system, loadLogs, capture, crash, onClose }
   return <Dialog label="Report a bug" size="sm" className="report" onClose={onClose}>
     <div className="report-head"><h2 className="report-title">Report a bug</h2><IconButton icon={X} label="Close" onClick={onClose} /></div>
     <div className={`report-body${sending ? ' is-sending' : ''}`} inert={sending}>
-      <TextArea className="report-text" autoFocus aria-label="What happened" value={text} onChange={event => setText(event.currentTarget.value)}
+      <TextArea className="report-text" autoFocus maxLength={5000} aria-label="What happened" value={text} onChange={event => setText(event.currentTarget.value)}
         placeholder={crash ? 'What were you doing when it stopped?' : 'What happened, and what did you expect?'} />
-      <Field className="report-email" type="email" aria-label="Email" placeholder="Email, if you want a reply" value={email} onChange={event => setEmail(event.currentTarget.value)} />
+      <Field className="report-email" type="email" maxLength={200} aria-label="Email" placeholder="Email, if you want a reply" value={email} onChange={event => setEmail(event.currentTarget.value)} />
     </div>
     <div className={`report-attached${sending ? ' is-sending' : ''}`} inert={sending}>
       <span className="report-label">Sent with it</span>
@@ -91,15 +101,15 @@ export function ReportDialog({ send, system, loadLogs, capture, crash, onClose }
     {phase === 'failed'
       ? <div className="report-foot" role="alert">
         <CircleAlert size={12} strokeWidth={1.5} className="report-alert" aria-hidden />
-        <span className="report-note is-failed">Couldn't reach chort.design</span>
+        <span className="report-note is-failed">{error || REPORT_ERROR}</span>
         <CopyText variant="ghost" className="report-quiet" text={asText} label="Copy report" />
-        <Button variant="primary" className="report-primary" onClick={submit}>Try again</Button>
+        <Button variant="primary" className="report-primary" disabled={!text.trim()} onClick={submit}>Try again</Button>
       </div>
       : <div className="report-foot">
         <Lock size={12} strokeWidth={1.5} className="report-dim" aria-hidden />
         <span className="report-note">Private · <a className="report-view interactive" href={issueHref} target="_blank" rel="noopener">or open on GitHub</a></span>
         <Button variant="ghost" className="report-quiet" onClick={onClose}>Cancel</Button>
-        <button type="button" className={`button button-primary interactive report-primary${sending ? ' is-sending' : ''}`} disabled={!text.trim()} onClick={submit}>
+        <button type="button" className={`button button-primary interactive report-primary${sending ? ' is-sending' : ''}`} disabled={sending || !text.trim()} aria-busy={sending} onClick={submit}>
           {sending && <Glyph state="working" size={16} />}
           <span>{sending ? 'Sending' : 'Send report'}</span>
         </button>

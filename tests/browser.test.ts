@@ -643,7 +643,7 @@ describe('browser worker', () => {
       const host = { isolation: frame.style.isolation, position: frame.style.position };
       window.chortWorker.apply([{ op: 'remove', path: ['nodes', 'a', 'shader'] }]);
       await window.chortWorker.setTime(null);
-      const gl = !!document.createElement('canvas').getContext('webgl');
+      const gl = !!document.createElement('canvas').getContext('webgl2');
       return { gl, dpr: devicePixelRatio, order, after, host, removed: { canvas: frame.querySelector('canvas'), isolation: frame.style.isolation, position: frame.style.position },
         box: [canvas.width, canvas.height], pointer: pointerEvents, radius: borderRadius, z: zIndex, node: canvas.hasAttribute('data-node-id'),
         varied: new Set(zero.filter((_, i) => i % 4 === 0)).size > 8, changed: zero.some((v, i) => v !== one[i]) };
@@ -664,7 +664,7 @@ describe('browser worker', () => {
       const originalFill = CanvasRenderingContext2D.prototype.fillRect;
       let fills = 0;
       CanvasRenderingContext2D.prototype.fillRect = function (...args) { fills++; return originalFill.apply(this, args as [number, number, number, number]); };
-      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: any, ...args: any[]) { return kind === 'webgl' ? null : originalContext.call(this, kind, ...args); } as any;
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: any, ...args: any[]) { return kind === 'webgl2' || kind === 'webgl' ? null : originalContext.call(this, kind, ...args); } as any;
       const fallback = new ShaderPainter(); fallback.editor = true;
       try {
         fallback.sync('a', el, shader);

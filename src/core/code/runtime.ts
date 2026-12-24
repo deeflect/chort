@@ -20,6 +20,7 @@ async function readDepsStamp(dir: string) {
 }
 export function createRuntimes(parents: string[]) {
   const sessions = new Map<string,Session>();
+  const stoppingByRoot = new Map<string,Promise<void>>();
   const installs = new Map<string,Promise<void>>();
   const run = promisify(execFile);
   const key = (dir: string) => digest(dir).slice(0,24);
@@ -63,8 +64,10 @@ export function createRuntimes(parents: string[]) {
     const toolStamp = toolRoot === root ? session.rootStamp : stamp;
     if (await identity(toolRoot) !== toolStamp) throw Error('Trusted tool directory was replaced');
     await ensureInstalled(toolRoot);
+    if (sessions.get(root) !== session) throw Error('Preview startup cancelled');
     session.toolRoot = toolRoot;
     session.depsStamp = await readDepsStamp(toolRoot);
+    if (sessions.get(root) !== session) throw Error('Preview startup cancelled');
     const child = fork(fileURLToPath(new URL(runner,import.meta.url)), [], {
       cwd: root, execArgv: runner.endsWith('.ts') ? ['--experimental-strip-types'] : [],
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ASTRO_TELEMETRY_DISABLED: '1', ASTRO_DISABLE_UPDATE_CHECK: 'true' }, stdio: ['ignore','ignore','pipe','ipc'],
@@ -92,28 +95,46 @@ export function createRuntimes(parents: string[]) {
       child.send({ root, rootStamp: session.rootStamp, toolRoot, toolStamp, parents, bundles: Object.fromEntries(session.bundles) });
     });
   }
-  async function stop(root: string) {
+  async function stopSession(root: string, expected?: Session) {
     const s = sessions.get(root);
-    if (!s) return;
-    await s.ready.catch(() => {});
-    const child = s.child;
-    if (child?.pid && child.exitCode === null && child.signalCode === null) await new Promise<void>(resolve => {
-      const kill = setTimeout(() => child.kill('SIGKILL'),3000);
-      child.once('exit', () => { clearTimeout(kill); resolve(); }); child.kill();
-    });
-    if (sessions.get(root) === s) sessions.delete(root);
+    if (!s || (expected && s !== expected)) {
+      if (!expected) await stoppingByRoot.get(root);
+      return;
+    }
+    sessions.delete(root);
+    const prev = stoppingByRoot.get(root);
+    const task = (async () => {
+      await prev?.catch(() => {});
+      const killChild = (child?: ChildProcess) => {
+        if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return null;
+        return new Promise<void>(resolve => {
+          const kill = setTimeout(() => child.kill('SIGKILL'), 3000);
+          child.once('exit', () => { clearTimeout(kill); resolve(); });
+          child.kill();
+        });
+      };
+      // If a child is already forked, signal it immediately so stopSession does not wait 30s on a hanging startup.
+      const earlyExit = killChild(s.child);
+      await s.ready.catch(() => {});
+      await (earlyExit ?? killChild(s.child));
+    })();
+    stoppingByRoot.set(root, task);
+    try { await task; } finally {
+      if (stoppingByRoot.get(root) === task) stoppingByRoot.delete(root);
+    }
   }
+  const stop = (root: string) => stopSession(root);
   return {
     async start(root: string, dir: string, rootStamp: string, stamp: string, astro: ApprovedBundle['astro'] = false) {
       const bundle = key(dir), approved = { dir, stamp, ...(astro && { astro }) };
+      while (stoppingByRoot.has(root)) await stoppingByRoot.get(root);
       let s = sessions.get(root);
       if (s) {
         const prev = s;
         const stale = prev.rootStamp !== rootStamp || (prev.toolRoot && prev.depsStamp !== undefined && await readDepsStamp(prev.toolRoot) !== prev.depsStamp);
-        if (stale) {
-          if (sessions.get(root) === prev) await stop(root);
-          s = sessions.get(root);
-        }
+        if (stale) await stopSession(root, prev);
+        while (stoppingByRoot.has(root)) await stoppingByRoot.get(root);
+        s = sessions.get(root);
       }
       if (!s) {
         s = { ready: Promise.resolve(''), error: null, rootStamp, bundles: new Map([[bundle,approved]]) };
@@ -122,6 +143,7 @@ export function createRuntimes(parents: string[]) {
       }
       try {
         const origin = await s.ready;
+        if (sessions.get(root) !== s) throw Error('Preview session stopped');
         if (s.bundles.get(bundle)?.stamp !== stamp || (s.bundles.get(bundle)?.astro ?? false) !== astro) {
           const child = s.child!;
           await new Promise<void>((resolve,reject) => {
@@ -135,19 +157,27 @@ export function createRuntimes(parents: string[]) {
             child.on('message',ack); child.once('exit',exit);
             child.send({ bundles: { [bundle]: approved } },error => { if (error) finish(error); });
           });
+          if (sessions.get(root) !== s) throw Error('Preview session stopped');
           s.bundles.set(bundle,approved);
         }
         if (astro !== 'project') return { origin, bundle };
         if (!s.projectOrigin) throw Error('The Astro project server is not running');
         return { origin: s.projectOrigin, bundle };
-      } catch (e) { await stop(root); throw e; }
+      } catch (e) {
+        if (sessions.get(root) === s) await stopSession(root, s);
+        throw e;
+      }
     },
     status(root: string, project = false): Status {
       const s = sessions.get(root), origin = (project ? s?.origin && s.projectOrigin : s?.origin) || null;
       return { revision:s?.revision ?? 0, changes: s?.changes ?? [], running: !!origin, origin, error: s?.error ?? null };
     },
     origins: () => [...sessions.values()].flatMap(s => s.origin ? [s.origin, ...(s.projectOrigin ? [s.projectOrigin] : [])] : []),
-    async forget(dir: string) { for (const [root,s] of sessions) if ([...s.bundles.values()].some(b => b.dir === dir)) await stop(root); },
-    stop, close: () => Promise.all([...sessions.keys()].map(stop)),
+    async forget(dir: string) {
+      const roots = [...sessions.entries()].filter(([, s]) => [...s.bundles.values()].some(b => b.dir === dir)).map(([root]) => root);
+      await Promise.all(roots.map(stop));
+    },
+    stop,
+    close: () => Promise.all([...[...sessions.keys()].map(stop), ...stoppingByRoot.values()]),
   };
 }

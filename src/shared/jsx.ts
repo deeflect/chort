@@ -1,5 +1,5 @@
 import type { Doc, Node } from './types.ts';
-import { serializeShader, shaderFallback } from './shader.ts';
+import { mapShaderColors, serializeShader, shaderFallback } from './shader.ts';
 import { isBoundary, mainOf, shownState, stateStyles } from './states.ts';
 import { TAILWIND_TOKEN_NAMESPACE, isSelfAlias, tailwindTokenMap, tailwindTokenName, themeDeclarations } from './tokens.ts';
 export { TAILWIND_TOKEN_NAMESPACE, tailwindTokenName };
@@ -144,8 +144,10 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
     const base = { ...item, styles: stateStyles(item.styles, item.states, picked).map(([property, value]) => [property, rewriteTokens(ruled.has(property) ? value.replace(/\s*!important\s*$/i, '') : value)] as [string, string]) };
     const inner = item.type === 'frame' ? list(item, children, 0, depth + 1) : '';
     const group = scope === item.id && rules.has(item.id), css = group && !tailwind ? rules.get(item.id)!.join('') : '', notes = scope === item.id ? skipped.get(item.id)?.join('') ?? '' : '';
-    // A shader frame exports a static gradient fallback (when it has no fill of its own) and its params as data-shader.
-    const shaded = base.type === 'frame' && base.shader ? { ...base, styles: base.styles.some(([name]) => ['background', 'background-color', 'background-image'].includes(name)) ? base.styles : [['background', shaderFallback(base.shader)] as [string, string], ...base.styles] } : base;
+    // A shader frame exports a static gradient fallback (when it has no fill of its own) and its params as data-shader; media nodes keep their source and export data-shader.
+    const hasShader = !!item.shader && (item.type === 'frame' || item.type === 'image' || item.type === 'video');
+    const exportedShader = hasShader ? (tokenMap ? mapShaderColors(item.shader!, rewriteTokens) : item.shader!) : undefined;
+    const shaded = base.type === 'frame' && exportedShader ? { ...base, styles: base.styles.some(([name]) => ['background', 'background-color', 'background-image'].includes(name)) ? base.styles : [['background', shaderFallback(exportedShader)] as [string, string], ...base.styles] } : base;
     const theme = isRoot ? rootTheme : item.theme;
     const data = `${group && !tailwind ? ` data-c="${item.id}"` : ''}${own.data ? ` data-n="${item.id}"` : ''}${scope === item.id && item.state ? ` data-state="${item.state}"` : ''}${theme ? ` data-theme="${theme}"` : ''}`;
     const overrides = theme && doc.themes?.[theme];
@@ -156,7 +158,7 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
       : [];
     const styling = options.styleClass ? ` className="${options.styleClass(shaded, scope, picked)}"` :
       style(shaded, rootTokens, Boolean(options.resetStyles) && (item.type === 'frame' || item.type === 'text'), !isRoot || options.includeRootPositioning !== false, options.format, [...group && tailwind ? [`group/c${item.id}`] : [], ...own.classes]);
-    const attrs = `${options.includeNodeIds === false ? '' : ` id={${JSON.stringify(item.id)}}`}${shaded !== base ? ` data-shader='${serializeShader(item.shader!)}'` : ''}${data}${styling}`;
+    const attrs = `${options.includeNodeIds === false ? '' : ` id={${JSON.stringify(item.id)}}`}${exportedShader ? ` data-shader={${JSON.stringify(serializeShader(exportedShader))}}` : ''}${data}${styling}`;
     const pad = pretty ? '  '.repeat(depth) : '';
     let label = '';
     if (pretty && !isRoot) {
@@ -166,7 +168,7 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
       else if (item.type === 'frame' && item.name.trim() && !GENERIC_LAYER_NAME.test(item.name.trim())) label = item.name;
     }
     const prefix = label ? `${pad}{/* ${commentText(label)} */}\n` : '';
-    if (item.type === 'image') return `${prefix}${pad}<${tag}${attrs} ${item.src ? `src={${JSON.stringify(item.src)}} ` : ''}alt={${JSON.stringify(item.alt ?? (item.src ? item.name : ''))}} />`;
+    if (item.type === 'image') return `${prefix}${pad}<${tag}${attrs} ${item.src ? `src={${JSON.stringify(item.src)}} ` : ''}${item.depthSrc ? `data-depth-src={${JSON.stringify(item.depthSrc)}} ` : ''}alt={${JSON.stringify(item.alt ?? (item.src ? item.name : ''))}} />`;
     if (item.type === 'text' && tag === 'input') return `${prefix}${pad}<input${attrs} type={${JSON.stringify(item.inputType ?? 'text')}}${item.placeholder !== undefined ? ` placeholder={${JSON.stringify(item.placeholder)}}` : ''} />`;
     if (item.type === 'video') return `${prefix}${pad}<${tag}${attrs}${item.src ? ` src={${JSON.stringify(item.src)}}` : ''}${item.video?.loop ? ' loop' : ''}${item.video?.muted ? ' muted' : ''}${item.video?.autoplay ? ' autoPlay' : ''} playsInline />`;
     if (voidTags.has(tag)) return `${prefix}${pad}<${tag}${attrs} />`;

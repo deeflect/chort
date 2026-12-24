@@ -171,7 +171,7 @@ test('Paper-shaped tools execute against one workspace and writes publish throug
   await call('restore_checkpoint', { turnId });
   await call('archive_nodes', { nodeIds: [board] });
   expect(seen.size).toBeGreaterThan(20);
-  expect(h.registry.tools).toHaveLength(50);
+  expect(h.registry.tools).toHaveLength(51);
   expect(h.stage.apply).toHaveBeenCalled();
   h.turns.close(); await h.open.close();
 });
@@ -192,10 +192,10 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
   };
   try {
     const initialized = await send({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Codex', version: '1' } } }, '2025-11-25');
-    expect(initialized.result.result.serverInfo.version).toBe('0.2.1');
+    expect(initialized.result.result.serverInfo.version).toBe('0.2.2');
     const legacy = await send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, '2025-11-25');
     expect(legacy.status).toBe(200);
-    expect(legacy.result.result.tools).toHaveLength(50);
+    expect(legacy.result.result.tools).toHaveLength(51);
     const coreList = await send({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} }, '2025-11-25', '?profile=core');
     expect(coreList.status).toBe(200);
     const coreNames = coreList.result.result.tools.map((t: { name: string }) => t.name);
@@ -208,7 +208,7 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
     const modernMeta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'Claude Code', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} };
     const modern = await send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: modernMeta } }, '2026-07-28');
     expect(modern.status, JSON.stringify(modern.result)).toBe(200);
-    expect(modern.result.result.tools).toHaveLength(50);
+    expect(modern.result.result.tools).toHaveLength(51);
     const tools = modern.result.result.tools as { name: string; annotations: Record<string, boolean> }[];
     // Only hints that differ from the MCP defaults (readOnly false, destructive true, idempotent false, openWorld true) go on the wire.
     const hints = Object.fromEntries(tools.map(t => [t.name, t.annotations]));

@@ -185,15 +185,26 @@ async function report(raw) {
   const email = optional('email', 200, item => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item));
   const screenshot = optional('screenshot', 4 * 1024 * 1024, item => /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(item));
   const crash = optional('crash', 20_000, () => true) ?? (redact(stderrTail.join('\n')).slice(-20_000) || undefined);
+  let clientError;
   try {
     const response = await fetch(process.env.CHORT_REPORT_URL ?? 'https://chort.design/api/report', {
       method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({ text, email, system: system(), crash, screenshot }),
     });
-    const ref = response.ok ? (await response.json()).ref : undefined;
-    if (typeof ref === 'string') return { ref };
+    if (response.ok) {
+      const ref = (await response.json()).ref;
+      if (typeof ref === 'string') return { ref };
+    } else if (response.status === 429) {
+      clientError = 'Too many reports. Try again in a minute.';
+    } else if (response.status === 413) {
+      clientError = 'Report is too large.';
+    } else if (response.status === 400) {
+      const body = await response.json().catch(() => null);
+      const msg = typeof body?.error === 'string' ? body.error.trim() : '';
+      clientError = msg && msg.length <= 200 ? msg : 'Invalid bug report.';
+    }
   } catch {}
-  throw Error("Couldn't reach chort.design");
+  throw Error(clientError ?? "Couldn't reach chort.design");
 }
 
 // Only our window's main frame, on the desktop page or the app origin, may call in.

@@ -22,6 +22,7 @@ import { createSocket } from './socket.ts';
 import { createFocus } from './focus.ts';
 import { createWorkerManager } from './worker/bridge.ts';
 import { createAssets } from './assets.ts';
+import { createDepthModels } from './depth.ts';
 import { createFonts } from './fonts.ts';
 import { createIcons } from './icons.ts';
 import { createExporter } from './export.ts';
@@ -50,6 +51,7 @@ export async function createApplication(options: { workspace: string; port: numb
   let open: ReturnType<typeof createOpenDocuments>;
   const focus = createFocus();
   const assets = createAssets({ root: workspace });
+  const depthModels = createDepthModels();
   let workers: ReturnType<typeof createWorkerManager>;
   const fonts = createFonts({ root: workspace, metadata, localFonts: () => workers.localFonts() });
   const icons = createIcons({ root: workspace, metadata });
@@ -96,7 +98,7 @@ export async function createApplication(options: { workspace: string; port: numb
     emitSelection: event => events.emit('codeSelection', event),
     emitEdit: event => events.emit('codeEdit', event),
   });
-  const rawApi = createApi({ workers, code, events, root: workspace, assets, port: fixedPort, version, system, files, open, agents, turns, fonts, exporter, importer, sanitize, captureDoc: workers.captureDoc });
+  const rawApi = createApi({ workers, code, events, root: workspace, assets, depthModels, port: fixedPort, version, system, files, open, agents, turns, fonts, exporter, importer, sanitize, captureDoc: workers.captureDoc });
   const api: typeof rawApi = async (method, args, signal) => {
     const result = await rawApi(method, args, signal);
     if (method === 'info.get' && result.body && typeof result.body === 'object') {
@@ -104,7 +106,7 @@ export async function createApplication(options: { workspace: string; port: numb
     }
     return result;
   };
-  const registry = createToolRegistry({ files, open, focus, turns, agents, workers, assets, fonts, icons, exporter, appRoot: root, system, codeOpen: file => code.isRunning(file) });
+  const registry = createToolRegistry({ files, open, focus, turns, agents, workers, assets, depthModels, fonts, icons, exporter, appRoot: root, system, codeOpen: file => code.isRunning(file) });
   const mcp = createMcp({ registry, code, agents, turns, files, version, openCode: async (file, by) => { await state.update(s => { s.opened[file] = new Date().toISOString(); }); events.emit('opened', { file, by }); } });
   const bytes = {
     frameOrigins: code.runtime.origins,
@@ -128,6 +130,7 @@ export async function createApplication(options: { workspace: string; port: numb
     asset: async (id: string, hash: string, ext?: string) => { const file = await files.resolveFileId(id); if (isCodePath(file)) throw Error('Canvas assets only'); await files.located(file); const { path, mime } = await assets.resolve(files.path(file), hash, ext); return { path, mime }; },
     upload: async (id: string, bytes: Uint8Array, mime: string) => { const file = await files.resolveFileId(id); if (isCodePath(file)) throw Error('Canvas assets only'); await files.info(file); return open.exclusive(file, () => assets.ingestBytes(bytes, files.path(file), mime)); },
     font: async (name: string) => ({ bytes: await fonts.read(name), mime: 'font/woff2' }),
+    depthModel: async (name: string) => depthModels.resolve(name),
   };
   // vite is a devDependency, so a packaged production build never loads it.
   const vite = options.dev === false ? undefined : await (await import('vite')).createServer({ configFile: join(root, 'vite.config.ts'), root: join(root, 'src/web'), server: { middlewareMode: true, hmr: false } });

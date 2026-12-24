@@ -26,13 +26,30 @@ const thread = selection.extend({
   edit: z.object({ prop: z.string(), from: z.string(), to: z.string() }).optional(),
 });
 
-export async function comments(dir: string, action: string, args: Record<string,unknown>) {
+async function loadComments(dir: string) {
   const path = join(dir,'comments.json');
   const info = await lstat(path).catch(e => { if (e.code !== 'ENOENT') throw e; });
   if (info && (!info.isFile() || info.size > 8*1024*1024)) throw Error('Invalid comment storage');
   const previous = info ? await readFile(path,'utf8') : undefined;
   // Stored threads keep fields this build does not know; new ones take only the known shape.
   const threads = z.array(thread.loose()).parse(previous ? JSON.parse(previous) : []);
+  return { path, previous, threads };
+}
+
+export async function appendComments(dir: string, items: Record<string,unknown>[]) {
+  if (!items.length) return [];
+  const { path, previous, threads } = await loadComments(dir);
+  const created = items.map(args => {
+    const message = { text: z.string().trim().min(1).max(16000).parse(args.text), at: new Date().toISOString() };
+    return thread.parse({ ...args, id: crypto.randomUUID(), offset: args.offset ?? { x:0,y:0 }, status: 'open', messages: [message] });
+  });
+  threads.push(...created);
+  if (!await replaceFile(path,JSON.stringify(threads,null,2)+'\n',previous)) throw Error('Comment thread changed');
+  return created;
+}
+
+export async function comments(dir: string, action: string, args: Record<string,unknown>) {
+  const { path, previous, threads } = await loadComments(dir);
   if (action === 'comments') return threads.filter(t => !args.boardId || t.boardId === args.boardId);
   const message = () => ({ text: z.string().trim().min(1).max(16000).parse(args.text), at: new Date().toISOString() });
   let item;

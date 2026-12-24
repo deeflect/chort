@@ -39,6 +39,7 @@ export const examples: Record<string, Json> = {
   update_styles: { updates: [{ nodeIds: ['n3'], styles: { color: '#111111', fontSize: '24px' } }, { nodeIds: ['n4'], styles: { opacity: '0.8' }, state: 'hover' }] },
   set_text_content: { updates: [{ nodeId: 'n3', html: 'Start your <b>free</b> trial' }] },
   set_image: { updates: [{ nodeId: 'n7', src: 'https://example.com/photo.png', alt: 'Photo' }] },
+  set_shader: { nodeIds: ['n4'], shader: { kind: 'aurora', colors: ['#070B16', '#2CE6B8', '#5B8CFF'], speed: 0.5, scale: 1 } },
   duplicate_nodes: { nodes: [{ id: 'n4' }] },
   create_component: { nodeId: 'n2' },
   create_instance: { componentId: 'n4', parentId: 'n2' },

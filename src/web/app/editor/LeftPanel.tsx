@@ -123,6 +123,15 @@ export function Status({ file, doc, page, selection, turn, turns, error }: { fil
   return <StatusView file={file} doc={doc} page={page} selection={selection} turn={turn} others={turns.length - 1} error={error} noAgent={!client.agents.length} />;
 }
 
+export function reorderPages(ids: string[], id: string, before?: string): string[] | null {
+  if (before === id || !ids.includes(id)) return null;
+  const order = ids.filter(item => item !== id);
+  const target = before ? order.indexOf(before) : order.length;
+  if (target < 0) return null;
+  order.splice(target, 0, id);
+  return order.join() === ids.join() ? null : order;
+}
+
 function Pages({ doc, page, turns, linked, editable, create }: { doc: Doc; page: string; turns: Turn[]; linked: boolean; editable: boolean; create?: () => boolean }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [over, setOver] = useState<number | null>(null);
@@ -136,10 +145,14 @@ function Pages({ doc, page, turns, linked, editable, create }: { doc: Doc; page:
   const count = (id: string) => childrenOf(doc, id).length;
   const open = (id: string, anchor: DOMRect) => { if (editable) setMenu({ id, anchor }); };
   const working = workingPages(doc, turns);
+  const cancelDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelDrag.current?.(), []);
 
   // Reorder by dragging; arrangePages needs every page and divider id in their new order.
   function down(event: React.PointerEvent, id: string) {
     if (!editable || event.button !== 0 || renaming || doc.pages[id]?.archive) return;
+    cancelDrag.current?.();
+    const originFile = getUi().active;
     const startY = event.clientY;
     let at: number | null = null, dragging = false;
     const move = (e: PointerEvent) => {
@@ -155,17 +168,18 @@ function Pages({ doc, page, turns, linked, editable, create }: { doc: Doc; page:
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', stop);
+      cancelDrag.current = null;
       setOver(null);
     };
     const up = () => {
       stop();
-      if (!dragging || at === null) return;
+      if (!dragging || at === null || !originFile || getUi().active !== originFile) return;
       const ids = items.map(item => item.kind === 'page' ? item.page.id : item.id);
       const before = pages[at]?.id ?? Object.values(doc.pages).find(item => item.archive)?.id;
-      const order = ids.filter(item => item !== id);
-      order.splice(before ? order.indexOf(before) : order.length, 0, id);
-      if (order.join() !== ids.join()) void run({ name: 'arrangePages', args: { order } });
+      const order = reorderPages(ids, id, before);
+      if (order) void run({ name: 'arrangePages', args: { order } });
     };
+    cancelDrag.current = stop;
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', stop);

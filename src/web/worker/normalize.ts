@@ -33,14 +33,18 @@ export function safeCssValue(value: string, allowFragment = false, allowDataImag
     if (!Number.isFinite(code) || code > 0x10FFFF) { badEscape = true; return ''; }
     return String.fromCodePoint(code);
   }).replace(/\\([^\n])/g, '$1');
-  if (badEscape || /expression\s*\(|@import|javascript\s*:/i.test(decoded)) return false;
+  if (badEscape || /(?:expression|image-set|image|src|paint)\s*\(|@import|javascript\s*:/i.test(decoded)) return false;
   const urls = [...decoded.matchAll(CSS_URL)];
   if ((decoded.match(/url\s*\(/gi)?.length ?? 0) !== urls.length) return false;
   return urls.every((m) => {
     const url = (m[1] ?? m[2] ?? m[3] ?? '').trim();
-    return (allowFragment && /^#[\w-]+$/.test(url))
-      || (/^(?:\/?assets\/)[\w./%-]+$/.test(url) && !url.includes('..'))
-      || (allowDataImage && /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon|ico|icon)(?:;[^,]*)?,/i.test(url));
+    if (allowFragment && /^#[\w-]+$/.test(url)) return true;
+    if (allowDataImage && /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon|ico|icon)(?:;[^,]*)?,/i.test(url)) return true;
+    if (!/^(?:\/?assets\/)[\w./%-]+$/.test(url) || /%2e/i.test(url)) return false;
+    try {
+      const resolved = decodeURIComponent(url);
+      return !resolved.includes('..') && !/%2e/i.test(resolved) && !resolved.includes('\\');
+    } catch { return false; }
   });
 }
 
@@ -141,9 +145,12 @@ export function normalize(html: string, target: NormalizeTarget): Normalized {
         warnings.push(`${tag === 'img' ? 'image' : 'video'} source removed: ${src.slice(0, 80)}`);
         if (!styles.some(([key]) => key === 'width' || key === 'height')) return null;
       } else if (!src.startsWith('assets/') && !src.startsWith('/assets/') && !/^data:image\//i.test(src)) warnings.push(`asset unresolved: ${src.slice(0, 80)}`);
-      if (tag === 'img') return { id, type: 'image', name: named || 'Image', tag, ...(validSrc ? { src } : {}), styles, ...(element.hasAttribute('alt') ? { alt: element.getAttribute('alt') ?? '' } : {}) };
+      const shaderAttr = element.getAttribute('data-shader');
+      const shader = shaderAttr === null ? null : parseShader(shaderAttr);
+      if (shaderAttr !== null && !shader) warnings.push(`shader removed: ${shaderAttr.slice(0, 80)}`);
+      if (tag === 'img') return { id, type: 'image', name: named || 'Image', tag, ...(validSrc ? { src } : {}), styles, ...(element.hasAttribute('alt') ? { alt: element.getAttribute('alt') ?? '' } : {}), ...(shader ? { shader } : {}) };
       const video = Object.fromEntries((['loop', 'muted', 'autoplay'] as const).filter(flag => element.hasAttribute(flag)).map(flag => [flag, true]));
-      return { id, type: 'video', name: named || 'Video', tag, ...(validSrc ? { src } : {}), styles, ...(Object.keys(video).length ? { video } : {}) };
+      return { id, type: 'video', name: named || 'Video', tag, ...(validSrc ? { src } : {}), styles, ...(Object.keys(video).length ? { video } : {}), ...(shader ? { shader } : {}) };
     }
     if (tag === 'input') return { id, type: 'text', name: named || 'Input', tag, styles, inputType: element.getAttribute('type') || 'text', ...(element.hasAttribute('placeholder') ? { placeholder: element.getAttribute('placeholder') ?? '' } : {}) };
     const layoutItems = /^(?:inline-)?(?:flex|grid)$/.test((element as HTMLElement).style.display);

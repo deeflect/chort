@@ -1,6 +1,7 @@
 import type { Actor, Attachment, Doc, Node, NodeId, Notice, Style } from '../../shared/types.ts';
 import { authoredPx, BOARD_GAP_X, BOARD_GAP_Y, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard } from '../../shared/layout.ts';
 import { mainAt, mainOf, shownState } from '../../shared/states.ts';
+import { canHaveShader, cloneShader, mapShaderColors } from '../../shared/shader.ts';
 import { themeName } from '../../shared/tokens.ts';
 import type { NewNode, Operation } from '../../shared/ops.ts';
 import { childrenIndex, compareOrder, orderAfter, orderBetween, orderBetweenKeys, pageOrder } from './order.ts';
@@ -9,6 +10,7 @@ import { cloneTree, noteReanchored, reanchor, unlink, type Boxes } from './compo
 export type OpResult = { touched: Record<NodeId, string[] | '*'>; created: NodeId[]; copies?: [NodeId, NodeId][][]; notices?: Notice[] };
 const own = (o: object, key: string) => Object.hasOwn(o, key);
 const safe = (id: string) => id !== '__proto__' && id !== 'constructor' && id !== 'prototype';
+const TOKEN_NAME = /^--[a-zA-Z0-9_-]+$/;
 const GENERIC_MEDIA_NAMES = new Set(['Image', 'Video', 'SVG']);
 const message = ({ author, text, at, attachments }: { author: Actor; text: string; at: string; attachments?: Attachment[] }) => ({ author, text, at, ...(attachments && { attachments }) });
 export const unknownNode = (id: string) => `Unknown node ${id}. Ids change after a delete or a replace; find the node with find_nodes or get_tree_summary.`;
@@ -26,7 +28,8 @@ const retained = (input: NewNode, before: Node | undefined): Partial<Node> => {
   const states = input.states ?? before?.states, state = input.state ?? before?.state, theme = input.theme ?? before?.theme;
   const note = input.note ?? before?.note, locked = input.locked ?? before?.locked, guides = input.guides ?? before?.guides, grids = input.grids ?? before?.grids;
   const component = input.component ?? before?.component, source = input.source ?? before?.source, over = input.over ?? before?.over;
-  return { ...(before?.propertyName && before.type === input.type ? { propertyName: before.propertyName } : {}), ...(layoutSet ? { layoutSet } : {}), ...(off ? { off: off.map(pair => [...pair] as typeof pair) } : {}), ...(exports ? { exports: exports.map(item => ({ ...item })) } : {}), ...(states ? { states: copyStates(states) } : {}), ...(state ? { state } : {}), ...(theme ? { theme } : {}), ...(note ? { note } : {}), ...(locked ? { locked } : {}), ...(guides ? { guides: guides.map(guide => ({ ...guide })) } : {}), ...(grids ? { grids: grids.map(grid => ({ ...grid })) } : {}), ...(component ? { component } : {}), ...(source ? { source } : {}), ...(over ? { over: [...over] } : {}) };
+  const depthSrc = input.depthSrc ?? (input.type === 'image' && before?.type === 'image' && input.src === before.src ? before.depthSrc : undefined);
+  return { ...(before?.propertyName && before.type === input.type ? { propertyName: before.propertyName } : {}), ...(depthSrc ? { depthSrc } : {}), ...(layoutSet ? { layoutSet } : {}), ...(off ? { off: off.map(pair => [...pair] as typeof pair) } : {}), ...(exports ? { exports: exports.map(item => ({ ...item })) } : {}), ...(states ? { states: copyStates(states) } : {}), ...(state ? { state } : {}), ...(theme ? { theme } : {}), ...(note ? { note } : {}), ...(locked ? { locked } : {}), ...(guides ? { guides: guides.map(guide => ({ ...guide })) } : {}), ...(grids ? { grids: grids.map(grid => ({ ...grid })) } : {}), ...(component ? { component } : {}), ...(source ? { source } : {}), ...(over ? { over: [...over] } : {}) };
 };
 const alloc = (doc: Doc, kind: 'n' | 'p' | 'c' | 'd') => `${kind}${(doc.nextId++).toString(36)}`;
 const descendants = (doc: Doc, id: string, index = childrenIndex(doc)): string[] => {
@@ -97,7 +100,7 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
     const id = alloc(doc, 'n');
     const { children, ...data } = input;
     const order = fixedOrder ?? orderBetween(doc, parent, before, undefined, getIndex());
-    const node: Node = { ...data, id, parent, order, styles: input.styles.map(pair => [...pair]), ...(input.off ? { off: input.off.map(pair => [...pair]) } : {}), ...(input.states ? { states: copyStates(input.states) } : {}) };
+    const node: Node = { ...data, id, parent, order, styles: input.styles.map(pair => [...pair]), ...(input.off ? { off: input.off.map(pair => [...pair]) } : {}), ...(input.states ? { states: copyStates(input.states) } : {}), ...(input.shader ? { shader: cloneShader(input.shader) } : {}) };
     doc.nodes[id] = node;
     addToIndex(node);
     result.created.push(id); mark(result, id); mark(result, parent);
@@ -159,7 +162,7 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
         const { children: _children, id: _id, parent: _parent, order: _order, ...fields } = root;
         const styles = inPlace && !root.styles.length ? target.styles : root.styles;
         const name = inPlace && GENERIC_MEDIA_NAMES.has(root.name) && target.name && !GENERIC_MEDIA_NAMES.has(target.name) ? target.name : root.name;
-        doc.nodes[target.id] = { ...fields, name, id: target.id, parent: target.parent, order: target.order, styles: styles.map(pair => [...pair]), ...retained(root, target) };
+        doc.nodes[target.id] = { ...fields, ...(fields.shader ? { shader: cloneShader(fields.shader) } : {}), name, id: target.id, parent: target.parent, order: target.order, styles: styles.map(pair => [...pair]), ...retained(root, target) };
       }
       const dropped = new Set([...old].filter(id => !planned.has(id)));
       reanchor(doc, dropped, result, measured, target.id);
@@ -167,7 +170,7 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
       for (const [id, item] of planned) {
         const { input, parent, order } = item;
         const { children: _children, id: _id, parent: _parent, order: _order, ...fields } = input;
-        doc.nodes[id] = { ...fields, id, parent, order, styles: input.styles.map(pair => [...pair]), ...retained(input, doc.nodes[id]) };
+        doc.nodes[id] = { ...fields, ...(fields.shader ? { shader: cloneShader(fields.shader) } : {}), id, parent, order, styles: input.styles.map(pair => [...pair]), ...retained(input, doc.nodes[id]) };
         mark(result, id);
       }
       mark(result, target.id);
@@ -273,10 +276,18 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
       for (const { id, src, alt } of op.args.updates) {
         const node = need(doc.nodes, id, unknownNode);
         if (node.type !== 'image') throw new Error('Not an image node');
+        if (node.src !== src) delete node.depthSrc;
         node.src = src;
         if (alt !== undefined) node.alt = alt;
         mark(result, id);
       }
+      break;
+    }
+    case 'setDepth': {
+      const node = need(doc.nodes, op.args.id, unknownNode);
+      if (node.type !== 'image') throw new Error('Not an image node');
+      if (op.args.depthSrc) node.depthSrc = op.args.depthSrc; else delete node.depthSrc;
+      mark(result, op.args.id);
       break;
     }
     case 'setVideo': {
@@ -290,8 +301,8 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
     case 'setShader': {
       for (const id of op.args.ids) {
         const node = need(doc.nodes, id, unknownNode);
-        if (node.type !== 'frame') throw new Error('Not a frame node');
-        if (op.args.shader) node.shader = { ...op.args.shader, colors: [...op.args.shader.colors] }; else delete node.shader;
+        if (!canHaveShader(node.type)) throw new Error('Not a frame, image, or video node');
+        if (op.args.shader) node.shader = cloneShader(op.args.shader); else delete node.shader;
         mark(result, id);
       }
       break;
@@ -371,10 +382,12 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
     }
     case 'resetOverrides': {
       if (!need(doc.nodes, op.args.id, unknownNode).source) throw Error(`Not part of an instance: ${op.args.id}`);
+      const drop = op.args.keys ? new Set(op.args.keys) : null;
+      if (drop && (drop.has('@src') || drop.has('@depthSrc'))) { drop.add('@src'); drop.add('@depthSrc'); }
       for (const id of op.args.deep ? descendants(doc, op.args.id, getIndex()) : [op.args.id]) {
-        const node = doc.nodes[id], keys = op.args.keys;
+        const node = doc.nodes[id];
         if (!node.over) continue;
-        const left = keys ? node.over.filter(key => !keys.includes(key)) : [];
+        const left = drop ? node.over.filter(key => !drop.has(key)) : [];
         if (left.length) node.over = left; else delete node.over;
         mark(result, id);
       }
@@ -383,11 +396,16 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
     case 'renameNodes': for (const id of op.args.ids) { need(doc.nodes, id, unknownNode).name = op.args.name; mark(result, id); } break;
     case 'setTokens': {
       for (const [oldName, newName] of Object.entries(op.args.rename ?? {})) {
-        if (!safe(oldName) || !safe(newName) || !newName.startsWith('--') || !own(doc.tokens, oldName) || own(doc.tokens, newName)) throw new Error('Invalid token rename');
+        if (!safe(oldName) || !safe(newName) || !TOKEN_NAME.test(newName) || !own(doc.tokens, oldName) || own(doc.tokens, newName)) throw new Error('Invalid token rename');
         doc.tokens[newName] = doc.tokens[oldName]; delete doc.tokens[oldName];
         if (doc.tokenMeta[oldName]) { doc.tokenMeta[newName] = doc.tokenMeta[oldName]; delete doc.tokenMeta[oldName]; }
-        const replaceBinding = (value: string) => value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)(?=\s*[,)]|$)/g, (match, name: string) => name === oldName ? match.replace(name, newName) : match);
-        const replaceMarkupStyles = (markup: string) => markup.replace(/<[^>]+>/g, tag => tag.replace(/\b(style|fill|stroke|color|filter|clip-path|mask|font-family)\s*=\s*(["'])(.*?)\2/gi, (attribute, _name: string, _quote: string, value: string) => attribute.replace(value, replaceBinding(value)))).replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_full, start: string, css: string, end: string) => `${start}${replaceBinding(css)}${end}`);
+        const replaceBinding = (value: string) => value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)(?=\s*[,)]|$)/g, (match, name: string) => name === oldName ? match.replace(name, () => newName) : match);
+        const replaceMarkupStyles = (markup: string) => markup
+          .replace(/<[^>]+>/g, tag => tag.replace(/\b(style|fill|stroke|color|filter|clip-path|mask|font-family)\s*=\s*(["'])(.*?)\2/gi, (attribute, _name: string, _quote: string, value: string) => {
+            const next = replaceBinding(value);
+            return next === value ? attribute : attribute.replace(value, () => next);
+          }))
+          .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_full, start: string, css: string, end: string) => `${start}${replaceBinding(css)}${end}`);
         for (const node of Object.values(doc.nodes)) {
           for (const style of [...node.styles, ...(node.off ?? [])]) {
             const next = replaceBinding(style[1]);
@@ -400,6 +418,10 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
           for (const field of ['text', 'svg'] as const) if (node[field]) {
             const next = replaceMarkupStyles(node[field]!);
             if (next !== node[field]) { node[field] = next; mark(result, node.id); }
+          }
+          if (node.shader) {
+            const next = mapShaderColors(node.shader, replaceBinding);
+            if (!sameValue(next, node.shader)) { node.shader = next; mark(result, node.id, 'shader'); }
           }
         }
         for (const token of Object.keys(doc.tokens)) doc.tokens[token] = replaceBinding(doc.tokens[token]);

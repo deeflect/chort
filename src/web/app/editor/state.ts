@@ -335,35 +335,37 @@ export function importWarnings(file: string, warnings: string[]) {
   message = { text: warnings.join(' · '), file, ids: [] };
   emit();
 }
-export async function run(operation: Operation): Promise<string[] | null> {
-  const file = active();
-  if (!file) return null;
-  error = '';
-  message = null;
-  emit();
-  const before = client.documents.get(file)?.doc;
-  const onNotices = (notices: Notice[]) => {
-    const next = before && notices.map(notice => messageFor(before, operation, notice)).find(Boolean);
-    if (next) { message = { ...next, file }; emit(); }
-  };
-  try { return await client.op(file, operation, onNotices); }
-  catch (failure) { error = failure instanceof Error ? failure.message : String(failure); emit(); return null; }
+export function boxExtra(boxSizing: string, offsetWidth: number, offsetHeight: number, width: string, height: string): [number, number] {
+  if (boxSizing === 'border-box') return [0, 0];
+  const w = parseFloat(width), h = parseFloat(height);
+  return [Number.isFinite(w) ? offsetWidth - w : 0, Number.isFinite(h) ? offsetHeight - h : 0];
 }
 
-export async function removeLayers(ids: string[]): Promise<void> {
-  const file = active();
-  const state = file && client.documents.get(file);
-  if (!file || !state) return;
-  const own = view(file);
+export async function run(operation: Operation, target = active()): Promise<string[] | null> {
+  if (!target) return null;
+  if (target === active()) { error = ''; message = null; emit(); }
+  const before = client.documents.get(target)?.doc;
+  const onNotices = (notices: Notice[]) => {
+    const next = before && notices.map(notice => messageFor(before, operation, notice)).find(Boolean);
+    if (next) { message = { ...next, file: target }; emit(); }
+  };
+  try { return await client.op(target, operation, onNotices); }
+  catch (failure) { if (target === active()) { error = failure instanceof Error ? failure.message : String(failure); emit(); } return null; }
+}
+
+export async function removeLayers(ids: string[], target = active()): Promise<void> {
+  const state = target && client.documents.get(target);
+  if (!target || !state) return;
+  const own = view(target);
   const removing = ids.filter(id => !own.removing.has(id));
   if (!removing.length) return;
   for (const id of removing) own.removing.add(id);
   try {
     // The commit removes the canvas nodes before the result arrives. Keep the selection until then.
-    if (!await run({ name: 'removeNodes', args: { ids: removing } }) || client.documents.get(file) !== state) return;
+    if (!await run({ name: 'removeNodes', args: { ids: removing } }, target) || client.documents.get(target) !== state) return;
     const remaining = own.selection.filter(id => state.doc.nodes[id]);
     if (remaining.length === own.selection.length) return;
-    if (active() === file) select(remaining);
+    if (active() === target) select(remaining);
     else own.selection = remaining;
   } finally {
     for (const id of removing) own.removing.delete(id);
