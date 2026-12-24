@@ -33,7 +33,8 @@ export type WorkerBridge = {
   previewWidth(id: string, width?: number): void;
   previewState(mainId: string | null, state?: string): void;
   previewTheme(rootId: string | null, theme?: string): void;
-  setTime(seconds: number | null): Promise<void>;
+  // root limits it to the board holding that node; draw: false leaves the one draw of the frame to drawShaders.
+  setTime(seconds: number | null, root?: string, draw?: boolean): Promise<void>;
   setPointer(pointer: ShaderPointer | null): void;
   compileShaders(shaders: Shader[]): ShaderCompileIssue[];
   drawShaders(ratio?: number, nodeId?: string): string[];

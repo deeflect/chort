@@ -1,0 +1,8 @@
+/* Where the card sits in each view. On a canvas it clears the tools: one row, two when they wrap. */
+.update-slot { position: absolute; inset: auto var(--space-chrome) var(--space-chrome) var(--chrome-left, var(--space-chrome)); z-index: var(--z-overlay); container-type: inline-size; pointer-events: none; }
+.update-card { margin-bottom: calc(var(--rail-height) + var(--space-chrome)); }
+@container (max-width: 620px) { .update-card { margin-bottom: calc(2 * var(--rail-height) + var(--spacing-2) + var(--space-chrome)); } }
+/* Code's pills wrap below a 780 canvas: this slot plus its two 12 insets. */
+@container (max-width: 756px) { .code-canvas .update-card { margin-bottom: calc(2 * (var(--rail-height) + var(--space-chrome))); } }
+.app > .update-slot { position: fixed; inset: auto var(--spacing-4) var(--spacing-4) auto; container-type: normal; }
+.app > .update-slot .update-card { margin-bottom: 0; }

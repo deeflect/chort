@@ -2,6 +2,7 @@ import type { Doc, Node, Style } from '../shared/types.ts';
 import type { NewNode, Operation } from '../shared/ops.ts';
 import { shownState, stateStyles } from '../shared/states.ts';
 import { cloneShader } from '../shared/shader.ts';
+import { cloneMotion } from '../shared/motion.ts';
 import { emptyDoc } from './doc/migrate.ts';
 import { applyOperation } from './doc/ops.ts';
 import { childrenIndex, compareOrder } from './doc/order.ts';
@@ -307,6 +308,7 @@ function cloneStandaloneComponent(
     ...(node.placeholder !== undefined ? { placeholder: node.placeholder } : {}),
     ...(node.video ? { video: { ...node.video } } : {}),
     ...(node.shader ? { shader: cloneShader(node.shader) } : {}),
+    ...(node.motion ? { motion: cloneMotion(node.motion) } : {}),
     ...(node.exports ? { exports: node.exports.map(e => ({ ...e })) } : {}),
     ...(node.note ? { note: node.note } : {}),
     ...(node.theme !== undefined ? { theme: node.theme } : {}),

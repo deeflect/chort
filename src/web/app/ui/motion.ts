@@ -143,6 +143,8 @@ export const leaveFade = (el: HTMLElement | null) => {
     const ghost = el.cloneNode(true) as HTMLElement;
     ghost.inert = true;
     ghost.setAttribute('aria-hidden', 'true');
+    const canvases = el.querySelectorAll('canvas'); // a cloned canvas is blank
+    ghost.querySelectorAll('canvas').forEach((copy, i) => { if (copy.width && copy.height) copy.getContext('2d')?.drawImage(canvases[i], 0, 0); });
     ghost.querySelectorAll('iframe, video, audio, source').forEach(media => { media.removeAttribute('src'); media.removeAttribute('srcdoc'); }); // a copy would load again
     for (const node of [ghost, ...ghost.querySelectorAll<HTMLElement>('*')]) Object.assign(node.style, { transition: 'none', animation: 'none' }); // nor play its entrance again
     ghost.style.pointerEvents = 'none';

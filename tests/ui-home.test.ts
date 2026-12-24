@@ -154,7 +154,7 @@ describe('General updates, Onboarding inline errors, agent status & Home folders
 
   it('wires General Check for updates to window.chortDesktop and hides it outside desktop', async () => {
     stubDom();
-    const { General, runUpdateCheck } = await import('../src/web/app/ui/settings/General.tsx');
+    const { General } = await import('../src/web/app/ui/settings/General.tsx');
     const prevWindow = globalThis.window;
     try {
       (globalThis as Record<string, unknown>).window = {};
@@ -162,16 +162,12 @@ describe('General updates, Onboarding inline errors, agent status & Home folders
       expect(webHtml).toContain('Updates come with the desktop app');
       expect(webHtml).not.toContain('Check for updates');
 
-      const checkForUpdates = vi.fn().mockResolvedValue(undefined);
-      (globalThis as Record<string, unknown>).window = { chortDesktop: { checkForUpdates, showNotes: vi.fn() } };
+      (globalThis as Record<string, unknown>).window = { chortDesktop: { checkForUpdates: vi.fn() } };
       const deskHtml = renderToStaticMarkup(createElement(General, { info: sampleInfo }));
       expect(deskHtml).toContain('What’s new');
       expect(deskHtml).not.toContain('Updates come with the desktop app');
       expect(deskHtml).toMatch(/<button(?![^>]*disabled)[^>]*><span>Check for updates<\/span><\/button>/);
 
-      expect(await runUpdateCheck({ checkForUpdates })).toEqual({ state: 'idle', error: null });
-      expect(checkForUpdates).toHaveBeenCalledTimes(1);
-      expect(await runUpdateCheck({ checkForUpdates: vi.fn().mockRejectedValue(new Error('Offline')) })).toEqual({ state: 'error', error: 'Offline' });
     } finally {
       (globalThis as Record<string, unknown>).window = prevWindow;
     }

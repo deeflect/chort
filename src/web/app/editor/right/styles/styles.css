@@ -8,17 +8,17 @@
    - Leading-icon line: 15 in from a field's left edge (8 inset + a 14 slot), the same for letters, icons, swatches and quarter fields.
    - Extra rows: label in column 1, the control across columns 2 to 3, its remove in the control's trailing slot. */
 .ins-section { display: flex; flex-direction: column; flex: none; padding-bottom: var(--spacing-3); box-shadow: var(--shadow-divider); }
-.ins-section.is-empty, .ins-section.is-closed { padding-bottom: 0; }
+.ins-section:is(.is-empty, .is-closed, :has(> .ins-body:empty)) { padding-bottom: var(--line-width); }
 .ins-head { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-section); padding: 0 var(--spacing-4); }
-.is-empty .ins-head { height: var(--container-control); }
+.ins-section:is(.is-empty, .is-closed, :has(> .ins-body:empty)) > .ins-head { height: calc(var(--container-float) - var(--line-width)); }
 .is-empty .ins-head.interactive { --hover-color: inherit; }
 .is-empty .ins-head.interactive:hover .icon-button { color: var(--color-fg); }
-.is-empty .ins-title { color: var(--color-fg-3); }
+:is(.is-empty, .ins-section:has(> .ins-body:empty)) .ins-title { color: var(--color-fg-3); }
 .is-empty .icon-button { color: var(--color-fg-3); }
-.ins-toggle { flex: 1; width: auto; margin-left: calc(-1 * var(--spacing-1)); padding: 0 var(--spacing-1); color: var(--color-fg); --hover: var(--color-surface); }
-.ins-toggle .disclosure-chevron { margin-right: calc((var(--container-row) - var(--container-icon)) / 2 - var(--spacing-1)); } /* centred under the plus of the rows above */
-.is-closed .ins-head { height: calc(var(--container-float) - var(--line-width)); } /* the 40 head less its divider */
-/* Closed reads like an empty row: dim title, chevron where the plus sits, so the title lines up with Fill and Border. */
+.ins-toggle { flex: 1; width: auto; height: 100%; margin-inline: calc(-1 * var(--spacing-4)); padding: 0 var(--spacing-4); border-radius: 0; color: var(--color-fg); --hover: var(--state-hover); }
+.has-add > .ins-toggle { height: var(--container-row); margin: 0 0 0 calc(-1 * var(--spacing-2)); padding: 0 var(--spacing-2); border-radius: var(--radius-md); }
+.ins-toggle .disclosure-chevron { margin-right: calc((var(--container-row) - var(--container-icon)) / 2); }
+.has-add > .ins-toggle .disclosure-chevron { margin-right: 0; }
 .is-closed .ins-toggle:not(:hover) { color: var(--color-fg-3); }
 .ins-chevron { flex: none; color: var(--color-fg-3); transition: transform var(--duration-fast) var(--ease); }
 .ins-body { display: flex; flex-direction: column; gap: var(--spacing-2); padding: 0 var(--spacing-4); }
@@ -247,8 +247,6 @@ button.ins-lead:hover { color: var(--color-fg); }
 .ins-row.is-thirds > :nth-child(3) { justify-self: end; }
 .ins-flex > :not(.ins-align) { grid-column: 2; }
 .ins-flex > .ins-align { grid-column: 1; }
-.ins-section:has(> .ins-body:empty) { padding-bottom: 0; }
-.ins-section:has(> .ins-body:empty) > .ins-head { height: calc(var(--container-float) - var(--line-width)); } /* as when closed */
 /* Export: a handoff row shows the package glyph in the scale slot; the error sits under the button. */
 .ins-export-package { display: flex; align-items: center; justify-content: center; height: var(--container-row); border-radius: var(--radius-md); background: var(--color-surface); box-shadow: var(--shadow-line); color: var(--color-fg-3); }
 .import-url-error.ins-export-error { font-size: var(--text-meta); line-height: var(--leading-meta); }

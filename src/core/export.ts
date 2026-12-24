@@ -31,8 +31,9 @@ export async function findFfmpeg(candidates = [...(process.env.PATH ?? '').split
   return null;
 }
 
-// Pipes JPEG frames from `frames` into ffmpeg and returns the encoded file.
-export async function encodeVideo(format: VideoFormat, frames: (write: (jpeg: Uint8Array) => Promise<void>) => Promise<void>, lookup: () => Promise<string | null> = findFfmpeg) {
+// Pipes JPEG frames from `frames` into ffmpeg and returns the encoded file. Callers hold the document queue meanwhile, so an ffmpeg that stops
+// answering is killed. Only waits on ffmpeg count: the limit is 5 s per second of video sent so far, at least a minute.
+export async function encodeVideo(format: VideoFormat, frames: (write: (jpeg: Uint8Array) => Promise<void>) => Promise<void>, lookup: () => Promise<string | null> = findFfmpeg, timeoutMs?: number) {
   const ffmpeg = await lookup();
   if (!ffmpeg) throw Error('Video export needs ffmpeg. Install it (macOS: brew install ffmpeg) and try again.');
   const dir = await mkdtemp(join(tmpdir(), 'chort-video-'));
@@ -44,14 +45,26 @@ export async function encodeVideo(format: VideoFormat, frames: (write: (jpeg: Ui
     const exited = new Promise<number | null>((done, fail) => { child.on('error', fail); child.on('close', done); });
     let broken: Error | undefined;
     child.stdin.on('error', error => { broken = error; });
+    let sent = 0, code: number | null;
+    const answered = async <T>(work: Promise<T>): Promise<T> => {
+      const limit = timeoutMs ?? Math.max(60_000, Math.ceil(sent / VIDEO_FPS * 5_000));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stalled = new Promise<never>((_done, fail) => { timer = setTimeout(() => fail(Error(`ffmpeg stopped responding for ${limit / 1000} seconds, so the video export was cancelled`)), limit); });
+      try { return await Promise.race([work, stalled]); } finally { clearTimeout(timer); }
+    };
     try {
       await frames(async jpeg => {
         if (broken) throw broken;
-        if (!child.stdin.write(jpeg)) await new Promise<void>(done => { child.stdin.once('drain', done); child.stdin.once('close', done); });
+        sent++;
+        if (!child.stdin.write(jpeg)) await answered(new Promise<void>(done => {
+          const finish = () => { child.stdin.off('drain', finish); child.stdin.off('close', finish); done(); };
+          child.stdin.once('drain', finish);
+          child.stdin.once('close', finish);
+        }));
       });
+      child.stdin.end();
+      code = await answered(exited);
     } catch (error) { child.kill('SIGKILL'); await exited.catch(() => {}); throw error; }
-    child.stdin.end();
-    const code = await exited;
     if (code !== 0) throw Error(`ffmpeg failed: ${stderr.trim().split('\n').at(-1) || `exit ${code}`}`);
     return new Uint8Array(await readFile(out));
   } finally { await rm(dir, { recursive: true, force: true }); }

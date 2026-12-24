@@ -1,0 +1,13 @@
+.update-card::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--shadow-line-strong); pointer-events: none; }
+.update-card { position: relative; display: flex; flex-direction: column; width: var(--container-panel); max-width: 100%; overflow: hidden; border-radius: var(--radius-lg);
+  background: var(--color-raised); box-shadow: var(--shadow-panel); pointer-events: auto; }
+
+.update-picture { width: 100%; aspect-ratio: 35 / 26; object-fit: cover; }
+.update-text { display: flex; flex-direction: column; align-items: flex-start; gap: var(--spacing-1); padding: var(--spacing-4) var(--spacing-4) var(--spacing-3); overflow-wrap: anywhere; }
+.update-title { font-size: var(--text-title); line-height: var(--leading-ui); font-weight: var(--font-weight-medium); }
+.update-link { display: flex; align-items: center; gap: var(--spacing-1); border-radius: var(--radius-xs); color: var(--color-fg-2); text-decoration: none; --hover: none; --pressed: none; }
+.update-actions { display: flex; justify-content: flex-end; gap: var(--spacing-2); padding: 0 var(--spacing-3) var(--spacing-3); }
+
+.update-slot { transition: opacity var(--duration-fade) var(--ease), translate var(--duration-fade) var(--ease); }
+@starting-style { .update-slot { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) { @starting-style { .update-slot { translate: 0 var(--spacing-2); } } }

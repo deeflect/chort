@@ -51,6 +51,7 @@ function diffNodeFields(before: Node, after: Node): string[] {
   if (before.inputType !== after.inputType || before.placeholder !== after.placeholder) fields.push('input');
   if (!sameJson(before.video, after.video)) fields.push('video');
   if (!sameJson(before.shader, after.shader)) fields.push('shader');
+  if (!sameJson(before.motion, after.motion)) fields.push('motion');
   const styleProps = diffStyleProps(before.styles, after.styles);
   if (styleProps.length) {
     const shown = styleProps.slice(0, 6).join(', ');

@@ -9,6 +9,8 @@ import { ErrorNotice } from './ui/ErrorNotice.tsx';
 import { Glyph } from './ui/glyph/Glyph.tsx';
 import { ReportHost } from './ui/report/ReportHost.tsx';
 import { SettingsHost } from './ui/Settings.tsx';
+import { UpdateCard } from './ui/updates/UpdateCard.tsx';
+import { UpdatesHost } from './ui/updates/UpdatesHost.tsx';
 
 const CodeEditor = lazy(() => import('./code/CodeEditor.tsx'));
 const Editor = lazy(() => import('./editor/Editor.tsx').then(m => ({ default: m.Editor })));
@@ -51,6 +53,9 @@ export function App() {
     {!onboarded && <Suspense fallback={null}><Onboarding /></Suspense>}
     <SettingsHost />
     <ReportHost />
+    <UpdatesHost />
+    {/* The editors place their own above Undo. */}
+    {!active && <UpdateCard />}
     {/* The canvas shows its own above the dock. */}
     {(!active || isCodePath(active)) && <ErrorNotice />}
   </div>;

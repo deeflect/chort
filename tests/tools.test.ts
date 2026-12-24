@@ -1,5 +1,5 @@
 import type { DesignIssue } from '../src/shared/worker.ts';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +20,7 @@ import { parseOperation } from '../src/core/doc/parse.ts';
 import { createMcp } from '../src/core/mcp.ts';
 import { createAssets } from '../src/core/assets.ts';
 import { createExporter } from '../src/core/export.ts';
+import { defaultLayer } from '../src/shared/shader.ts';
 import { readFile, readdir } from 'node:fs/promises';
 import type { Normalized } from '../src/shared/worker.ts';
 
@@ -171,7 +172,7 @@ test('Paper-shaped tools execute against one workspace and writes publish throug
   await call('restore_checkpoint', { turnId });
   await call('archive_nodes', { nodeIds: [board] });
   expect(seen.size).toBeGreaterThan(20);
-  expect(h.registry.tools).toHaveLength(51);
+  expect(h.registry.tools).toHaveLength(52);
   expect(h.stage.apply).toHaveBeenCalled();
   h.turns.close(); await h.open.close();
 });
@@ -192,10 +193,10 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
   };
   try {
     const initialized = await send({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Codex', version: '1' } } }, '2025-11-25');
-    expect(initialized.result.result.serverInfo.version).toBe('0.2.2');
+    expect(initialized.result.result.serverInfo.version).toBe('0.2.3');
     const legacy = await send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, '2025-11-25');
     expect(legacy.status).toBe(200);
-    expect(legacy.result.result.tools).toHaveLength(51);
+    expect(legacy.result.result.tools).toHaveLength(52);
     const coreList = await send({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} }, '2025-11-25', '?profile=core');
     expect(coreList.status).toBe(200);
     const coreNames = coreList.result.result.tools.map((t: { name: string }) => t.name);
@@ -208,7 +209,7 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
     const modernMeta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'Claude Code', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} };
     const modern = await send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: modernMeta } }, '2026-07-28');
     expect(modern.status, JSON.stringify(modern.result)).toBe(200);
-    expect(modern.result.result.tools).toHaveLength(51);
+    expect(modern.result.result.tools).toHaveLength(52);
     const tools = modern.result.result.tools as { name: string; annotations: Record<string, boolean> }[];
     // Only hints that differ from the MCP defaults (readOnly false, destructive true, idempotent false, openWorld true) go on the wire.
     const hints = Object.fromEntries(tools.map(t => [t.name, t.annotations]));
@@ -1572,4 +1573,120 @@ test('read shortcuts preserve strictness, and guides can be loaded by section or
     expect(full).toContain(await guide('Components'));
     await expect(guide('invalid')).rejects.toThrow(/Components/);
   } finally { h.turns.close(); await h.open.close(); }
+});
+
+const local = { kind: 'human' as const, id: 'local', name: 'You' };
+const bodyOf = (result: { text: string }) => JSON.parse(result.text.slice(result.text.indexOf('\n') + 1));
+// Board (glass-ribbon shader) > Title text, Mark svg.
+async function motionFile() {
+  const h = await setup(), fileId = 'Motion.chort';
+  await h.registry.call('open_file', { name: 'Motion' }, 'Codex');
+  const entry = await h.open.get(fileId), page = Object.keys(entry.store.snapshot().pages)[0];
+  const human = (name: string, args: unknown) => entry.store.commit(local, 'human', parseOperation(name, args, local));
+  const [board, title, mark] = (await human('insertNodes', { parent: page, nodes: [{ type: 'frame', name: 'Board', styles: [], shader: defaultLayer('glass-ribbon'), children: [
+    { type: 'text', name: 'Title', styles: [], text: 'Hi' }, { type: 'svg', name: 'Mark', styles: [], svg: '<svg/>' },
+  ] }] })).created;
+  const call = (name: string, args: Record<string, unknown>) => h.registry.call(name, { fileId, ...args }, 'Codex');
+  const motion = (nodeId: string, ...moves: unknown[]) => call('set_motion', { nodeIds: [nodeId], motion: moves });
+  return { h, entry, page, board, title, mark, human, call, motion, node: (id: string) => entry.store.snapshot().nodes[id], close: async () => { h.turns.close(); await h.open.close(); } };
+}
+
+describe('set_motion', () => {
+  test('sets and clears moves, and reports the length of the board', async () => {
+    const t = await motionFile();
+    try {
+      expect(bodyOf(await t.motion(t.board, { effect: 'control', control: 'twist', from: 0, start: 1, duration: 2 })).boards).toEqual([{ nodeId: t.board, seconds: 3 }]);
+      expect(t.node(t.board).motion).toEqual([{ effect: 'control', control: 'twist', from: 0, start: 1, duration: 2, ease: 'out' }]);
+      expect(bodyOf(await t.motion(t.title, { effect: 'fade', start: 58.8, duration: 1.2 })).boards).toEqual([{ nodeId: t.board, seconds: 60 }]);
+      expect(bodyOf(await t.call('set_motion', { nodeIds: [t.board, t.title], motion: null })).boards).toEqual([{ nodeId: t.board, seconds: 0 }]);
+      expect(t.node(t.board).motion).toBeUndefined();
+    } finally { await t.close(); }
+  });
+
+  test('refuses moves the layer cannot play and writes nothing', async () => {
+    const t = await motionFile();
+    try {
+      const rev = t.entry.store.rev, twist = { effect: 'control', control: 'twist', from: 0 };
+      await expect(t.motion(t.title, twist)).rejects.toThrow(/control does not work on/);
+      await expect(t.motion(t.board, { ...twist, control: 'nope' })).rejects.toThrow(/no numeric shader control "nope"\. Use one of: twist/);
+      await expect(t.motion(t.board, { ...twist, from: 999 })).rejects.toThrow(/needs from, between/);
+      await expect(t.motion(t.title, { effect: 'draw' })).rejects.toThrow(/draw needs an svg/);
+      await expect(t.motion(t.title, { effect: 'fade', control: 'twist', from: 0 })).rejects.toThrow(/only go with effect "control"/);
+      await expect(t.motion(t.title, { effect: 'fade', start: 59, duration: 5 })).rejects.toThrow(/must end within 60 seconds/);
+      expect(t.entry.store.rev).toBe(rev);
+      await t.human('setShader', { ids: [t.board], shader: null });
+      await expect(t.motion(t.board, twist)).rejects.toThrow(/Give it a shader with set_shader first/);
+      await expect(t.call('set_motion', { nodeIds: [t.title], motion: [{ effect: 'fade' }], expectedRev: rev - 1 })).rejects.toThrow(/revision conflict/);
+      expect(t.node(t.title).motion).toBeUndefined();
+    } finally { await t.close(); }
+  });
+
+  test('checks the control again when a shader is cleared ahead of it in the queue', async () => {
+    const t = await motionFile();
+    try {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      t.h.stage.apply.mockImplementationOnce(() => held);
+      const cleared = t.human('setShader', { ids: [t.board], shader: null });
+      const queued = vi.spyOn(t.entry.store, 'commit');
+      const moved = t.motion(t.board, { effect: 'control', control: 'twist', from: 0 });
+      const refused = expect(moved).rejects.toThrow(/no numeric shader control "twist"/);
+      await vi.waitFor(() => expect(queued).toHaveBeenCalled());
+      expect(t.node(t.board).shader).toBeDefined();
+      release();
+      await cleared; await refused;
+      expect(t.node(t.board).motion).toBeUndefined();
+    } finally { await t.close(); }
+  });
+
+  test('answers for its own commit when the layer is deleted right after it', async () => {
+    const t = await motionFile();
+    try {
+      const commit = t.entry.store.commit;
+      vi.spyOn(t.entry.store, 'commit').mockImplementationOnce(async (...args) => {
+        const made = await commit(...args);
+        await commit(local, 'human', { name: 'removeNodes', args: { ids: [t.title] } });
+        return made;
+      });
+      expect(bodyOf(await t.motion(t.title, { effect: 'fade', duration: 2 })).boards).toEqual([{ nodeId: t.board, seconds: 2 }]);
+      expect(t.node(t.title)).toBeUndefined();
+    } finally { await t.close(); }
+  });
+});
+
+describe('video export', () => {
+  const exported = async (root: string) => (await readdir(root, { recursive: true })).filter(name => /\.(mp4|webm|tmp)$/.test(name));
+
+  test('writes each video before the next one renders, and takes them back on a failure', async () => {
+    const t = await motionFile();
+    try {
+      const onDisk: number[] = [];
+      t.h.stage.record.mockImplementation(async (_id: string, format: string) => { onDisk.push((await exported(t.h.root)).length); return { bytes: Uint8Array.from([1, 2, 3, 4, 5]), mime: `video/${format}` }; });
+      const nodes = { [t.board]: [{ format: 'mp4' }, { format: 'webm' }, { format: 'mp4' }] };
+      const files = bodyOf(await t.call('export', { nodes }));
+      expect(onDisk).toEqual([0, 1, 2]);
+      expect(files).toEqual(['mp4', 'webm', 'mp4'].map(format => ({ nodeId: t.board, path: expect.stringMatching(new RegExp(`\\.${format}$`)), mime: `video/${format}`, bytes: 5 })));
+      expect([...await readFile(files[2].path)]).toEqual([1, 2, 3, 4, 5]);
+      t.h.stage.record.mockImplementationOnce(async () => ({ bytes: Uint8Array.from([1]), mime: 'video/mp4' })).mockImplementationOnce(async () => { expect(await exported(t.h.root)).toHaveLength(4); throw Error('render failed'); });
+      await expect(t.call('export', { nodes })).rejects.toThrow('render failed');
+      expect(await exported(t.h.root)).toHaveLength(3);
+    } finally { await t.close(); }
+  });
+
+  test('gives saved rows the long limit and lasts as long as the motion', async () => {
+    const t = await motionFile(), timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      await t.motion(t.title, { effect: 'fade', start: 1, duration: 1.2 });
+      await t.human('setExports', { id: t.board, exports: [{ format: 'mp4', scale: '1x' }] });
+      for (const nodes of ['nodes-with-exports-only', { [t.board]: [] }]) {
+        timeout.mockClear();
+        await t.call('export', { pageId: t.page, nodes });
+        expect(timeout).toHaveBeenCalledWith(300_000);
+        expect(t.h.stage.record).toHaveBeenLastCalledWith(t.board, 'mp4', 1, 3);
+      }
+      timeout.mockClear();
+      await t.call('export', { nodes: { [t.board]: [{ format: 'png' }] } });
+      expect(timeout).toHaveBeenCalledWith(60_000);
+    } finally { timeout.mockRestore(); await t.close(); }
+  });
 });

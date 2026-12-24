@@ -1,5 +1,6 @@
 import { ASSET_PATH, NOTE_MAX, SCHEMA_VERSION } from '../../shared/config.ts';
 import { canHaveShader, isShader } from '../../shared/shader.ts';
+import { isMotionList } from '../../shared/motion.ts';
 import { stateName } from '../../shared/states.ts';
 import { themeName } from '../../shared/tokens.ts';
 import type { Doc } from '../../shared/types.ts';
@@ -55,6 +56,7 @@ export function validate(doc: Doc): void {
     for (const pair of node.off ?? []) if (!Array.isArray(pair) || ![2, 3].includes(pair.length) || typeof pair[0] !== 'string' || typeof pair[1] !== 'string' || pair.length === 3 && (!Number.isInteger(pair[2]) || (pair[2] ?? -1) < 0)) throw new Error(`Invalid hidden style at ${id}`);
     if (node.video !== undefined && (node.type !== 'video' || !record(node.video) || Object.entries(node.video).some(([flag, on]) => !['loop', 'muted', 'autoplay'].includes(flag) || typeof on !== 'boolean'))) throw Error(`Invalid video at ${id}`);
     if (node.shader !== undefined && (!canHaveShader(node.type) || !isShader(node.shader))) throw Error(`Invalid shader at ${id}`);
+    if (node.motion !== undefined && !isMotionList(node.type, node.motion)) throw Error(`Invalid motion at ${id}`);
     if (node.layoutSet !== undefined && (typeof node.layoutSet !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(node.layoutSet))) throw Error(`Invalid layout set at ${id}`);
     if (badNote(node.note)) throw Error(`Invalid note at ${id}`);
     if (badGuides(node.guides) || badGrids(node.grids)) throw Error(`Invalid guides or grids at ${id}`);

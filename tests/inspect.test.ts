@@ -23,18 +23,18 @@ describe('inspector model', () => {
   it('returns the selection sections from the UI table', () => {
     expect(sections([])).toEqual(['page', 'tokens']);
     expect(sections([node('a', 'frame')])).toEqual(['notes', 'header', 'layout', 'flex', 'fill', 'grid', 'export']);
-    expect(sections([node('f', 'frame', [['display', 'flex']])], { parent: node('a', 'frame') })).toEqual(['notes', 'header', 'layout', 'flex', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
+    expect(sections([node('f', 'frame', [['display', 'flex']])], { parent: node('a', 'frame') })).toEqual(['notes', 'header', 'layout', 'motion', 'flex', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
     expect(sections([node('t', 'text')], { parent: node('a', 'frame') })).toContain('text');
     expect(sections([node('s', 'svg')], { parent: node('a', 'frame') })).toContain('border');
     expect(sections([node('i', 'image')], { parent: node('a', 'frame') })).toContain('fill');
     const parent = { parent: node('a', 'frame') };
-    expect(sections([node('f', 'frame')], parent)).toEqual(['notes', 'header', 'layout', 'flex', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
-    expect(sections([node('t', 'text')], parent)).toEqual(['notes', 'header', 'layout', 'text', 'appearance', 'stroke', 'fill', 'background', 'border', 'outline', 'effects', 'mask']);
-    expect(sections([node('t', 'text', [['text-decoration', 'underline']])], parent)).toEqual(['notes', 'header', 'layout', 'text', 'appearance', 'underline', 'stroke', 'fill', 'background', 'border', 'outline', 'effects', 'mask']);
-    expect(sections([node('i', 'image')], parent)).toEqual(['notes', 'header', 'layout', 'image', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
-    expect(sections([node('v', 'video')], parent)).toEqual(['notes', 'header', 'layout', 'image', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
+    expect(sections([node('f', 'frame')], parent)).toEqual(['notes', 'header', 'layout', 'motion', 'flex', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
+    expect(sections([node('t', 'text')], parent)).toEqual(['notes', 'header', 'layout', 'motion', 'text', 'appearance', 'stroke', 'fill', 'background', 'border', 'outline', 'effects', 'mask']);
+    expect(sections([node('t', 'text', [['text-decoration', 'underline']])], parent)).toEqual(['notes', 'header', 'layout', 'motion', 'text', 'appearance', 'underline', 'stroke', 'fill', 'background', 'border', 'outline', 'effects', 'mask']);
+    expect(sections([node('i', 'image')], parent)).toEqual(['notes', 'header', 'layout', 'motion', 'image', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
+    expect(sections([node('v', 'video')], parent)).toEqual(['notes', 'header', 'layout', 'motion', 'image', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
     expect(unclaimed(node('v', 'video', [['object-fit', 'cover']]))).toEqual([]);
-    expect(sections([node('s', 'svg')], parent)).toEqual(['notes', 'header', 'layout', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
+    expect(sections([node('s', 'svg')], parent)).toEqual(['notes', 'header', 'layout', 'motion', 'appearance', 'fill', 'border', 'outline', 'effects', 'mask', 'export']);
     expect(sections([node('a', 'frame'), node('b', 'text')], parent)).toEqual(['header', 'align', 'layout', 'appearance', 'fill']);
     expect(sections([node('a', 'frame'), node('b', 'text')], parent, true)).toEqual(['header', 'align', 'layout', 'appearance', 'fill', 'colours']);
   });

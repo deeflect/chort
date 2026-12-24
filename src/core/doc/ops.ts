@@ -2,6 +2,7 @@ import type { Actor, Attachment, Doc, Node, NodeId, Notice, Style } from '../../
 import { authoredPx, BOARD_GAP_X, BOARD_GAP_Y, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard } from '../../shared/layout.ts';
 import { mainAt, mainOf, shownState } from '../../shared/states.ts';
 import { canHaveShader, cloneShader, mapShaderColors } from '../../shared/shader.ts';
+import { canMove, cloneMotion, isMotionList } from '../../shared/motion.ts';
 import { themeName } from '../../shared/tokens.ts';
 import type { NewNode, Operation } from '../../shared/ops.ts';
 import { childrenIndex, compareOrder, orderAfter, orderBetween, orderBetweenKeys, pageOrder } from './order.ts';
@@ -28,8 +29,9 @@ const retained = (input: NewNode, before: Node | undefined): Partial<Node> => {
   const states = input.states ?? before?.states, state = input.state ?? before?.state, theme = input.theme ?? before?.theme;
   const note = input.note ?? before?.note, locked = input.locked ?? before?.locked, guides = input.guides ?? before?.guides, grids = input.grids ?? before?.grids;
   const component = input.component ?? before?.component, source = input.source ?? before?.source, over = input.over ?? before?.over;
+  const motion = input.motion ?? before?.motion?.filter(item => canMove(input.type, item.effect));
   const depthSrc = input.depthSrc ?? (input.type === 'image' && before?.type === 'image' && input.src === before.src ? before.depthSrc : undefined);
-  return { ...(before?.propertyName && before.type === input.type ? { propertyName: before.propertyName } : {}), ...(depthSrc ? { depthSrc } : {}), ...(layoutSet ? { layoutSet } : {}), ...(off ? { off: off.map(pair => [...pair] as typeof pair) } : {}), ...(exports ? { exports: exports.map(item => ({ ...item })) } : {}), ...(states ? { states: copyStates(states) } : {}), ...(state ? { state } : {}), ...(theme ? { theme } : {}), ...(note ? { note } : {}), ...(locked ? { locked } : {}), ...(guides ? { guides: guides.map(guide => ({ ...guide })) } : {}), ...(grids ? { grids: grids.map(grid => ({ ...grid })) } : {}), ...(component ? { component } : {}), ...(source ? { source } : {}), ...(over ? { over: [...over] } : {}) };
+  return { ...(before?.propertyName && before.type === input.type ? { propertyName: before.propertyName } : {}), ...(depthSrc ? { depthSrc } : {}), ...(motion?.length ? { motion: cloneMotion(motion) } : {}), ...(layoutSet ? { layoutSet } : {}), ...(off ? { off: off.map(pair => [...pair] as typeof pair) } : {}), ...(exports ? { exports: exports.map(item => ({ ...item })) } : {}), ...(states ? { states: copyStates(states) } : {}), ...(state ? { state } : {}), ...(theme ? { theme } : {}), ...(note ? { note } : {}), ...(locked ? { locked } : {}), ...(guides ? { guides: guides.map(guide => ({ ...guide })) } : {}), ...(grids ? { grids: grids.map(grid => ({ ...grid })) } : {}), ...(component ? { component } : {}), ...(source ? { source } : {}), ...(over ? { over: [...over] } : {}) };
 };
 const alloc = (doc: Doc, kind: 'n' | 'p' | 'c' | 'd') => `${kind}${(doc.nextId++).toString(36)}`;
 const descendants = (doc: Doc, id: string, index = childrenIndex(doc)): string[] => {
@@ -100,7 +102,7 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
     const id = alloc(doc, 'n');
     const { children, ...data } = input;
     const order = fixedOrder ?? orderBetween(doc, parent, before, undefined, getIndex());
-    const node: Node = { ...data, id, parent, order, styles: input.styles.map(pair => [...pair]), ...(input.off ? { off: input.off.map(pair => [...pair]) } : {}), ...(input.states ? { states: copyStates(input.states) } : {}), ...(input.shader ? { shader: cloneShader(input.shader) } : {}) };
+    const node: Node = { ...data, id, parent, order, styles: input.styles.map(pair => [...pair]), ...(input.off ? { off: input.off.map(pair => [...pair]) } : {}), ...(input.states ? { states: copyStates(input.states) } : {}), ...(input.shader ? { shader: cloneShader(input.shader) } : {}), ...(input.motion ? { motion: cloneMotion(input.motion) } : {}) };
     doc.nodes[id] = node;
     addToIndex(node);
     result.created.push(id); mark(result, id); mark(result, parent);
@@ -303,6 +305,17 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
         const node = need(doc.nodes, id, unknownNode);
         if (!canHaveShader(node.type)) throw new Error('Not a frame, image, or video node');
         if (op.args.shader) node.shader = cloneShader(op.args.shader); else delete node.shader;
+        mark(result, id);
+      }
+      break;
+    }
+    case 'setMotion': {
+      for (const id of op.args.ids) {
+        const node = need(doc.nodes, id, unknownNode);
+        if (op.args.motion) {
+          if (!isMotionList(node.type, op.args.motion)) throw new Error(`Invalid motion for ${id}, a ${node.type} node`);
+          node.motion = cloneMotion(op.args.motion);
+        } else delete node.motion;
         mark(result, id);
       }
       break;

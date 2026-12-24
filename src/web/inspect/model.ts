@@ -8,7 +8,7 @@ import { claimsFill, COLOR, readFill, TEXT_GRADIENT, textClipped, textGradient }
 import { claimsCenter, claimsScale, claimsTranslate } from './position.ts';
 import { flexFill } from './size.ts';
 
-export type SectionId = 'page' | 'tokens' | 'header' | 'align' | 'position' | 'layout' | 'flex' | 'text' | 'image' | 'appearance' | 'fill' | 'background' | 'underline' | 'stroke' | 'border' | 'outline' | 'effects' | 'mask' | 'grid' | 'colours' | 'notes' | 'css' | 'export';
+export type SectionId = 'page' | 'tokens' | 'header' | 'align' | 'position' | 'layout' | 'flex' | 'text' | 'image' | 'appearance' | 'fill' | 'background' | 'underline' | 'stroke' | 'border' | 'outline' | 'effects' | 'mask' | 'grid' | 'motion' | 'colours' | 'notes' | 'css' | 'export';
 export type Field = { value: string; mixed: boolean; computed?: string; token?: string; byAgent: boolean };
 export type SetStylesArgs = { ids?: string[]; set?: Style[]; remove?: string[]; off?: DisabledStyle[]; updates?: { id: string; set?: Style[]; remove?: string[]; off?: DisabledStyle[] }[] };
 export type Facts = { boxes?: Record<string, Box | null>; computed?: Record<string, Record<string, string>>; touched?: Record<string, string[] | '*'>; parent?: Node; parentBox?: Box | null; block?: Box };
@@ -143,6 +143,7 @@ export function sections(selection: Node[], facts: Facts = {}, colours = false):
   const result: SectionId[] = ['notes', 'header'];
   if (!artboard && (node.styles.some(([property, value]) => property === 'position' && value === 'absolute'))) result.push('align', 'position');
   result.push('layout');
+  if (!artboard || node.shader || node.motion) result.push('motion');
   // A frame that is not flex shows the dimmed Flex row with a plus.
   if (node.type === 'frame') result.push('flex');
   if (node.type === 'text' || frameText(node)) result.push('text');
@@ -180,6 +181,7 @@ export function blank(node: Node, id: string): boolean {
     default: return false;
   }
 }
+// Motion is never blank here, so it keeps its place under Layout with or without moves.
 // Set sections keep their order, empty ones follow as one stack, and the tail (Selection colours, CSS, Export) stays last.
 export const TAIL = ['colours', 'css', 'export'];
 export function byState<T extends string>(ids: T[], empty: (id: T) => boolean): T[] {

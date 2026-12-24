@@ -57,7 +57,8 @@ else {
     startServer();
     show();
     refreshMenu();
-    updates = setupUpdates({ app, autoUpdater, dialog, openChangelog: () => shell.openExternal('https://chort.design/changelog'), closeServer: done => closeServer(done, 'update') });
+    updates = setupUpdates({ app, autoUpdater, publish: sendUpdateState, showNotes: () => sendMenuCommand('whatsNew'), closeServer: done => closeServer(done, 'update') });
+    app.on('will-quit', () => updates.stop());
   }).catch(error => { dialog.showErrorBox('chort could not start', error.message); app.exit(1); });
 }
 
@@ -215,7 +216,7 @@ function ipcHandlers() {
   handle('chort:crash', () => ({ log: redact(stderrTail.join('\n')).slice(-20_000), system: system() }));
   handle('chort:report', report);
   handle('chort:check-for-updates', () => { updates?.check(); });
-  handle('chort:whats-new', () => updates?.showNotes());
+  handle('chort:install-update', () => { updates?.install(); });
   handle('chort:server-info', () => ({ port: boundPort, defaultPort: DEFAULT_PORT, url }));
   handle('chort:choose-folder', async () => (await dialog.showOpenDialog(win, { properties: ['openDirectory'] })).filePaths[0] ?? null);
   ipcMain.on('chort:menu-state', (event, value) => {
@@ -280,6 +281,7 @@ function show() {
   win.on('enter-full-screen', sendFullScreen);
   win.on('leave-full-screen', sendFullScreen);
   win.webContents.on('did-finish-load', sendFullScreen);
+  win.webContents.on('did-finish-load', () => { if (updates) sendUpdateState(updates.state()); });
   win.once('ready-to-show', () => win?.show());
   win.on('close', () => { try { writeFileSync(stateFile(), JSON.stringify(win.getNormalBounds())); } catch {} });
   win.on('closed', () => { win = null; pendingMenuCommands = []; resetMenu(); });
@@ -291,6 +293,12 @@ function show() {
   page();
   return win;
 }
+
+// The picture can arrive while the window closes.
+const sendUpdateState = state => {
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+  try { win.webContents.send('chort:update-state', state); } catch {}
+};
 
 function resetMenu() {
   workspaceMenu = canvasMenu = null;
@@ -311,7 +319,7 @@ function sendMenuCommand(id, file) {
   if (id === 'about' && !url) { app.showAboutPanel(); return; }
   if (id === 'githubIssues') { void shell.openExternal('https://github.com/deeflect/chort/issues'); return; }
   if (id === 'starGithub') { void shell.openExternal('https://github.com/deeflect/chort'); return; }
-  if (['about', 'newFile', 'openFile', 'recent', 'workspace', 'settings', 'shortcuts', 'connectAgent', 'report'].includes(id)) {
+  if (['about', 'newFile', 'openFile', 'recent', 'workspace', 'settings', 'shortcuts', 'connectAgent', 'report', 'whatsNew'].includes(id)) {
     show();
     pendingMenuCommands.push([id, file]);
     flushMenuCommands();
@@ -324,6 +332,6 @@ function refreshMenu() {
   if (snapshot === menuSnapshot) return;
   menuSnapshot = snapshot;
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({
-    ...state, send: sendMenuCommand, webEdit: id => win?.webContents[id](), checkForUpdates: () => updates?.check(), showNotes: () => updates?.showNotes(),
+    ...state, send: sendMenuCommand, webEdit: id => win?.webContents[id](), checkForUpdates: () => { updates?.check(); sendMenuCommand('settings'); }, showNotes: () => sendMenuCommand('whatsNew'),
   })));
 }

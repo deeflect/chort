@@ -38,6 +38,7 @@ import { applyCamera, easeCamera, getAppliedCamera, getCamera, getTargetCamera, 
 import { durationMs, useModeMotion, useScreenAnchor } from '../ui/motion.ts';
 import { PanFollow, PixelGrid, ZoomFollow } from './Follow.tsx';
 import { clearGuidePick, removePickedGuide, Rulers } from './Rulers.tsx';
+import { isMotionPlaying, MotionPlay } from './Motion.tsx';
 import { ErrorNotice } from '../ui/ErrorNotice.tsx';
 import { ComponentChips, ComponentsButton, createComponent, detach, MessagePill } from './Components.tsx';
 import { componentIndex, isInstance, stateLabel } from './components.ts';
@@ -1493,15 +1494,14 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
     })();
     const frame = new Map<string, WorldBox | null>(); // one measurement per node per render pass
     const cachedBox = (id: string): WorldBox | null => {
-      if (liveLayout && (!live || !doc?.nodes[id] || live.has(artboardOf(doc, id)))) {
+      // Playing moves: measure live, no cache.
+      if (isMotionPlaying() || liveLayout && (!live || !doc?.nodes[id] || live.has(artboardOf(doc, id)))) {
         if (!frame.has(id)) frame.set(id, measureBox(id));
         return frame.get(id)!;
       }
-      const hit = worldCache.current.boxes.get(id);
-      if (hit) return hit;
-      const measured = measureBox(id);
-      if (measured) worldCache.current.boxes.set(id, measured);
-      return measured;
+      const hit = worldCache.current.boxes.get(id) ?? measureBox(id);
+      if (hit) worldCache.current.boxes.set(id, hit);
+      return hit;
     };
     const rectOf = (id: string): Rect | null => {
       const entry = cachedBox(id);
@@ -1589,8 +1589,9 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
       const size = sizeOf(node.id);
       // A main or instance on the page reads as the component chip (board 31): icon, the whole name, the instance count.
       const comp = node.component || isInstance(doc, node);
-      return <div key={node.id} aria-hidden>
-        <div ref={el => { if (el && !labelWidths.current.has(node.id)) labelWidths.current.set(node.id, el.offsetWidth); }} className={`artboard-label${working || selection.includes(node.id) ? ' is-live' : ''}${selection.includes(node.id) || node === hovered ? ' has-size' : ''}${covered.has(node.id) ? ' is-covered' : ''}`} style={{ left: 0, top: 0, transform: `translate(${rect.x}px, ${rect.y - 24}px)`, maxWidth: comp ? undefined : Math.max(rect.width, 40) }} title={node.name}
+      return <div key={node.id}>
+        <MotionPlay doc={doc} id={node.id} rect={rect} covered={covered.has(node.id)} />
+        <div aria-hidden ref={el => { if (el && !labelWidths.current.has(node.id)) labelWidths.current.set(node.id, el.offsetWidth); }} className={`artboard-label${working || selection.includes(node.id) ? ' is-live' : ''}${selection.includes(node.id) || node === hovered ? ' has-size' : ''}${covered.has(node.id) ? ' is-covered' : ''}`} style={{ left: 0, top: 0, transform: `translate(${rect.x}px, ${rect.y - 24}px)`, maxWidth: comp ? undefined : Math.max(rect.width, 40) }} title={node.name}
           onPointerDown={event => {
             event.stopPropagation();
             if (space || event.button === 1 || tool === 'hand') return pointerDown(event);

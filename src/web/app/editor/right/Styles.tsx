@@ -25,6 +25,7 @@ import { Effects } from './styles/Effects.tsx';
 import { Background, Fill } from './styles/Fill.tsx';
 import { Border, Outline, Stroke, Underline } from './styles/Lines.tsx';
 import { Mask } from './styles/Mask.tsx';
+import { MotionSection } from './styles/Motion.tsx';
 import { Position } from './styles/Position.tsx';
 import { Section } from './styles/Section.tsx';
 import { BoardCheck, BoardFinding } from '../BoardCheck.tsx';
@@ -158,6 +159,7 @@ export function Styles({ selection }: { selection: string[] }) {
     text: () => <Text {...ctx} />, image: () => <Image {...ctx} />, appearance: () => <Appearance {...ctx} />, fill: () => <Fill {...ctx} />, background: () => <Background {...ctx} />,
     underline: () => <Underline {...ctx} />, stroke: () => <Stroke {...ctx} />, outline: () => <Outline {...ctx} />,
     border: () => <Border {...ctx} />, shadow: () => <Effects {...ctx} part="shadow" />, inner: () => <Effects {...ctx} part="inner" />, filters: () => <Effects {...ctx} part="filters" />, mask: () => <Mask {...ctx} />, grid: () => <LayoutGrid {...ctx} />,
+    motion: () => <MotionSection {...ctx} />,
     colours: () => <Colours ctx={ctx} rev={rev} selectionKey={key} editingKey={editingKey} />, css: () => <Css {...ctx} rev={rev} selectionKey={key} editingKey={editingKey} />,
     notes: () => single && <LayerNote doc={doc} node={single} />,
     export: () => <Export {...ctx} file={file} />,
@@ -178,8 +180,8 @@ export function Styles({ selection }: { selection: string[] }) {
     {head.slice(0, placed).map(slot)}
     {context}
     {head.slice(placed).map(slot)}
+    {rest.map(slot)}
     {more.length > 0 && <Section title="More" open={moreOpen} onToggle={() => setMoreOpen(!moreOpen)} />}
     {moreOpen && more.map(slot)}
-    {rest.map(slot)}
   </div>;
 }

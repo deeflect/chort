@@ -24,7 +24,7 @@ async function seek(video: HTMLVideoElement, seconds: number) {
   video.currentTime = Math.max(0, time);
   await seeked;
 }
-const videos = () => [...document.querySelectorAll('[data-artboard-id]')].flatMap(host => [...(host.shadowRoot?.querySelectorAll('video') ?? [])]);
+const boards = (id?: string) => [...document.querySelectorAll<HTMLElement>('[data-artboard-id]')].filter(host => id === undefined || host.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(id)}"]`));
 
 const sanitizeOne = (markup: { text?: string; svg?: string }) => ({
   ...(markup.text === undefined ? {} : { text: safeInline(markup.text) }),
@@ -59,11 +59,13 @@ const bridge: WorkerBridge = {
   },
   previewState: (mainId, state) => renderer.previewState(mainId, state),
   previewTheme: (rootId, theme) => renderer.previewTheme(rootId, theme),
-  setTime: async seconds => {
-    renderer.setTime(seconds);
-    for (const video of videos()) video.pause();
-    if (seconds === null) { for (const video of videos()) if (video.readyState > 0) video.currentTime = 0; return; }
-    await Promise.all(videos().map(video => seek(video, seconds)));
+  setTime: async (seconds, root, draw) => {
+    // The whole board moves, not only the node: a layer inside a fading frame fades with it.
+    const hosts = boards(root), videos = hosts.flatMap(host => [...(host.shadowRoot?.querySelectorAll('video') ?? [])]);
+    renderer.setTime(seconds, root === undefined ? undefined : hosts[0]?.dataset.artboardId ?? root, draw);
+    for (const video of videos) video.pause();
+    if (seconds === null) { for (const video of videos) if (video.readyState > 0) video.currentTime = 0; return; }
+    await Promise.all(videos.map(video => seek(video, seconds)));
   },
   setPointer: pointer => renderer.setPointer(pointer),
   compileShaders: shaders => renderer.compileShaders(shaders),

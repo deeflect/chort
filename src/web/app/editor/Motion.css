@@ -1,0 +1,9 @@
+/* Motion (beta): play on a board, the inspector section and its preset menu. */
+.motion-play { pointer-events: auto; }
+.motion-play svg { fill: currentColor; }
+.motion-play + .artboard-label { padding-right: calc(var(--container-header) + var(--spacing-4)); } /* the name ends before play */
+.ins-beta { margin-left: var(--space-compact); color: var(--color-fg-3); }
+.motion-menu.ins-pop { width: calc(var(--container-panel) + 2 * var(--container-row)); }
+.motion-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-1); }
+.motion-fields { display: grid; grid-template-columns: minmax(0, 1fr) var(--container-field); align-items: center; gap: var(--spacing-2); margin: 0 calc(var(--container-row) + var(--space-tight)) var(--spacing-1) var(--spacing-2); font-size: var(--text-ui); color: var(--color-fg-2); }
+.motion-curve { flex: none; width: var(--glyph-tool); height: var(--glyph-tool); overflow: visible; fill: none; stroke: var(--color-fg-2); stroke-width: 1.5; }

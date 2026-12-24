@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { create } from 'mutative';
-import type { Actor, Doc, Node } from '../src/shared/types.ts';
+import type { Actor, Doc, Motion, Node } from '../src/shared/types.ts';
 import type { Operation } from '../src/shared/ops.ts';
 import { emptyDoc } from '../src/core/doc/migrate.ts';
 import { createStore } from '../src/core/doc/store.ts';
@@ -9,6 +9,7 @@ import { syncComponents } from '../src/core/doc/components.ts';
 import { validate } from '../src/core/doc/validate.ts';
 import { parseOperation } from '../src/core/doc/parse.ts';
 import type { NewNode } from '../src/shared/ops.ts';
+import { defaultLayer } from '../src/shared/shader.ts';
 import { shownState, stateStyles } from '../src/shared/states.ts';
 import { getJsx } from '../src/shared/jsx.ts';
 import { createRequire } from 'node:module';
@@ -682,4 +683,52 @@ it('gives an exposed layer the next free name when it arrives in a main already 
   expect(t.doc().nodes[t.label].propertyName).toBe('Label');
   expect(t.doc().nodes[title].propertyName).toBe('Label 2');
   validate(t.doc());
+});
+
+describe('motion on components', () => {
+  const move = (effect: Motion['effect'], more: Partial<Motion> = {}): Motion => ({ effect, start: 0, duration: 1, ease: 'out', ...more });
+  const setMotion = (id: string, motion: Motion[] | null): Operation => ({ name: 'setMotion', args: { ids: [id], motion } });
+
+  it('mirrors the main, keeps an override apart, and resets it', async () => {
+    const t = await setup(2);
+    await t.commit(setMotion(t.label, [move('fade')]));
+    const [mine, other] = t.roots.map(root => t.part(root, t.label).id);
+    expect(t.doc().nodes[mine].motion).toEqual([move('fade')]);
+    await t.commit(setMotion(mine, [move('rise')]));
+    expect(t.doc().nodes[mine].over).toEqual(['@motion']);
+    await t.commit(setMotion(t.label, [move('grow')]));
+    expect(t.doc().nodes[mine].motion).toEqual([move('rise')]);
+    expect(t.doc().nodes[other].motion).toEqual([move('grow')]);
+    await t.commit({ name: 'resetOverrides', args: { id: mine, keys: ['@motion'] } });
+    expect(t.doc().nodes[mine].motion).toEqual([move('grow')]);
+    expect(t.doc().nodes[mine].over).toBeUndefined();
+    validate(t.doc());
+  });
+
+  // Swaps the main's icon for another type while an instance holds its own moves on it.
+  const swap = async (from: Partial<NewNode> & Pick<NewNode, 'type'>, motion: Motion[], to: NewNode['type']) => {
+    const t = await setup(1);
+    const icon = (node: Partial<NewNode> & Pick<NewNode, 'type'>) => t.commit({ name: 'replaceNodes', args: { target: t.icon, nodes: [{ id: t.icon, name: 'Icon', styles: [], ...node }] } });
+    await icon(from);
+    const copy = t.part(t.roots[0], t.icon).id;
+    await t.commit(setMotion(copy, motion));
+    expect(t.doc().nodes[copy].over).toEqual(['@motion']);
+    await icon({ type: to, ...(to === 'text' ? { text: 'New' } : {}) });
+    validate(t.doc());
+    expect(t.doc().nodes[copy].type).toBe(to);
+    return t.doc().nodes[copy];
+  };
+
+  it('drops overridden moves the new type of a main layer cannot play', async () => {
+    const svg = { type: 'svg' as const, svg: '<svg/>' };
+    for (const to of ['text', 'frame'] as const) {
+      const gone = await swap(svg, [move('draw')], to);
+      expect(gone.motion).toBeUndefined();
+      expect(gone.over).toBeUndefined();
+      const left = await swap(svg, [move('draw'), move('fade')], to);
+      expect(left.motion).toEqual([move('fade')]);
+      expect(left.over).toEqual(['@motion']);
+    }
+    expect((await swap({ type: 'frame', shader: defaultLayer('glass-ribbon') }, [move('control', { control: 'twist', from: 0 })], 'text')).motion).toBeUndefined();
+  });
 });

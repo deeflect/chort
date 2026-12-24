@@ -543,6 +543,49 @@ test.skipIf(!ffmpeg)('records a shader board to MP4 and WebM (skipped when ffmpe
   } finally { await app.close(); }
 }, 120000);
 
+test('a timed capture keeps the box at rest, and a video plays the motion of its board', async () => {
+  const workspace = await root();
+  const socket = netServer();
+  await new Promise<void>(done => socket.listen(0, '127.0.0.1', done));
+  const port = (socket.address() as AddressInfo).port;
+  await new Promise<void>(done => socket.close(() => done()));
+  const app = await createApplication({ workspace, port });
+  try {
+    const file = (await app.files.create('Motion export')).file, entry = await app.open.get(file);
+    const page = Object.keys(entry.store.snapshot().pages)[0];
+    const [board] = (await entry.store.commit({ kind: 'human', id: 'local', name: 'You' }, crypto.randomUUID(), { name: 'insertNodes', args: { parent: page, nodes: [{ type: 'frame', name: 'Board', styles: [['width', '200px'], ['height', '120px'], ['background', '#ffffff']], children: [
+      { type: 'frame', name: 'Shader', styles: [['width', '200px'], ['height', '20px']], shader: { kind: 'mesh', colors: ['#5B8CFF', '#FF7A59'], speed: 0, scale: 1 } },
+      { type: 'frame', name: 'Riser', styles: [['width', '60px'], ['height', '30px'], ['background', '#000000']], motion: [{ effect: 'rise', start: 0, duration: 1, ease: 'linear' }], children: [
+        { type: 'frame', name: 'Inside', styles: [['width', '20px'], ['height', '10px'], ['background', '#ff0000']] }] }] }] } })).created;
+    const idOf = (name: string) => Object.values(entry.store.snapshot().nodes).find(node => node.name === name)!.id;
+    const stage = app.workers.get(file)!, shot = (id: string, time?: number) => entry.store.run(() => stage.capture(id, 'png', 1, time === undefined ? {} : { time }));
+    const pixel = (bytes: Uint8Array, x: number, y: number) => { const image = PNG.sync.read(Buffer.from(bytes)), at = (y * image.width + x) * 4; return [...image.data.subarray(at, at + 3)]; };
+    const still = await shot(board), rest = await shot(idOf('Riser')), timed = await shot(idOf('Riser'), 0.5);
+    expect(timed.box).toEqual(rest.box);
+    expect(PNG.sync.read(Buffer.from(timed.bytes)).height).toBe(30);
+    // Half way up it is still 20 px low: the top of its own box is empty and the rest is half faded.
+    expect(pixel(timed.bytes, 50, 5)).toEqual([255, 255, 255]);
+    expect(pixel(timed.bytes, 50, 25)[0]).toBeGreaterThan(100);
+    expect(pixel(timed.bytes, 50, 25)[0]).toBeLessThan(150);
+    // A layer inside a moving frame is captured with that frame's move.
+    expect(pixel((await shot(idOf('Inside'))).bytes, 5, 5)).toEqual([255, 0, 0]);
+    expect(pixel((await shot(idOf('Inside'), 0.5)).bytes, 5, 5)).toEqual([255, 255, 255]);
+    if (ffmpeg) {
+      const out = join(workspace, 'motion.mp4');
+      await writeFile(out, (await app.exporter.render(file, board, 'mp4', 1, 1)).bytes);
+      const raw = spawnSync(ffmpeg, ['-v', 'error', '-i', out, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { maxBuffer: 1 << 26 }).stdout;
+      expect(raw.length).toBe(200 * 120 * 30);
+      // Brightness inside the riser's rest box: white at first, black once it has landed.
+      const levels = [0, 10, 20, 29].map(frame => raw[frame * 200 * 120 + 45 * 200 + 50]);
+      expect(levels[0]).toBeGreaterThan(245);
+      expect(levels[3]).toBeLessThan(25);
+      expect(levels).toEqual([...levels].sort((a, b) => b - a));
+      expect(new Set(levels).size).toBeGreaterThan(2);
+    }
+    expect(Buffer.from((await shot(board)).bytes).equals(Buffer.from(still.bytes))).toBe(true);
+  } finally { await app.close(); }
+}, 60000);
+
 test('a capture paints only its own page, and every board stays measurable after', async () => {
   const workspace = await root();
   const socket = netServer();

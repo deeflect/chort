@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Search } from 'lucide-react';
 import { Field, FieldButton, SearchField, SelectTrigger, Swatch, SwatchButton, TextArea } from '../controls.tsx';
+import { PreviewTile } from '../PreviewTile.tsx';
 import { NumberField } from '../../editor/right/styles/NumberField.tsx';
 import { NudgeFields } from '../Settings.tsx';
 import { Cell, FIELD, Group, noop, States } from './parts.tsx';
@@ -39,6 +40,10 @@ export const FieldButtons = () => <Group title="Field button">
 export const SwatchButtons = () => <Group title="Swatch button">
   <States disabled render={props => <SwatchButton label="Fill colour" background="var(--color-mark)" aria-haspopup="dialog" disabled={props.disabled} />} />
   <Cell label="mixed"><SwatchButton label="Fill colour" mixed aria-haspopup="dialog" /></Cell>
+</Group>;
+
+export const PreviewTiles = () => <Group title="Preview tile">
+  <States disabled render={props => <PreviewTile label="Fade in" stage={noop} disabled={props.disabled} />} />
 </Group>;
 
 export const TextAreas = () => <Group title="Field, multi-line">

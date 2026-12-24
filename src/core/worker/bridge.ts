@@ -437,9 +437,11 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             }
             if (options.width !== undefined) await target.evaluate((id, width) => window.chortWorker.previewWidth(id,width), nodeId, options.width);
             if (pointed) await target.evaluate(pointer => window.chortWorker.setPointer(pointer), options.pointer!);
-            if (timed) await target.evaluate(seconds => window.chortWorker.setTime(seconds), options.time!);
             await isolate(target, nodeId);
-            const { box, fallback, missingMedia } = await prepare(target, nodeId, scale);
+            // The clip is the box at rest, like a video: a move must not shift or shrink it.
+            const rest = await prepare(target, nodeId, scale), { box } = rest;
+            if (timed) await target.evaluate((seconds, id) => window.chortWorker.setTime(seconds, id, false), options.time!, nodeId);
+            const { fallback, missingMedia } = timed ? await prepare(target, nodeId, scale) : rest;
             if (format === 'svg') {
               if (doc.nodes[nodeId]?.type !== 'svg') throw Error('SVG export requires an SVG node');
               const svg = await target.evaluate((id, scale, width, height) => {
@@ -484,7 +486,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, box, ...(fallback.length ? { fallback } : {}), ...(missingMedia.length ? { missingMedia } : {}) };
           } finally {
             if (pointed) await target.evaluate(() => window.chortWorker.setPointer(null)).catch(() => { /* page closed or crashed */ });
-            if (timed) await target.evaluate(() => window.chortWorker.setTime(null)).catch(() => { /* page closed or crashed */ });
+            if (timed) await target.evaluate(id => window.chortWorker.setTime(null, id), nodeId).catch(() => { /* page closed or crashed */ });
             if (options.width !== undefined) await target.evaluate(id => window.chortWorker.previewWidth(id), nodeId).catch(() => { /* page closed or crashed */ });
             if (previewed) await target.evaluate(() => window.chortWorker.previewState(null)).catch(() => { /* page closed or crashed */ });
             if (themed) await target.evaluate(() => window.chortWorker.previewTheme(null)).catch(() => { /* page closed or crashed */ });
@@ -503,17 +505,17 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             const bytes = await encodeVideo(format, async write => {
               for (let frame = 0; frame < Math.round(seconds * VIDEO_FPS); frame++) {
                 await target.evaluate(async (time, ratio, id) => {
-                  await window.chortWorker.setTime(time);
+                  await window.chortWorker.setTime(time, id, false);
                   window.chortWorker.drawShaders(ratio, id);
                 }, frame / VIDEO_FPS, scale, nodeId);
                 await write(await shoot(target, box, 'jpg', scale, {}, 95));
+                captureCount++;
               }
             });
-            captureCount++;
             return { bytes, mime: `video/${format}` };
           } finally {
             await reveal(target);
-            await target.evaluate(() => window.chortWorker.setTime(null)).catch(() => { /* page closed or crashed */ });
+            await target.evaluate(id => window.chortWorker.setTime(null, id), nodeId).catch(() => { /* page closed or crashed */ });
           }
         });
       },

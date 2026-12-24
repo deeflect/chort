@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, Minus, Package, X } from 'lucide-react';
+import { videoSeconds } from '../../../../../shared/motion.ts';
 import type { Node } from '../../../../../shared/types.ts';
 import { api } from '../../../../client/api.ts';
 import { standaloneHtml } from '../../../../client/standalone.ts';
@@ -84,6 +85,7 @@ export function BoardHtml({ file, board }: { file: string; board: Node }) {
 // Handoff rows write the handoff folder and copy its path; resolves to that path when one was copied.
 export async function exportNode(file: string, node: Node): Promise<string | null> {
   const list: Exports = node.exports?.length ? node.exports : [{ format: 'png', scale: '1x' }];
+  const doc = client.documents.get(file)?.doc;
   let copied: string | null = null;
   for (const item of list) {
     if (item.format === 'handoff') {
@@ -92,7 +94,7 @@ export async function exportNode(file: string, node: Node): Promise<string | nul
       await navigator.clipboard?.writeText(copied).catch(() => {});
       continue;
     }
-    const bytes = await api('export', { file, nodeId: node.id, format: item.format, scale: parseFloat(item.scale) || 1, ...(isVideo(item.format) ? { seconds: item.seconds ?? 5 } : {}) });
+    const bytes = await api('export', { file, nodeId: node.id, format: item.format, scale: parseFloat(item.scale) || 1, ...(isVideo(item.format) ? { seconds: item.seconds ?? (doc ? videoSeconds(doc, node.id) : 5) } : {}) });
     downloadBlob(new Blob([bytes as BlobPart]), `${node.name}${item.scale === '1x' ? '' : `@${item.scale}`}.${item.format}`);
   }
   return copied;
@@ -137,7 +139,7 @@ export function Export(ctx: Ctx & { file: string }) {
       const change = (next: Partial<Exports[number]>) => save(list.map((row, at) => { if (at !== index) return row; const merged = { ...row, ...next }; if (merged.seconds === undefined) delete merged.seconds; return merged; }));
       return <div key={index} className={`ins-export${video ? ' is-video' : handoff ? ' is-handoff' : ''}`}>
         {handoff ? <span className="ins-export-package" aria-hidden><Package size={14} /></span> : <Select label="Scale" className="mono" value={item.scale} items={() => SCALES.filter(scale => !video || parseFloat(scale) <= 2).map((scale): MenuItem => ({ label: scale, checked: scale === item.scale, onSelect: () => change({ scale }) }))} />}
-        {video && <NumberField label="Export seconds" value={String(item.seconds ?? 5)} format={css => `${css}s`} min={1}
+        {video && <NumberField label="Export seconds" value={String(item.seconds ?? videoSeconds(ctx.doc, node.id))} format={css => `${css}s`} min={1}
           parse={text => { const seconds = Math.round(parseFloat(text)); return Number.isFinite(seconds) ? String(Math.min(60, Math.max(1, seconds))) : null; }}
           onCommit={css => change({ seconds: Number(css) })} />}
         <Select label="Format" value={FORMAT_LABEL[item.format]} items={() => FORMATS.flatMap((format): MenuItem[] => [...(format === 'svg' || format === 'mp4' || format === 'handoff' ? ['separator' as const] : []),

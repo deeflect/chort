@@ -3,6 +3,7 @@ import { projectTabs, visibleFiles } from './logic.ts';
 import { client, closeTab, getUi, openTab, setUi, useClient, useUi } from './store.ts';
 import { createFile } from './NewFile.tsx';
 import { openSettings } from './ui/Settings.tsx';
+import { openWhatsNew } from './ui/updates/UpdatesHost.tsx';
 import { openReport } from './ui/report/ReportHost.tsx';
 import { getTextEdit } from './editor/state.ts';
 
@@ -64,6 +65,7 @@ export function DesktopMenus({ search }: { search: () => void }) {
       case 'shortcuts': openSettings('shortcuts'); break;
       case 'connectAgent': openSettings('agents'); break;
       case 'report': void openReport(); break;
+      case 'whatsNew': openWhatsNew(); break;
     }
   }), [desktop, search]);
 

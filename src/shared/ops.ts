@@ -1,4 +1,4 @@
-import type { Actor, DisabledStyle, Node, NodeId, Shader, Style, VideoFlags } from './types.ts';
+import type { Actor, DisabledStyle, Node, NodeId, Motion, Shader, Style, VideoFlags } from './types.ts';
 
 // Background written onto a new top-level board created without one (the renderer paints a bare board white).
 export const BOARD_BACKGROUND = '#ECECEC';
@@ -20,6 +20,7 @@ export type Operation =
   | { name: 'setDepth'; args: { id: NodeId; depthSrc: string | null } }
   | { name: 'setVideo'; args: { ids: NodeId[]; video: VideoFlags } }
   | { name: 'setShader'; args: { ids: NodeId[]; shader: Shader | null } }
+  | { name: 'setMotion'; args: { ids: NodeId[]; motion: Motion[] | null } }
   | { name: 'renameNodes'; args: { ids: NodeId[]; name: string } }
   // Local components (src/core/doc/components.ts).
   | { name: 'setComponentProperty'; args: { id: NodeId; name: string | null } }

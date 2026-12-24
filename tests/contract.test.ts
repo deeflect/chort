@@ -95,7 +95,7 @@ test('every tool example runs against the fixture', async () => {
     const f = await fixture();
     // The component and image examples need a main, an instance, and an image: n4 becomes a component, n6 an instance of it, and n7 an image.
     await f.entry.store.commit(human, 'h', { name: 'batch', args: { operations: [{ name: 'createComponent', args: { id: 'n4' } }, { name: 'insertInstance', args: { component: 'n4', parent: 'n2' } }, { name: 'insertNodes', args: { parent: 'n2', nodes: [{ type: 'image', name: 'Photo', styles: [['width', '100px'], ['height', '100px']], src: '' }] } }] } });
-    if (['update_styles', 'set_text_content', 'set_image', 'set_shader', 'move_nodes', 'delete_nodes'].includes(name)) await f.call('get_node_info', { nodeIds: ['n2', 'n3', 'n4', 'n7'] });
+    if (['update_styles', 'set_text_content', 'set_image', 'set_shader', 'set_motion', 'move_nodes', 'delete_nodes'].includes(name)) await f.call('get_node_info', { nodeIds: ['n2', 'n3', 'n4', 'n7'] });
     await expect(f.call(name, examples[name]), name).resolves.toMatchObject({ text: expect.any(String) });
     await f.close();
   }

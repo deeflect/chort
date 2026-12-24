@@ -1,5 +1,5 @@
 // Real chort facts for the landing. The demo screens (Kestrel, Relay, the release list) are fictional products.
-export const release = { version: '0.2.2', coreTools: 44 };
+export const release = { version: '0.2.3', coreTools: 44 };
 
 export const agents = [
   { id: 'claude-code', name: 'Claude Code' },

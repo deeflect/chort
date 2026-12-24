@@ -53,6 +53,7 @@ type Entry = {
   scroll: [number, number]; // progress, velocity
   lastScrollY: number;
   onMediaLoad?: () => void;
+  stale?: boolean; // its controls changed while it was out of view
 };
 
 const MAX_PROGRAMS = 128;
@@ -167,6 +168,7 @@ export class ShaderPainter {
   private floatFbo = false;
   private maxRenderbuffer = 8192;
   private frozen: number | null = null;
+  private held = false; // frozen without drawing: only drawAll draws, so feedback steps once per frame
   private pointerOverride: ShaderPointer | null = null;
   private ratio: number | null = null;
   private zoom = 1;
@@ -224,6 +226,7 @@ export class ShaderPainter {
   private offscreen = new Set<Element>();
   private viewport = new IntersectionObserver(records => {
     for (const record of records) if (record.isIntersecting) this.offscreen.delete(record.target); else this.offscreen.add(record.target);
+    if (this.frozen === null) for (const [id, entry] of this.entries) if (entry.stale && !this.offscreen.has(entry.el)) this.draw(id);
     this.loop();
   });
 
@@ -365,7 +368,7 @@ export class ShaderPainter {
       const current = this.entries.get(id);
       if (!current || current.depthImg !== img) return;
       current.depthUploadedUrl = '';
-      this.draw(id);
+      if (!this.held) this.draw(id);
       this.loop();
     };
     img.onerror = () => {
@@ -383,7 +386,7 @@ export class ShaderPainter {
       const current = this.entries.get(id);
       if (!current) return;
       current.mediaUploadedSrc = '';
-      this.draw(id);
+      if (!this.held) this.draw(id);
       this.loop();
     };
     entry.onMediaLoad = redraw;
@@ -440,6 +443,17 @@ export class ShaderPainter {
     entry.canvas.remove();
     this.entries.delete(id);
     if (!this.entries.size && this.frame) { cancelAnimationFrame(this.frame); this.frame = 0; }
+  }
+
+  // Shows the same shader with other control values (motion). A shader that already animates picks them up on its next frame, a frozen one on drawAll, one out of view when it comes back.
+  play(id: string, value: Shader): void {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    entry.shader = value;
+    entry.layers = shaderLayers(value);
+    if (this.frozen !== null) return;
+    if (this.offscreen.has(entry.el)) entry.stale = true;
+    else if (!this.entryBroken(entry) && (this.paused || !this.animates(entry))) this.draw(id);
   }
 
   invalidateStyles(): void {
@@ -519,7 +533,7 @@ export class ShaderPainter {
     this.activeProgram = null;
   }
 
-  setTime(seconds: number | null): void {
+  setTime(seconds: number | null, draw = true): void {
     const resetting = seconds === null || this.frozen === null || seconds === 0;
     this.frozen = seconds === null || !Number.isFinite(seconds) ? null : seconds;
     if (resetting) {
@@ -528,7 +542,8 @@ export class ShaderPainter {
         for (const pair of entry.feedback.values()) pair.initialized = false;
       }
     }
-    this.drawAll();
+    this.held = this.frozen !== null && !draw;
+    if (!this.held) this.drawAll();
     this.loop();
   }
 
@@ -650,6 +665,7 @@ export class ShaderPainter {
   private draw(id: string, measure = false, dt = 1 / 60): boolean {
     const entry = this.entries.get(id);
     if (!entry) return false;
+    entry.stale = false;
     const { el, canvas } = entry;
     if (measure || !entry.width || !entry.height) {
       entry.width = el.clientWidth;

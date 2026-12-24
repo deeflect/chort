@@ -1,0 +1,3 @@
+.preview-tile { display: flex; flex-direction: column; gap: var(--space-compact); min-width: 0; padding: var(--spacing-1); border-radius: var(--radius-md); text-align: left; --hover: var(--color-chip); }
+.preview-stage { position: relative; display: block; width: 100%; height: calc(var(--container-header) + var(--container-section)); overflow: hidden; border-radius: var(--radius-sm); background: var(--color-canvas); box-shadow: var(--shadow-line); pointer-events: none; }
+.preview-name { padding: 0 var(--spacing-1) var(--space-tight); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-ui); }

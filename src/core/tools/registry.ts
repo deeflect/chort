@@ -4,8 +4,9 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { SystemInfo } from '../../shared/api.ts';
-import type { Actor, Commit, Doc, Node, Shader, ShaderLayer } from '../../shared/types.ts';
+import type { Actor, Commit, Doc, Motion, MotionEase, MotionEffect, Node, Shader, ShaderLayer } from '../../shared/types.ts';
 import { canHaveShader, defaultLayer, MAX_SHADER_CONTROLS, MAX_SHADER_FRAGMENT_CHARS, MAX_SHADER_LAYERS, MAX_SHADER_PASSES, SCALE, SHADER_ALL_KINDS, SHADER_CONTROL_NAME, SPEED } from '../../shared/shader.ts';
+import { boardMotionLengths, canMove, MAX_MOTION_SECONDS, MAX_MOTIONS, MIN_MOTION_SECONDS, MOTION_EASES, MOTION_EFFECTS, numericControls, videoSeconds } from '../../shared/motion.ts';
 import { formatIssueMarkdown, githubIssueUrl } from '../../shared/report.ts';
 import { authoredPx, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard, type LayoutRect } from '../../shared/layout.ts';
 import { BOARD_BACKGROUND, type NewNode, type Operation } from '../../shared/ops.ts';
@@ -81,7 +82,8 @@ const DESIGN_STYLES = new Set([
   'line-height', 'letter-spacing', 'text-align', 'border', 'border-radius',
   'box-shadow', 'opacity', 'z-index', 'transform', 'object-fit',
 ]);
-const isVideoExport = (name: string, args: Record<string, any>) => name === 'export' && (args.type === 'video' || (args.nodes && typeof args.nodes === 'object' && Object.values(args.nodes).some(list => Array.isArray(list) && list.some((s: { format?: string }) => s?.format === 'mp4' || s?.format === 'webm'))));
+// Saved export rows (asked for by name, or by an empty list) may hold video, so they get the long limit too.
+const isVideoExport = (name: string, args: Record<string, any>) => name === 'export' && (args.type === 'video' || args.nodes === 'nodes-with-exports-only' || (args.nodes && typeof args.nodes === 'object' && Object.values(args.nodes).some(list => Array.isArray(list) && (!list.length || list.some((s: { format?: string }) => s?.format === 'mp4' || s?.format === 'webm')))));
 const text = (value: unknown) => JSON.stringify(value);
 const ordered = (items: Node[]) => items.sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
 const children = (doc: Doc, parent: string) => ordered(Object.values(doc.nodes).filter(node => node.parent === parent));
@@ -115,7 +117,11 @@ Shaders & effects (WebGL2): use set_shader({nodeIds, shader}) or data-shader='..
   • Custom GLSL ES 3.00: {kind: "custom", passes: [{fragment, downsample?: 0.25|0.5|1, feedback?: boolean}], controls?: [{name, type: "float"|"color"|"bool"|"vec2", ...}], params?: {...}}. Write either vec4 shade(vec2 uv, vec2 q) (prelude provides u_time, u_delta, u_frame, u_resolution, u_dpr, u_mouse, u_scroll, u_tex, u_orig, u_prev, u_depth_map, u_has_tex, u_has_orig, u_has_depth_map, u_tex_size, u_colors, u_count, u_scale, sampleTex, sampleOrig, samplePrev, sampleDepth, sampleNormal, fbm, noise, col, ramp, plus u_<control>) or a full #version 300 es fragment shader. Shaders compile-verify in headless WebGL2 before committing.
   • Local 2.5D depth: depth-relight (or generateDepth: true on set_shader) runs local Depth Anything V2 on image nodes and binds u_depth_map + sampleDepth()/sampleNormal().
   • Verify animated/interactive states with get_screenshot({nodeId, time: 1.5, pointer: {x: 0.5, y: 0.5, down: true}}).
-Video export: export with {format: "mp4" or "webm", scale: "1x", durationSeconds: 5} (1–60 s, 30 fps, scale up to 2x). It needs ffmpeg on the machine; only shaders and video layers move, and audio is not included.`;
+Motion (beta): set_motion({nodeIds, motion: [{effect, start, duration, ease}]}) gives a layer named moves that all end on the design as drawn; motion: null clears them.
+  • Effects: fade, rise, slide, grow, drift (any layer), draw (svg strokes), hue (colour shift), and control with {control: "twist", from: 0} for any numeric shader control.
+  • Eases: smooth, out, in, linear, overshoot. Times are seconds from the board's start. Stagger layers with start.
+  • Check it with get_screenshot({nodeId, time}) at 2–3 times; without time a screenshot shows the design at rest. It plays on the canvas and in mp4/webm; JSX, HTML and handoff code do not carry it yet.
+Video export: export with {format: "mp4" or "webm", scale: "1x", durationSeconds: 5} (1–60 s, 30 fps, scale up to 2x). It needs ffmpeg on the machine; motion, shaders and video layers move, and audio is not included. Without durationSeconds a video lasts as long as the motion, or 5 seconds.`;
 // The review step only pays when it says what to look at, so the list rides on the check result instead of the guide.
 function reviewContext(doc: Doc, id: string) {
   let board = doc.nodes[id];
@@ -197,11 +203,11 @@ const describeChanges = (changes: Change[]) => changes.slice(-6).map(change => {
   return `${nodes.length ? nodes.slice(0, 4).join('; ') + (nodes.length > 4 ? ` and ${nodes.length - 4} more layers` : '') : 'no layers'} by ${change.by} (rev ${change.rev})`;
 }).join('; ');
 // Unguarded writes of these tools are checked field by field against what other sessions changed since this session last read.
-const FIELD_CHECKED = new Set(['update_styles', 'set_text_content', 'set_image', 'set_shader', 'move_nodes', 'delete_nodes', 'write_html']);
+const FIELD_CHECKED = new Set(['update_styles', 'set_text_content', 'set_image', 'set_shader', 'set_motion', 'move_nodes', 'delete_nodes', 'write_html']);
 // The layers a checked write can overwrite. A delete or replace takes its descendants with it; a move carries them along unchanged.
 function overwritten(name: string, args: Record<string, any>, doc: Doc): string[] {
   if (name === 'move_nodes') return args.moves.map((move: { nodeId: string }) => move.nodeId);
-  if (name === 'set_shader') return args.nodeIds;
+  if (name === 'set_shader' || name === 'set_motion') return args.nodeIds;
   if (name !== 'delete_nodes' && !(name === 'write_html' && args.mode === 'replace')) return updateTargets(args);
   const kids = byParent(doc), out = new Set<string>();
   const visit = (nodeId: string) => { out.add(nodeId); for (const node of kids.get(nodeId) ?? []) visit(node.id); };
@@ -1256,6 +1262,34 @@ export function createToolRegistry(deps: Deps) {
       scale: raw.scale ?? base.scale,
     } as ShaderLayer;
   };
+  add('set_motion', 'write', 'write', 'Beta. Set or clear the timed moves on layers. The list replaces what each layer had; every move ends on the design as drawn. effect "control" animates a numeric shader control from a value.', z.object({ ...file, ...expectedRev, nodeIds: ids, motion: z.array(z.object({
+    effect: z.enum(Object.keys(MOTION_EFFECTS) as [MotionEffect]), control: z.string().regex(SHADER_CONTROL_NAME).optional(), from: z.number().finite().optional(),
+    start: z.number().min(0).max(MAX_MOTION_SECONDS).default(0), duration: z.number().min(MIN_MOTION_SECONDS).max(MAX_MOTION_SECONDS).default(1.2), ease: z.enum(Object.keys(MOTION_EASES) as [MotionEase]).default('out'),
+  })).min(1).max(MAX_MOTIONS).nullable() }), async (a, ctx) => {
+    const motion: Motion[] | null = a.motion;
+    let boards: { nodeId: string; seconds: number }[] = [];
+    // Checked on the document the write lands on, and measured on the one it makes: a shader or layer can go while this waits its turn.
+    const commit = await ctx.commit(async doc => {
+      for (const nodeId of a.nodeIds as string[]) {
+        const node = assertNode(doc, nodeId), controls = numericControls(node.shader);
+        for (const move of motion ?? []) {
+          if (!canMove(node.type, move.effect)) throw Error(`${move.effect} does not work on ${nodeId}, a ${node.type} node: draw needs an svg, control needs a shader`);
+          if (move.start + move.duration > MAX_MOTION_SECONDS + 1e-6) throw Error(`A move must end within ${MAX_MOTION_SECONDS} seconds`);
+          if (move.effect !== 'control') { if (move.control !== undefined || move.from !== undefined) throw Error('control and from only go with effect "control"'); continue; }
+          const control = controls.get(move.control ?? '');
+          if (!control) throw Error(`${nodeId} has no numeric shader control ${JSON.stringify(move.control ?? '')}. ${controls.size ? `Use one of: ${[...controls].map(([name, item]) => `${name} (${item.min} to ${item.max})`).join(', ')}` : 'Give it a shader with set_shader first'}`);
+          if (move.from === undefined || move.from < control.min || move.from > control.max) throw Error(`control ${move.control} needs from, between ${control.min} and ${control.max}`);
+        }
+      }
+      return parseOperation('setMotion', { ids: a.nodeIds, motion }, ctx.actor);
+    }, async next => {
+      const lengths = boardMotionLengths(next);
+      const tops = new Set((a.nodeIds as string[]).map(nodeId => { let top = next.nodes[nodeId]; while (next.nodes[top.parent]) top = next.nodes[top.parent]; return top.id; }));
+      boards = [...tops].map(nodeId => ({ nodeId, seconds: lengths.get(nodeId) ?? 0 }));
+    }, { clonePlan: false, expectedRev: a.expectedRev });
+    return resultFor(ctx.file, { rev: commit.rev, nodeIds: a.nodeIds, boards, ...(motion ? { next: 'Check it with get_screenshot({nodeId, time}) at 2–3 times' } : {}) });
+  }, targets('nodeIds'));
+
   add('set_shader', 'write', 'write', 'Set or clear a WebGL2 shader, effect stack, or custom GLSL ES 3.00 shader on frame, image, or video nodes. Compiles in headless WebGL2 before committing.', z.object({ ...file, ...expectedRev, nodeIds: ids, shader: shaderInput.nullable(), generateDepth: z.boolean().optional() }), async (a, ctx) => {
     const snapshot = ctx.entry.store.snapshot();
     if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
@@ -1717,27 +1751,27 @@ export function createToolRegistry(deps: Deps) {
         let top = node; while (doc.nodes[top.parent]) top = doc.nodes[top.parent];
         return top.parent === page && saved(node).length > 0;
       }).map(node => [node.id, saved(node)])) : a.nodes;
-      const rendered: { nodeId: string; format: string; bytes: Uint8Array; mime: string }[] = [];
-      for (const [nodeId, requested] of Object.entries(selected)) {
-        const node = assertNode(doc, nodeId);
-        const settings: (z.infer<typeof exportSetting> & { seconds?: number })[] = requested.length ? requested : saved(node).length ? saved(node) : [{ format: a.type === 'video' ? 'mp4' : 'png', scale: '1x' }];
-        for (const setting of settings) {
-          if (setting.format === 'avif') throw Error('AVIF export is unavailable in this Chrome build.');
-          if (setting.format === 'svg' && node.type !== 'svg') throw Error('SVG export requires an SVG node');
-          const box = await ctx.worker.rect(nodeId);
-          if (!box || box.width <= 0 || box.height <= 0) throw Error(`Node has no rendered box: ${nodeId}`);
-          const [, number, unit] = /^([0-9]+(?:\.[0-9]+)?)([xwhp])$/.exec(setting.scale)!;
-          const amount = Number(number), scale = unit === 'x' ? amount : unit === 'w' ? amount / box.width : unit === 'h' ? amount / box.height : amount / Math.min(box.width, box.height);
-          if (!Number.isFinite(scale) || scale <= 0 || scale * Math.max(box.width, box.height) > 100_000) throw Error('Export scale is out of range');
-          const output = setting.format === 'mp4' || setting.format === 'webm' ? await ctx.worker.record(nodeId, setting.format, scale, setting.durationSeconds ?? setting.seconds ?? 5) : await ctx.worker.capture(nodeId, setting.format as 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale);
-          rendered.push({ nodeId, format: setting.format, bytes: output.bytes, mime: output.mime });
-        }
-      }
-      const paths: string[] = [];
+      // Each file is written before the next one renders, so only one video is in memory. A failure takes back the files already written.
+      const written: { nodeId: string; path: string; mime: string; bytes: number }[] = [];
       try {
-        for (const item of rendered) { ctx.signal.throwIfAborted(); paths.push(await saveExport(ctx.file, item.format, item.bytes, ctx.signal)); }
-      } catch (error) { await Promise.all(paths.map(path => rm(path, { force: true }))); throw error; }
-      return resultFor(ctx.file, rendered.map((item, index) => ({ nodeId: item.nodeId, path: paths[index], mime: item.mime, bytes: item.bytes.length })));
+        for (const [nodeId, requested] of Object.entries(selected)) {
+          const node = assertNode(doc, nodeId);
+          const settings: (z.infer<typeof exportSetting> & { seconds?: number })[] = requested.length ? requested : saved(node).length ? saved(node) : [{ format: a.type === 'video' ? 'mp4' : 'png', scale: '1x' }];
+          for (const setting of settings) {
+            if (setting.format === 'avif') throw Error('AVIF export is unavailable in this Chrome build.');
+            if (setting.format === 'svg' && node.type !== 'svg') throw Error('SVG export requires an SVG node');
+            const box = await ctx.worker.rect(nodeId);
+            if (!box || box.width <= 0 || box.height <= 0) throw Error(`Node has no rendered box: ${nodeId}`);
+            const [, number, unit] = /^([0-9]+(?:\.[0-9]+)?)([xwhp])$/.exec(setting.scale)!;
+            const amount = Number(number), scale = unit === 'x' ? amount : unit === 'w' ? amount / box.width : unit === 'h' ? amount / box.height : amount / Math.min(box.width, box.height);
+            if (!Number.isFinite(scale) || scale <= 0 || scale * Math.max(box.width, box.height) > 100_000) throw Error('Export scale is out of range');
+            const output = setting.format === 'mp4' || setting.format === 'webm' ? await ctx.worker.record(nodeId, setting.format, scale, setting.durationSeconds ?? setting.seconds ?? videoSeconds(doc, nodeId)) : await ctx.worker.capture(nodeId, setting.format as 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale);
+            written.push({ nodeId, path: await saveExport(ctx.file, setting.format, output.bytes, ctx.signal), mime: output.mime, bytes: output.bytes.length });
+            ctx.signal.throwIfAborted();
+          }
+        }
+      } catch (error) { await Promise.all(written.map(item => rm(item.path, { force: true }))); throw error; }
+      return resultFor(ctx.file, written);
     }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
   });
 

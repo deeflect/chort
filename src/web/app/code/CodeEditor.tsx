@@ -67,6 +67,7 @@ import {
 import { useCamera, worldTransform } from './useCamera.ts';
 import { SyncCache, useFrameUpdates, type FrameEvent } from './frameQueue.ts';
 import { useProject } from './useProject.ts';
+import { UpdateCard } from '../ui/updates/UpdateCard.tsx';
 import './CodeEditor.css';
 
 type Tool = 'select' | 'hand' | 'comment';
@@ -1013,6 +1014,7 @@ export default function CodeEditor({ file }: { file: string }) {
             }}
             onSoloChange={setSoloElement}
           />
+          <UpdateCard />
           <div className="code-bottom">
             {resolved}
             {codeLive}
@@ -1182,6 +1184,7 @@ export default function CodeEditor({ file }: { file: string }) {
             </ControlRail>
           )}
         </div>
+        <UpdateCard />
         <div ref={bottom} className="code-bottom">
           {resolved}
           {manualEditing && (

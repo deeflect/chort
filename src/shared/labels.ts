@@ -18,6 +18,7 @@ export function label(op: Operation, doc: Doc): string {
     case 'setDepth': return 'Edited 3D depth';
     case 'setVideo': return 'Edited video';
     case 'setShader': return 'Edited shader';
+    case 'setMotion': return 'Edited motion';
     case 'renameNodes': return `Renamed ${op.args.ids.length} layer${op.args.ids.length === 1 ? '' : 's'}`;
     case 'setComponentProperty': return op.args.name ? `Defined property ${op.args.name}` : 'Removed component property';
     case 'createComponent': return `Created component ${doc.nodes[op.args.id]?.name ?? op.args.id}`;

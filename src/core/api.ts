@@ -12,7 +12,7 @@ import { parseOperation } from './doc/parse.ts';
 import { buildHandoff, captureReference, handoffAssetReader, writeHandoff, type DocCapturer } from './handoff.ts';
 import { createFiles } from './workspace/files.ts';
 import { createOpenDocuments } from './workspace/open.ts';
-import type { ExportFormat } from './export.ts';
+import { isVideo, type ExportFormat } from './export.ts';
 import type { createImporter } from './import.ts';
 import { parsePaperExport } from './migrate-paper.ts';
 import { parseCssTokens } from './sync.ts';
@@ -23,6 +23,7 @@ import type { SystemInfo } from '../shared/api.ts';
 import { getJsx } from '../shared/jsx.ts';
 import { bindTokens } from '../shared/system.ts';
 import { defaultLayer, makeShader, shaderLayers } from '../shared/shader.ts';
+import { videoSeconds } from '../shared/motion.ts';
 import type { Actor, Doc } from '../shared/types.ts';
 import type { Operation } from '../shared/ops.ts';
 import { firstPage } from '../shared/pages.ts';
@@ -248,7 +249,8 @@ export function createApi(deps: Deps) {
       }
       case 'export': {
         if (!deps.exporter) throw Error('Export unavailable');
-        const format = str('format'); const scale = Number(a.scale ?? 1); const seconds = Number(a.seconds ?? 5);
+        const format = str('format'); const scale = Number(a.scale ?? 1);
+        const seconds = Number(a.seconds ?? (isVideo(format) ? videoSeconds((await deps.open.get(str('file'))).store.snapshot(), str('nodeId')) : 5));
         if (!['png', 'jpg', 'webp', 'pdf', 'svg', 'mp4', 'webm'].includes(format) || !Number.isFinite(scale) || scale <= 0 || scale > 4 || !Number.isFinite(seconds)) throw Error('Invalid export options');
         const opts = (typeof a.state === 'string' || typeof a.theme === 'string') ? { ...(typeof a.state === 'string' ? { state: a.state } : {}), ...(typeof a.theme === 'string' ? { theme: a.theme } : {}) } : undefined;
         const result = await deps.exporter.render(str('file'), str('nodeId'), format as ExportFormat, scale, seconds, opts);

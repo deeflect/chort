@@ -5,7 +5,7 @@ export type DisabledStyle = [property: string, value: string, layerIndex?: numbe
 export type Node = {
   id: NodeId; type: 'frame' | 'text' | 'svg' | 'image' | 'video'; name: string;
   parent: string; order: string; styles: Style[]; off?: DisabledStyle[];
-  tag?: string; text?: string; svg?: string; src?: string; depthSrc?: string; alt?: string; inputType?: string; placeholder?: string; video?: VideoFlags; shader?: Shader; exports?: { format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg' | 'mp4' | 'webm' | 'handoff'; scale: string; seconds?: number }[];
+  tag?: string; text?: string; svg?: string; src?: string; depthSrc?: string; alt?: string; inputType?: string; placeholder?: string; video?: VideoFlags; shader?: Shader; motion?: Motion[]; exports?: { format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg' | 'mp4' | 'webm' | 'handoff'; scale: string; seconds?: number }[];
   layoutSet?: string;
   locked?: boolean; // editor-only: not selectable or draggable on the canvas, never CSS
   note?: string; // developer note: plain text handoff intent, never rendered
@@ -19,6 +19,10 @@ export type Node = {
 export type Guide = { axis: 'x' | 'y'; at: number }; // x: a vertical line at that x; y: a horizontal one; whole px
 export type LayoutGrid = { kind: 'columns' | 'rows'; count: number; gutter: number; margin: number } | { kind: 'grid'; size: number };
 export type VideoFlags = { loop?: boolean; muted?: boolean; autoplay?: boolean }; // video nodes only
+export type MotionEffect = 'fade' | 'rise' | 'slide' | 'grow' | 'drift' | 'draw' | 'hue' | 'control';
+export type MotionEase = 'smooth' | 'out' | 'in' | 'linear' | 'overshoot';
+// One bar in time (src/shared/motion.ts). control and from: a numeric shader control and the value it starts at; every move ends on the authored design.
+export type Motion = { effect: MotionEffect; control?: string; from?: number; start: number; duration: number; ease: MotionEase };
 export type ShaderLegacyKind = 'mesh' | 'grain' | 'waves' | 'dots';
 export type ShaderPresetKind =
   | ShaderLegacyKind

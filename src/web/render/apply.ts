@@ -2,6 +2,7 @@ import type { Doc, Node, Patch, Shader } from '../../shared/types.ts';
 import type { MountOptions, ShaderCompileIssue, ShaderPointer } from '../../shared/worker.ts';
 import { safeCssValue, safeInline, safeSvg } from '../worker/normalize.ts';
 import { themeDeclarations } from '../../shared/tokens.ts';
+import { MotionPlayer } from './motion.ts';
 import { ShaderPainter } from './shaders.ts';
 import { shownState, stateStyles } from '../../shared/states.ts';
 
@@ -13,6 +14,7 @@ export class Renderer {
   private assetPrefix = '';
   private editor = false;
   private shaders = new ShaderPainter();
+  private motion = new MotionPlayer();
   private preview: { root: string; name?: string } | null = null;
   private themePreview: { root: string; name?: string } | null = null;
   private kids = new Map<string, Set<string>>(); // parent id -> child ids, kept in step with this.doc
@@ -52,7 +54,10 @@ export class Renderer {
 
   // Keeps the shared WebGL context and compiled programs for the next mount; dispose() releases them.
   clear(): void {
+    this.motion.clear();
     this.shaders.clear();
+    for (const id of this.hosts.keys()) this.unloadVideos(this.elements.get(id)!);
+    for (const host of this.hosts.values()) host.remove();
     this.elements.clear();
     this.hosts.clear();
     this.measuredHeights.clear();
@@ -170,8 +175,33 @@ export class Renderer {
     return [...this.kids.get(id) ?? []].map(child => this.doc.nodes[child]).sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
   }
   setFontFaces(css: string): void { if (this.fontStyle.textContent !== css) this.fontStyle.textContent = css; }
-  // A number freezes every shader at that time and draws now (exports); null returns to live time.
-  setTime(seconds: number | null): void { this.shaders.setTime(seconds); }
+  // A number freezes every shader and move at that time and draws now (exports); null returns to live time and the design at rest.
+  // root limits the moves to one board; draw: false leaves the drawing to drawShaders.
+  setTime(seconds: number | null, root?: string, draw?: boolean): void {
+    if (seconds !== null && draw === false) { this.shaders.setTime(seconds, false); this.setMotion(seconds, root); return; }
+    this.setMotion(seconds, root);
+    this.shaders.setTime(seconds, draw);
+  }
+  // Shows the moves under one board (or everywhere) at a time without changing the document; null puts them back to rest.
+  // Anything still moving outside that board goes back to rest too, such as a layer dragged off it.
+  setMotion(seconds: number | null, root?: string): void {
+    for (const [id, el] of this.elements) {
+      const node = this.doc.nodes[id];
+      if (seconds !== null && node?.motion && (root === undefined || this.within(id, root))) {
+        this.motion.seek(node, el, seconds);
+        const shader = this.motion.shader(node);
+        if (shader) this.shaders.play(id, shader);
+      } else this.rest(id);
+    }
+  }
+  private rest(id: string): void {
+    const shader = this.doc.nodes[id]?.shader;
+    if (this.motion.drop(id) && shader) this.shaders.play(id, shader);
+  }
+  private within(id: string, root: string): boolean {
+    for (let at: string | undefined = id; at; at = this.doc.nodes[at]?.parent) if (at === root) return true;
+    return false;
+  }
   setPointer(pointer: ShaderPointer | null): void { this.shaders.setPointer(pointer); }
   compileShaders(shaders: Shader[]): ShaderCompileIssue[] {
     const issues: ShaderCompileIssue[] = [];
@@ -359,8 +389,9 @@ export class Renderer {
         mediaEl = video;
       }
     }
-    if (node.type === 'frame') this.shaders.sync(node.id, el, node.shader);
-    else if (node.type === 'image' || node.type === 'video') this.shaders.sync(node.id, el, node.shader, mediaEl, depthUrl || null);
+    const shader = this.motion.shader(node) ?? node.shader; // an edit while it plays keeps the moving controls where they are
+    if (node.type === 'frame') this.shaders.sync(node.id, el, shader);
+    else if (node.type === 'image' || node.type === 'video') this.shaders.sync(node.id, el, shader, mediaEl, depthUrl || null);
   }
 
   private assetUrl(src: string): string {
@@ -386,10 +417,15 @@ export class Renderer {
       let el = this.elements.get(node.id);
       const fresh = !el;
       if (!el) el = this.makeElement(node);
+      else if (el.parentNode && el.parentNode !== parent) for (const moved of [el, ...el.querySelectorAll<HTMLElement>('[data-node-id]')]) this.rest(moved.dataset.nodeId!);
       if (parent.children[index + first] !== el) parent.insertBefore(el, parent.children[index + first] ?? null);
       // An existing child's own children changed only if the patch touched it, and then apply() reconciles it directly.
       if (fresh) this.reconcile(node.id);
     });
+  }
+
+  private unloadVideos(el: HTMLElement): void {
+    for (const video of [el, ...el.querySelectorAll('video')]) if (video instanceof HTMLVideoElement) { video.pause(); video.removeAttribute('src'); video.load(); }
   }
 
   private remove(id: string): void {
@@ -401,8 +437,9 @@ export class Renderer {
       } else this.measuredHeights.delete(id);
     }
     if (el) {
-      for (const video of [el, ...el.querySelectorAll('video')]) if (video instanceof HTMLVideoElement) { video.pause(); video.removeAttribute('src'); video.load(); }
-      for (const child of Array.from(el.querySelectorAll('[data-node-id]'))) { this.elements.delete((child as HTMLElement).dataset.nodeId!); this.shaders.drop((child as HTMLElement).dataset.nodeId!); }
+      this.unloadVideos(el);
+      for (const child of Array.from(el.querySelectorAll('[data-node-id]'))) { this.elements.delete((child as HTMLElement).dataset.nodeId!); this.motion.drop((child as HTMLElement).dataset.nodeId!); this.shaders.drop((child as HTMLElement).dataset.nodeId!); }
+      this.motion.drop(id);
       this.shaders.drop(id);
       el.remove();
       this.elements.delete(id);

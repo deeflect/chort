@@ -12,6 +12,7 @@ import { useModeMotion } from '../ui/motion.ts';
 import { LiveStatus, PagesPill, ReviewActions, ReviewPanel, type ReviewPane } from './Review.tsx';
 import { pageColor } from './live.ts';
 import { Canvas } from './Canvas.tsx';
+import { stopMotion } from './Motion.tsx';
 import { FileChip, LeftPanel } from './LeftPanel.tsx';
 import { defaultKind, takeExploration, type HandoffIntent } from './handoff.ts';
 import { SendToCodeDialog } from './SendToCodeDialog.tsx';
@@ -19,6 +20,7 @@ import { Comments } from './right/Comments.tsx';
 import { History } from './right/History.tsx';
 import { Styles } from './right/Styles.tsx';
 import { jumpToNode, revealUi, setPage, showTab, useBare, useEditor, useOpenCount, type Tab } from './state.ts';
+import { UpdateCard } from '../ui/updates/UpdateCard.tsx';
 import './Editor.css';
 
 // Fit room: 48 at the sides, clear of the top pills (rail 20 + 12 + 36 + 8) plus the artboard label, and of the dock.
@@ -132,6 +134,8 @@ export function Editor({ file }: { file: string }) {
     if (target.page) setPage(target.page);
     else setEditLeft(true);
   }, [file]);
+  // Leaving a file, or the editor, ends its play before the next file mounts.
+  useEffect(() => stopMotion, [file]);
   useEffect(() => {
     if (!doc) return;
     const nodeId = takeExploration(file);
@@ -202,6 +206,7 @@ export function Editor({ file }: { file: string }) {
         {!right && <RightPill open={openRight} />}
         {rightOver && <RightPanel over />}
       </>}
+      {!bare && <UpdateCard />}
       {!bare && leftOver && <LeftPanel create={create} over onCollapse={() => setLeft(false)} rename={rename?.file === file ? rename : undefined} />}
     </div>
     {!bare && manualEditing && right && mid && <RightPanel over={false} />}
