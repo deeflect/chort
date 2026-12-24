@@ -1,30 +1,30 @@
 {
-  "version": "0.2.4",
+  "version": "0.2.5",
   "date": "2026-12-24",
-  "title": "Link React apps that use shared folders",
-  "summary": "Code projects can now link a React app that imports local packages from outside its own folder. Agents can set up the link from the terminal.",
-  "headline": "Link React apps that use shared folders",
+  "title": "Anonymous usage and crash counts",
+  "summary": "chort now counts anonymous usage and crashes by default so we can see where it breaks, with opt-out controls on first run, on update, and in Settings.",
+  "headline": "Anonymous usage and crash counts, with opt-out",
   "highlights": [
     {
-      "icon": "code",
-      "title": "Shared folders",
-      "text": "Boards run your app’s real source"
+      "icon": "light",
+      "title": "Opt out on first run",
+      "text": "Switch and What’s shared on welcome"
     },
     {
       "icon": "code",
-      "title": "Agent linking",
-      "text": "Set up from the terminal"
+      "title": "Counts only",
+      "text": "Closed categories, never files or paths"
     },
     {
       "icon": "light",
-      "title": "System issues",
-      "text": "Clearer dot and tooltip"
+      "title": "Quiet update notice",
+      "text": "Nothing leaves until you decide"
     }
   ],
   "items": [
-    "Code projects can now link a React app that imports local packages from outside its own folder, such as packages/core in a monorepo. Boards show the app’s real source and update as you edit it.",
-    "Your agent can set up the link. In the terminal, chort code trust and chort code link connect the app and approve the shared folders it imports, without asking you. The link command prints every folder it approved. Astro projects still need your approval in the window.",
-    "Shared folder access follows the folder you approved. If a folder is moved or replaced, chort stops loading it. Changing the approval stops the running preview.",
-    "The orange dot beside System no longer touches the count. Its tooltip says how many design system issues to review."
+    "Anonymous usage and crash counts are on by default so we can see what gets used and where chort breaks. The welcome screen includes an opt-out switch and a What’s shared popover with a Read the code link. Turning it off sends nothing.",
+    "Existing installs updating from 0.2.4 see a quiet corner notice with Opt out, What’s shared, and Got it. Nothing is sent until you decide.",
+    "Settings → General adds a Privacy toggle with What’s shared. chort also honors DO_NOT_TRACK=1 and CHORT_TELEMETRY=0.",
+    "Only counts, closed error categories, app and OS versions, and a random install ID are sent. Never sent: files, designs, prompts, paths, error messages, stack traces, emails, or stored IP addresses."
   ]
 }

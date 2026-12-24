@@ -19,6 +19,8 @@ import { parseCssTokens } from './sync.ts';
 import { importFromDoc, TEMPLATE_IDS, type TemplateId } from './templates.ts';
 import { chrome } from './worker/browser.ts';
 import { recentLogs, sendReport } from './report.ts';
+import type { Telemetry } from './telemetry.ts';
+import { validateClientEvent } from '../shared/telemetry.ts';
 import type { SystemInfo } from '../shared/api.ts';
 import { getJsx } from '../shared/jsx.ts';
 import { bindTokens } from '../shared/system.ts';
@@ -35,7 +37,7 @@ import { isCodePath } from '../shared/document-path.ts';
 import { stripDocumentSuffix } from '../shared/document-path.ts';
 const humanActor: Actor = { kind: 'human', id: 'local', name: 'You' };
 type Sanitizer = (file: string, items: { id: string; text?: string; svg?: string }[]) => Promise<Record<string, { text?: string; svg?: string }>>;
-type Deps = { workers?: Pick<ReturnType<typeof import('./worker/bridge.ts').createWorkerManager>, 'get'>; code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: Pick<ReturnType<typeof import('./fonts.ts').createFonts>, 'list' | 'info'>; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets>; depthModels?: ReturnType<typeof createDepthModels>; turns?: Pick<ReturnType<typeof createTurns>, 'noteCommit'> };
+type Deps = { workers?: Pick<ReturnType<typeof import('./worker/bridge.ts').createWorkerManager>, 'get'>; code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; telemetry?: Telemetry; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: Pick<ReturnType<typeof import('./fonts.ts').createFonts>, 'list' | 'info'>; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets>; depthModels?: ReturnType<typeof createDepthModels>; turns?: Pick<ReturnType<typeof createTurns>, 'noteCommit'> };
 
 export function createApi(deps: Deps) {
   const mcpUrl = `http://127.0.0.1:${deps.port}/mcp`;
@@ -54,6 +56,20 @@ export function createApi(deps: Deps) {
     const agentUrl = a.profile === 'code' ? mcpUrl + '?profile=code' : mcpUrl;
     switch (method) {
       case 'info.get': return { body: { version: deps.version ?? '0.0.0', system: deps.system, browser: chrome(), workspace: { id: 'local', name: basename(resolve(deps.root)), path: resolve(deps.root) }, port: deps.port, mcpUrl: agentUrl, clients: deps.agents.connect(agentUrl), apps: deps.agents.apps(agentUrl) } };
+      case 'telemetry.get': return { body: deps.telemetry ? deps.telemetry.state() : { enabled: false, decided: true, lockedByEnv: false } };
+      case 'telemetry.set': {
+        if (typeof a.enabled !== 'boolean') throw Error('Expected boolean enabled');
+        return { body: deps.telemetry ? await deps.telemetry.setEnabled(a.enabled) : { enabled: false, decided: true, lockedByEnv: false } };
+      }
+      case 'telemetry.decide': {
+        if (typeof a.enabled !== 'boolean') throw Error('Expected boolean enabled');
+        return { body: deps.telemetry ? await deps.telemetry.decide(a.enabled) : { enabled: false, decided: true, lockedByEnv: false } };
+      }
+      case 'telemetry.track': {
+        const parsed = validateClientEvent(a);
+        deps.telemetry?.track(parsed.event, parsed.props);
+        return { body: { ok: true } };
+      }
       case 'report.logs': return { body: { text: recentLogs() } };
       case 'report.send': if (!deps.system) throw Error('Reports unavailable'); return { body: await sendReport(a, deps.system, recentLogs()) };
       case 'files.list': return { body: await deps.files.list() };

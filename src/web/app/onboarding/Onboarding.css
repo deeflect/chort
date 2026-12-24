@@ -1,25 +1,24 @@
-/* First run, Paper boards B2–B4 (1440×900): 40px title bar, centred stage, 72px step dots. */
+/* First run, Paper boards B2–B4 (1440×900). */
 .onboarding {
   position: fixed; inset: 0; z-index: var(--z-popover); display: flex; flex-direction: column;
   background: var(--color-canvas); animation: glyph-in var(--duration-fade) var(--ease);
 }
-.onb-titlebar { display: flex; align-items: center; justify-content: flex-end; flex: none; height: var(--container-float); padding: 0 var(--spacing-1) 0 var(--window-controls); } /* 4 + the skip button's 8 puts its label on the 12 chrome inset */
+.onb-titlebar { display: flex; align-items: center; justify-content: flex-end; flex: none; height: var(--container-float); padding: 0 var(--spacing-1) 0 var(--window-controls); }
 .is-desktop .onb-titlebar { -webkit-app-region: drag; }
 .is-desktop .onboarding button { -webkit-app-region: no-drag; }
 .button-quiet.onb-skip { padding: 0 var(--spacing-2); background: none; box-shadow: none; color: var(--color-fg-2); --hover: var(--color-surface); }
 
 .onb-stage { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: var(--spacing-8); flex: 1; min-height: 0; padding: 0 var(--spacing-8); overflow: auto; }
 .onb-glyph { display: flex; }
-.onb-glyph .glyph { color: var(--color-mark); } /* the brand mark in red on every onboarding step */
+.onb-glyph .glyph { color: var(--color-mark); }
 .onb-copy { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-3); width: min(480px, 100%); text-align: center; }
 .onb-copy h1 { margin: 0; font-size: var(--text-display); line-height: var(--leading-display); letter-spacing: -0.02em; font-weight: var(--font-weight-medium); color: var(--color-fg); }
 .onb-copy p { margin: 0; font-size: var(--text-lead); line-height: var(--leading-lead); color: var(--color-fg-2); }
 
-.button-primary.onb-next { height: var(--container-float); padding: 0 var(--spacing-3) 0 var(--spacing-4); border-radius: var(--radius-pill); } /* 40-high pill; the trailing arrow takes the shorter inset */
+.button-primary.onb-next { height: var(--container-float); padding: 0 var(--spacing-3) 0 var(--spacing-4); border-radius: var(--radius-pill); }
 .onb-next > span { display: inline-flex; align-items: center; gap: var(--spacing-2); }
 
 .onb-card { display: flex; flex-direction: column; width: min(480px, 100%); padding: var(--spacing-1) 0; border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-line); }
-/* Home's row columns: glyph centred 24 in, label from 40. */
 .onb-row { position: relative; display: flex; align-items: center; gap: var(--spacing-2); flex: none; height: 52px; padding: 0 var(--spacing-3) 0 var(--spacing-4); } /* Paper's 52px row */
 .onb-row + .onb-row { margin-top: var(--line-width); }
 .onb-row + .onb-row::before { content: ''; position: absolute; top: calc(-1 * var(--line-width)); left: var(--spacing-4); right: var(--spacing-4); height: var(--line-width); background: var(--color-line); }
@@ -28,11 +27,9 @@
 .onb-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .onb-status { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-control); padding: 0 var(--spacing-2); }
 
-
 .onb-steps { display: flex; align-items: center; justify-content: center; gap: var(--spacing-2); flex: none; height: 72px; } /* Paper's 72px footer */
 .onb-steps span { width: var(--container-dot); height: var(--container-dot); border-radius: var(--radius-pill); background: var(--color-line-strong); transition: width var(--duration-base) var(--ease), background-color var(--duration-base) var(--ease); }
 .onb-steps span.is-current { width: var(--spacing-5); background: var(--color-fg); }
-/* Failed connect, board W4-07: the reason sits in a tooltip so the row keeps its 52px; one button width for Connect, Adding and Retry. */
 .onb-row-alert { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-row); height: var(--container-row); border-radius: var(--radius-md); color: var(--color-danger); }
 .button.onb-connect { justify-content: center; width: 76px; } /* Paper: 76px connect chip */
 .button.onb-connect.is-wide { width: auto; }

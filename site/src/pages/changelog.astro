@@ -50,6 +50,17 @@ const V020_SECTIONS = [
 const RELEASES = [
   { ...latest, id: 'v' + latest.version.replaceAll('.', '-'), status: latest.version === release.version ? 'Latest beta' : 'Preview' },
   {
+    id: 'v0-2-4', version: '0.2.4', status: 'Beta', date: '2026-12-24',
+    title: 'Link React apps that use shared folders',
+    summary: 'Code projects can now link a React app that imports local packages from outside its own folder. Agents can set up the link from the terminal.',
+    items: [
+      'Code projects can now link a React app that imports local packages from outside its own folder, such as packages/core in a monorepo. Boards show the app’s real source and update as you edit it.',
+      'Your agent can set up the link. In the terminal, chort code trust and chort code link connect the app and approve the shared folders it imports, without asking you. The link command prints every folder it approved. Astro projects still need your approval in the window.',
+      'Shared folder access follows the folder you approved. If a folder is moved or replaced, chort stops loading it. Changing the approval stops the running preview.',
+      'The orange dot beside System no longer touches the count. Its tooltip says how many design system issues to review.',
+    ],
+  },
+  {
     id: 'v0-2-3', version: '0.2.3', status: 'Beta', date: '2026-12-23',
     title: 'Motion beta, in-app updates and inspector polish',
     summary: 'Add Motion (Beta) with live presets, board playback, set_motion MCP support, and motion-length video export, move macOS updates into the app, and tighten inspector layout and Motion reliability.',

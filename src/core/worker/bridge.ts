@@ -37,7 +37,7 @@ function stateBoundary(doc: Doc, nodeId: string, state?: string, target?: string
   return at?.id ?? nodeId;
 }
 
-export function createWorkerManager(deps: { baseUrl: string; launch?: typeof launchBrowser; assetPrefix?: (file: string) => string; ensureFonts?: (fonts: { family: string; weight: number }[]) => Promise<string> }) {
+export function createWorkerManager(deps: { baseUrl: string; launch?: typeof launchBrowser; assetPrefix?: (file: string) => string; ensureFonts?: (fonts: { family: string; weight: number }[]) => Promise<string>; onCrash?: (reason: string) => void }) {
   let browserPromise: ReturnType<typeof launchBrowser> | undefined;
   let localFontPromise: Promise<{ family: string; weights: number[]; styles: string[] }[]> | undefined;
   let captureCount = 0;
@@ -68,8 +68,8 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     if (recycling) await recycling;
     const held = browserPromise;
     if (held) {
-      try { const existing = await held; if (existing.connected) return existing; }
-      catch { /* relaunch below */ }
+      try { const existing = await held; if (existing.connected) return existing; deps.onCrash?.('disconnected'); }
+      catch { deps.onCrash?.('launch_failed'); /* relaunch below */ }
       // Another caller waiting on the same dead browser may have relaunched it already.
       if (browserPromise && browserPromise !== held) return browserPromise;
     }

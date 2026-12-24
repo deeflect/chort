@@ -1,0 +1,10 @@
+.tel-notice-slot { position: fixed; right: var(--spacing-4); bottom: var(--spacing-4); z-index: var(--z-overlay); pointer-events: none; transition: opacity var(--duration-fade) var(--ease), translate var(--duration-fade) var(--ease); }
+@starting-style { .tel-notice-slot { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) { @starting-style { .tel-notice-slot { translate: 0 var(--spacing-2); } } }
+.tel-notice { position: relative; display: flex; flex-direction: column; width: min(calc(var(--container-panel) + var(--spacing-8) * 2), calc(100vw - var(--spacing-8))); border-radius: var(--radius-lg); background: var(--color-raised); box-shadow: var(--shadow-panel); pointer-events: auto; }
+.tel-notice-text { display: flex; flex-direction: column; gap: var(--spacing-1); padding: var(--spacing-4) var(--spacing-4) var(--spacing-3); }
+.tel-notice-title { font-size: var(--text-title); line-height: var(--leading-ui); font-weight: var(--font-weight-medium); color: var(--color-fg); }
+.tel-notice-desc { margin: 0; font-size: var(--text-meta); line-height: var(--leading-meta); color: var(--color-fg-2); }
+.tel-notice-error { font-size: var(--text-meta); line-height: var(--leading-meta); color: var(--color-danger); }
+.tel-notice-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-2); padding: 0 var(--spacing-3) var(--spacing-3); }
+.tel-notice-buttons { display: flex; align-items: center; gap: var(--spacing-2); }

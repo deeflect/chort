@@ -1,6 +1,7 @@
 import type { CodeMethods } from './code.ts';
 import type { Doc, FileInfo, HistoryRow, Turn } from './types.ts';
 import type { NewNode } from './ops.ts';
+import type { TelemetryEventName, TelemetryProps, TelemetryState } from './telemetry.ts';
 
 // Bug reports (Paper B10/B11): the core adds system info and, if asked, its own recent logs, then posts to the chort.design Worker.
 export type SystemInfo = { version: string; commit: string; os: string; arch: string };
@@ -8,6 +9,10 @@ export type ReportInput = { text: string; email?: string; logs: boolean; screens
 
 export type ApiMethods = CodeMethods & {
   'info.get': { params: { profile?: 'code' }; result: { version: string; system: SystemInfo; browser: { found: boolean; name?: string }; workspace: { id: 'local'; name: string; path: string }; port: number; defaultPort?: number; mcpUrl: string; clients: { id: string; name: string; command: string; found: boolean }[]; apps: { id: string; name: string; file: string; config: string; link?: string; codeConfig?: string; codeLink?: string; setup?: boolean; found: boolean }[] } };
+  'telemetry.get': { params: Record<string, never>; result: TelemetryState };
+  'telemetry.set': { params: { enabled: boolean }; result: TelemetryState };
+  'telemetry.decide': { params: { enabled: boolean }; result: TelemetryState };
+  'telemetry.track': { params: { event: TelemetryEventName; props?: TelemetryProps }; result: { ok: true } };
   'report.logs': { params: Record<string, never>; result: { text: string } };
   'report.send': { params: ReportInput; result: { ref: string } };
   'files.list': { params: Record<string, never>; result: FileInfo[] };

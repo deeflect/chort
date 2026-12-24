@@ -33,6 +33,17 @@ import { createImporter } from './import.ts';
 import { firstPage } from '../shared/pages.ts';
 import { appRoot } from './root.ts';
 import { captureLogs, systemInfo } from './report.ts';
+import { createTelemetry } from './telemetry.ts';
+import { chrome } from './worker/browser.ts';
+import {
+  clampInt,
+  classifyErrorKind,
+  normalizeApiMethod,
+  normalizeBrowserName,
+  normalizeClientId,
+  normalizeExportFormat,
+  normalizeTemplate,
+} from '../shared/telemetry.ts';
 
 export async function createApplication(options: { workspace: string; port: number; root?: string; browserPort?: number; browserOrigin?: string; dev?: boolean; now?: () => number }) {
   const { workspace, port: fixedPort } = options;
@@ -42,6 +53,8 @@ export async function createApplication(options: { workspace: string; port: numb
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   const version = String(pkg.version);
   const system = systemInfo(root, pkg);
+  const mode = process.env.CHORT_TELEMETRY_MODE === 'desktop' ? 'desktop' : 'cli';
+  const telemetry = createTelemetry({ system, dev: options.dev, now: options.now });
   await mkdir(workspace, { recursive: true });
   const workspaceRoot = await realpath(workspace);
   const metadata = await upgradeWorkspaceMetadata(workspace);
@@ -55,7 +68,7 @@ export async function createApplication(options: { workspace: string; port: numb
   let workers: ReturnType<typeof createWorkerManager>;
   const fonts = createFonts({ root: workspace, metadata, localFonts: () => workers.localFonts() });
   const icons = createIcons({ root: workspace, metadata });
-  workers = createWorkerManager({ baseUrl: `http://127.0.0.1:${fixedPort}`, assetPrefix: file => `/files/${encodeURIComponent(file)}/assets/`, ensureFonts: async found => {
+  workers = createWorkerManager({ baseUrl: `http://127.0.0.1:${fixedPort}`, assetPrefix: file => `/files/${encodeURIComponent(file)}/assets/`, onCrash: reason => telemetry.track('worker_crash', { reason }), ensureFonts: async found => {
     const generic = new Set(['arial', 'helvetica', 'times new roman', 'serif', 'sans-serif', 'monospace', 'system-ui', 'ui-sans-serif', 'ui-serif', 'ui-monospace']);
     const families = new Map<string, Set<number>>();
     for (const { family, weight } of found) if (!generic.has(family.toLowerCase())) {
@@ -98,16 +111,89 @@ export async function createApplication(options: { workspace: string; port: numb
     emitSelection: event => events.emit('codeSelection', event),
     emitEdit: event => events.emit('codeEdit', event),
   });
-  const rawApi = createApi({ workers, code, events, root: workspace, assets, depthModels, port: fixedPort, version, system, files, open, agents, turns, fonts, exporter, importer, sanitize, captureDoc: workers.captureDoc });
+  const rawApi = createApi({ workers, code, events, telemetry, root: workspace, assets, depthModels, port: fixedPort, version, system, files, open, agents, turns, fonts, exporter, importer, sanitize, captureDoc: workers.captureDoc });
+  const CODE_TRACKED = new Set(['setup-inspect', 'setup-open', 'link', 'trust', 'project-mode', 'preview', 'check', 'finish']);
+  const IMPORT_KIND: Record<string, string> = { 'files.importPaper': 'paper', 'nodes.import': 'html', 'nodes.snapshot': 'url_snapshot', 'tokens.importCss': 'css_tokens', 'files.importFrom': 'from_doc' };
   const api: typeof rawApi = async (method, args, signal) => {
-    const result = await rawApi(method, args, signal);
-    if (method === 'info.get' && result.body && typeof result.body === 'object') {
-      return { ...result, body: { ...result.body, port: fixedPort, defaultPort: DEFAULT_PORT } };
+    const t0 = Date.now();
+    const a = (args && typeof args === 'object' && !Array.isArray(args)) ? args as Record<string, unknown> : {};
+    if (!method.startsWith('telemetry.')) telemetry.recordApiCall();
+    try {
+      const result = await rawApi(method, args, signal);
+      const ms = clampInt(Date.now() - t0, 0, 3_600_000);
+      const body = result.body as Record<string, unknown> | undefined;
+      if (method === 'agents.connect' && body && typeof body.outcome === 'string') {
+        telemetry.track('agent_connect', { client_id: normalizeClientId(a.id), profile: a.profile === 'code' ? 'code' : 'default', outcome: body.outcome });
+      } else if (method === 'files.create') {
+        telemetry.track('file_created', { kind: 'draft', template: normalizeTemplate(a.template ?? 'blank') });
+      } else if (method === 'code/create') {
+        telemetry.track('file_created', { kind: 'code', template: 'code' });
+      } else if (method in IMPORT_KIND && !(method === 'files.importFrom' && a.preview === true)) {
+        telemetry.track('import_used', { kind: IMPORT_KIND[method], ok: true, duration_ms: ms });
+      } else if (method === 'export') {
+        const scale = typeof a.scale === 'number' && Number.isInteger(a.scale) && a.scale >= 1 && a.scale <= 4 ? a.scale : undefined;
+        telemetry.track('export_used', { format: normalizeExportFormat(a.format), ok: true, duration_ms: ms, ...(scale ? { scale } : {}) });
+      } else if (method === 'export.handoff') {
+        telemetry.track('export_used', { format: 'handoff', ok: true, duration_ms: ms });
+      } else if (method === 'nodes.check') {
+        const issues = clampInt(Array.isArray(body?.issues) ? body.issues.length : 0, 0, 10_000);
+        telemetry.track('design_check', { mobile: a.mobile === true, issue_count: issues, ok: true });
+      } else if (method.startsWith('code/') && CODE_TRACKED.has(method.slice(5))) {
+        const action = method.slice(5).replace(/-/g, '_');
+        telemetry.track('code_action', { action, ok: true, duration_ms: ms });
+      } else if (method === 'history.diff') {
+        telemetry.trackFeatureOnce('history_diff');
+      } else if (method === 'depth.prepare' || method === 'depth.save') {
+        telemetry.trackFeatureOnce('depth');
+      } else if (method === 'report.send') {
+        telemetry.track('feature_used', { feature: 'report_sent' });
+      }
+      if (method === 'info.get' && result.body && typeof result.body === 'object') {
+        return { ...result, body: { ...result.body, port: fixedPort, defaultPort: DEFAULT_PORT } };
+      }
+      return result;
+    } catch (error) {
+      if (!signal?.aborted && method !== 'wait' && telemetry.state().enabled) {
+        const ms = clampInt(Date.now() - t0, 0, 3_600_000);
+        const errorKind = classifyErrorKind(error);
+        if (method in IMPORT_KIND) telemetry.track('import_used', { kind: IMPORT_KIND[method], ok: false, duration_ms: ms, error_kind: errorKind });
+        else if (method === 'export') telemetry.track('export_used', { format: normalizeExportFormat(a.format), ok: false, duration_ms: ms, error_kind: errorKind });
+        else if (method === 'export.handoff') telemetry.track('export_used', { format: 'handoff', ok: false, duration_ms: ms, error_kind: errorKind });
+        else if (method === 'nodes.check') telemetry.track('design_check', { mobile: a.mobile === true, issue_count: 0, ok: false });
+        else if (method.startsWith('code/') && CODE_TRACKED.has(method.slice(5))) telemetry.track('code_action', { action: method.slice(5).replace(/-/g, '_'), ok: false, duration_ms: ms, error_kind: errorKind });
+        if (!method.startsWith('telemetry.')) telemetry.track('api_error', { method: normalizeApiMethod(method), error_kind: errorKind });
+      }
+      throw error;
     }
-    return result;
   };
   const registry = createToolRegistry({ files, open, focus, turns, agents, workers, assets, depthModels, fonts, icons, exporter, appRoot: root, system, codeOpen: file => code.isRunning(file) });
-  const mcp = createMcp({ registry, code, agents, turns, files, version, openCode: async (file, by) => { await state.update(s => { s.opened[file] = new Date().toISOString(); }); events.emit('opened', { file, by }); } });
+  const mcp = createMcp({ registry, code, agents, turns, files, telemetry, version, openCode: async (file, by) => { await state.update(s => { s.opened[file] = new Date().toISOString(); }); events.emit('opened', { file, by }); } });
+  events.on('saveError', ({ state: errState }) => {
+    if (errState) telemetry.track('save_error', { conflict: errState.conflict, error_kind: errState.conflict ? 'ConflictError' : 'Error' });
+  });
+  events.on('opened', ({ file, by }) => {
+    telemetry.track('file_opened', { kind: isCodePath(file) ? 'code' : 'draft', by: by === 'editor' ? 'editor' : 'agent' });
+  });
+  events.on('codeComment', ({ kind }) => {
+    telemetry.track('comment_activity', { surface: 'code', action: kind === 'comment' ? 'created' : 'reply' });
+  });
+  events.on('codeEdit', () => { telemetry.recordCommit(); });
+  events.on('commit', ({ commit }) => {
+    telemetry.recordCommit();
+    for (const patch of commit.patches) {
+      if (patch.path[0] === 'comments' && patch.op === 'add') {
+        telemetry.track('comment_activity', { surface: 'draft', action: patch.path.length === 2 ? 'created' : 'reply' });
+        break;
+      }
+      if (patch.path[0] === 'comments' && patch.path[2] === 'status' && patch.value === 'resolved') {
+        telemetry.track('comment_activity', { surface: 'draft', action: 'resolved' });
+        break;
+      }
+      if (patch.path[0] === 'nodes' && patch.path[2] === 'shader' && patch.value) telemetry.trackFeatureOnce('shader');
+      if (patch.path[0] === 'nodes' && patch.path[2] === 'motion' && patch.value) telemetry.trackFeatureOnce('motion');
+      if (patch.path[0] === 'nodes' && patch.path[2] === 'component' && patch.value) telemetry.trackFeatureOnce('component');
+    }
+  });
   const bytes = {
     frameOrigins: code.runtime.origins,
     thumb: async (id: string, board?: string) => {
@@ -142,9 +228,11 @@ export async function createApplication(options: { workspace: string; port: numb
     await open.close(); await code.close();
     await Promise.all(sockets.map(socket => socket.close()));
     await agents.flush(); await state.flush(); await workers.close(); await vite?.close();
+    await telemetry.close();
     await Promise.all(servers.map(server => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); })));
   }
   let listening = fixedPort;
+  await telemetry.init();
   try {
     const fixed = await createHttp({ port: fixedPort, root, vite, api, mcp, browserOrigin, ...bytes });
     servers.push(fixed);
@@ -156,12 +244,25 @@ export async function createApplication(options: { workspace: string; port: numb
       sockets.push(createSocket({ server: browser, open, events, turns, focus, guard: headers => guard({ headers }, port, browserOrigin) }));
     }
   } catch (error) {
+    telemetry.dispose();
     await close();
     if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new Error(`chort port ${listening} is already in use`);
     throw error;
   }
   events.emit('files', {});
-  return { workspace, port: fixedPort, defaultPort: DEFAULT_PORT, events, state, files, open, turns, agents, focus, api, registry, workers, assets, fonts, exporter, thumbs, close };
+  void files.list().then(list => {
+    const browser = chrome();
+    const seenAgents = agents.list().filter(a => normalizeClientId(a.id) !== 'agent');
+    telemetry.track('app_start', {
+      mode,
+      browser_found: browser.found,
+      browser_name: normalizeBrowserName(browser.name),
+      draft_files: clampInt(list.filter(f => !f.archived && f.kind !== 'code').length, 0, 10_000),
+      code_files: clampInt(list.filter(f => !f.archived && f.kind === 'code').length, 0, 10_000),
+      connected_agents_count: clampInt(seenAgents.length, 0, 20),
+    });
+  }).catch(() => {});
+  return { workspace, port: fixedPort, defaultPort: DEFAULT_PORT, events, state, files, open, turns, agents, focus, api, registry, workers, assets, fonts, exporter, thumbs, telemetry, close };
 }
 
 export { parseWorkspaceLock };

@@ -1,0 +1,5 @@
+.onb-privacy { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--spacing-3); flex: none; padding: 0 var(--spacing-4); }
+.onb-privacy-toggle { display: flex; align-items: center; gap: var(--spacing-2); }
+.onb-privacy-label { color: var(--color-fg-2); }
+.onb-privacy-note { font-size: var(--text-meta); line-height: var(--leading-meta); color: var(--color-fg-3); }
+.onb-privacy-error { width: 100%; text-align: center; font-size: var(--text-meta); line-height: var(--leading-meta); color: var(--color-danger); }

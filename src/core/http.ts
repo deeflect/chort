@@ -7,6 +7,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { appRoot } from './root.ts';
 import { MAX_MESSAGE_BYTES } from '../shared/config.ts';
+import { TELEMETRY_MAX_BODY } from '../shared/telemetry.ts';
 import { assetLimit, isSupportedMediaMime } from './assets.ts';
 import { MCP_PATHS } from './agents.ts';
 import { errorText } from './tools/contract.ts';
@@ -119,10 +120,11 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
       void (async () => {
         try {
           const method = decodeURIComponent(req.url!.slice(5));
-          // Starts another program: only the app's own page may ask, so a missing Origin (curl, other local tools) is refused too.
-          if (method === 'agents.connect' && req.headers.origin === undefined) { res.writeHead(403); res.end('Forbidden'); return; }
+          // Starts another program or modifies/submits telemetry: only the app's own page may ask, so a missing Origin (curl, other local tools) is refused too.
+          if ((method === 'agents.connect' || method === 'telemetry.set' || method === 'telemetry.decide' || method === 'telemetry.track') && req.headers.origin === undefined) { res.writeHead(403); res.end('Forbidden'); return; }
+          const maxBytes = method.startsWith('telemetry.') ? TELEMETRY_MAX_BODY : MAX_MESSAGE_BYTES;
           const chunks: Buffer[] = []; let size = 0;
-          for await (const chunk of req) { size += chunk.length; if (size > MAX_MESSAGE_BYTES) throw Error('Request too large'); chunks.push(chunk); }
+          for await (const chunk of req) { size += chunk.length; if (size > maxBytes) throw Error('Request too large'); chunks.push(chunk); }
           const args = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           // Running a project's config, Astro preview, or setup-open is granted from the app's own page only, never by a local tool or agent.
           if (req.headers.origin === undefined && (

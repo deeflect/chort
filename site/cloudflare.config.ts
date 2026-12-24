@@ -44,6 +44,21 @@ export default defineConfig({
 					period: 60,
 				},
 			}),
+			TELEMETRY_LIMIT: bindings.rateLimit({
+				namespace: "1003",
+				simple: {
+					limit: 10,
+					period: 60,
+				},
+			}),
+			TELEMETRY_GLOBAL_LIMIT: bindings.rateLimit({
+				namespace: "1004",
+				simple: {
+					limit: 200,
+					period: 60,
+				},
+			}),
+			TELEMETRY_DB: bindings.d1({ name: "chort-telemetry" }),
 			ASSETS: bindings.assets(),
 		},
 	},

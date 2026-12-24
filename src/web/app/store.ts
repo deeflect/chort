@@ -3,6 +3,7 @@ import { WorkspaceClient } from '../client/state.ts';
 import { closeTabsPlan, projectTabs, type CloseTabsKind, type View } from './logic.ts';
 import { isCodePath } from '../../shared/document-path.ts';
 import type { Turn } from '../../shared/types.ts';
+import { track } from './telemetry.tsx';
 
 // One client for the whole app. Its canvas container lives off-DOM until the editor adopts it.
 export const canvas = document.createElement('div');
@@ -53,7 +54,11 @@ function load(): UiState {
 let ui = load();
 const uiListeners = new Set<() => void>();
 export function setUi(next: Partial<UiState>): void {
+  const prevManual = ui.manualEditing;
   ui = { ...ui, ...next };
+  if (next.manualEditing !== undefined && next.manualEditing !== prevManual) {
+    track('feature_used', { feature: next.manualEditing ? 'mode_edit' : 'mode_review' });
+  }
   if (ui.active && !ui.tabs.includes(ui.active)) ui.active = null;
   // Keep the last active editor first in its slot when leaving for Home or another tab.
   if (next.active && ui.active) {

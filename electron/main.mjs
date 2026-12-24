@@ -1,9 +1,9 @@
 // Electron shell: runs the core in a utility process and shows its local page in one window.
 import { app, autoUpdater, BrowserWindow, Menu, dialog, ipcMain, shell, utilityProcess } from 'electron';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, release } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setupUpdates } from './updates.mjs';
@@ -18,6 +18,7 @@ if (!app.isPackaged) { app.setName('chort Dev'); app.setPath('userData', join(ap
 const root = app.isPackaged ? process.resourcesPath : join(here, '..');
 const workspace = (process.env.CHORT_WORKSPACE ?? process.env.AIUI_WORKSPACE) || join(app.getPath('documents'), 'chort');
 const stateFile = () => join(app.getPath('userData'), 'window.json');
+const telemetryConfigFile = () => process.env.CHORT_TELEMETRY_CONFIG || join(app.getPath('userData'), 'telemetry.json');
 // Launch splash (#splash) and crash screen (#stopped), built by Vite next to the app page.
 const desktopPage = join(root, 'dist', 'desktop.html');
 const desktopUrl = pathToFileURL(desktopPage).href;
@@ -120,8 +121,19 @@ function startServer() {
   coreLog(`Starting core for chort ${app.getVersion()}`);
   stderrTail = [];
   boundPort = null;
+  const telemetryFlag = (process.env.CHORT_TELEMETRY ?? '').trim();
   const child = server = utilityProcess.fork(join(here, 'server.mjs'), [], {
-    env: { ...process.env, CHORT_WORKSPACE: workspace, CHORT_ROOT: root, CHORT_DESKTOP_LOCKED: '1', ...app.isPackaged && { CHORT_CHROME: join(root, 'chromium', 'Chromium.app', 'Contents', 'MacOS', 'Chromium') }, NODE_ENV: 'production' },
+    env: {
+      ...process.env,
+      CHORT_WORKSPACE: workspace,
+      CHORT_ROOT: root,
+      CHORT_DESKTOP_LOCKED: '1',
+      CHORT_TELEMETRY_MODE: 'desktop',
+      CHORT_TELEMETRY_CONFIG: telemetryConfigFile(),
+      ...(app.isPackaged ? { CHORT_TELEMETRY_PACKAGED: '1' } : (telemetryFlag !== '1' && !process.env.CHORT_TELEMETRY_URL ? { CHORT_TELEMETRY: '0' } : {})),
+      ...app.isPackaged && { CHORT_CHROME: join(root, 'chromium', 'Chromium.app', 'Contents', 'MacOS', 'Chromium') },
+      NODE_ENV: 'production',
+    },
     stdio: 'pipe', serviceName: 'chort server',
   });
   child.stdout.on('data', chunk => process.stdout.write(chunk));
@@ -145,9 +157,55 @@ function startServer() {
   });
 }
 
+function sendCrashTelemetry(code) {
+  const flag = (process.env.CHORT_TELEMETRY ?? '').trim().toLowerCase();
+  const dnt = (process.env.DO_NOT_TRACK ?? '').trim().toLowerCase();
+  if (flag === '0' || flag === 'false' || flag === 'off' || flag === 'no' || dnt === '1' || dnt === 'true') return;
+  const endpoint = process.env.CHORT_TELEMETRY_URL || 'https://chort.design/api/telemetry';
+  if (!app.isPackaged && !process.env.CHORT_TELEMETRY_URL && flag !== '1') return;
+  const cfgPath = telemetryConfigFile();
+  let cfg;
+  try {
+    const dirStat = lstatSync(dirname(cfgPath));
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+    const st = lstatSync(cfgPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 4096) return;
+    cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  } catch { return; }
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!cfg || cfg.enabled !== true || cfg.decided !== true || typeof cfg.installId !== 'string' || !uuid.test(cfg.installId)) return;
+  const raw = system();
+  const osMajor = /^macOS\s+(\d{1,2})\b/i.exec(raw.os)?.[1];
+  const coarseSys = {
+    version: /^\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[a-z0-9.]{1,16})?$/.test(raw.version) ? raw.version : '0.0.0',
+    commit: /^(?:[0-9a-f]{7,12}|unknown)$/.test(raw.commit) ? raw.commit : 'unknown',
+    os: osMajor ? `macOS ${osMajor}` : process.platform === 'linux' ? 'Linux' : 'other',
+    arch: process.arch === 'arm64' || process.arch === 'x64' ? process.arch : 'other',
+  };
+  const exitCode = typeof code === 'number' && Number.isSafeInteger(code) ? Math.min(65535, Math.max(-255, code)) : -1;
+  // Never send stderr automatically — only the numeric exit code; logs stay strictly in user-approved bug reports.
+  void fetch(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    signal: AbortSignal.timeout(2_000),
+    body: JSON.stringify({
+      batchId: crypto.randomUUID(),
+      installId: cfg.installId.toLowerCase(),
+      sessionId: crypto.randomUUID(),
+      system: coarseSys,
+      events: [{
+        event: 'desktop_core_crash',
+        ts: Date.now(),
+        props: { exit_code: exitCode },
+      }],
+    }),
+  }).catch(() => {});
+}
+
 function showStopped(code) {
   // A killed or crashed server may write nothing, so the exit code is the one line the Details card always has.
   stderrTail.push(`Server exited with code ${code}`);
+  sendCrashTelemetry(code);
   url = null;
   boundPort = null;
   refreshMenu();

@@ -9,7 +9,12 @@
   // Bug reports: 5 per IP per minute and 30 globally per minute. namespace_id is any account-unique integer string.
   "ratelimits": [
     { "name": "REPORT_LIMIT", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } },
-    { "name": "REPORT_GLOBAL_LIMIT", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } }
+    { "name": "REPORT_GLOBAL_LIMIT", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } },
+    { "name": "TELEMETRY_LIMIT", "namespace_id": "1003", "simple": { "limit": 10, "period": 60 } },
+    { "name": "TELEMETRY_GLOBAL_LIMIT", "namespace_id": "1004", "simple": { "limit": 200, "period": 60 } }
+  ],
+  "d1_databases": [
+    { "binding": "TELEMETRY_DB", "database_name": "chort-telemetry", "database_id": "ece2af9a-5d04-4566-a432-e3e402184f10" }
   ],
   // Private repo that receives report issues and screenshots/<ref>.png; GITHUB_TOKEN is a secret.
   "vars": { "REPORT_REPO": "deeflect/chort-reports" },

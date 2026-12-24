@@ -1,12 +1,19 @@
 import { withAgentEdge, type AgentEdgeBinding } from './agent-edge.ts';
-// chort.design Worker: static assets for everything except /api/*, where POST /api/report files a GitHub issue in a private repo.
+// chort.design Worker: static assets plus /api/report (GitHub issues) and /api/telemetry (anonymous D1 events).
 import { validateReport } from '../src/shared/report.ts';
+import { TELEMETRY_MAX_BODY, validateTelemetryBatch } from '../src/shared/telemetry.ts';
+
+type D1PreparedStatementLike = { bind: (...values: unknown[]) => D1PreparedStatementLike };
+type D1DatabaseLike = { prepare: (query: string) => D1PreparedStatementLike; batch: (statements: D1PreparedStatementLike[]) => Promise<unknown> };
 
 export type Env = {
   AGENT_EDGE?: AgentEdgeBinding;
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   REPORT_LIMIT: { limit: (options: { key: string }) => Promise<{ success: boolean }> };
   REPORT_GLOBAL_LIMIT?: { limit: (options: { key: string }) => Promise<{ success: boolean }> };
+  TELEMETRY_LIMIT?: { limit: (options: { key: string }) => Promise<{ success: boolean }> };
+  TELEMETRY_GLOBAL_LIMIT?: { limit: (options: { key: string }) => Promise<{ success: boolean }> };
+  TELEMETRY_DB?: D1DatabaseLike;
   GITHUB_TOKEN: string;
   REPORT_REPO: string;
 };
@@ -53,6 +60,23 @@ async function github(env: Env, method: string, path: string, body: unknown) {
   return response.json() as Promise<Record<string, any>>;
 }
 
+async function readBoundedText(request: Request, maxBytes: number): Promise<string> {
+  if (Number(request.headers.get('content-length') ?? 0) > maxBytes) throw Error('Too large');
+  const reader = request.body?.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let text = '', size = 0;
+  if (reader) try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) throw Error('Too large');
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally { await reader.cancel().catch(() => {}); }
+  return text + decoder.decode();
+}
+
 export async function handleReport(request: Request, env: Env) {
   if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
   // Rate limit before reading a byte, then cap the body as it streams in.
@@ -60,20 +84,7 @@ export async function handleReport(request: Request, env: Env) {
   if (env.REPORT_GLOBAL_LIMIT && !(await env.REPORT_GLOBAL_LIMIT.limit({ key: 'global' })).success) return json({ error: 'Too many reports, try again in a minute' }, 429);
   let report: ReturnType<typeof parseReport>;
   try {
-    if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY) throw Error('Too large');
-    const reader = request.body?.getReader();
-    const decoder = new TextDecoder();
-    let text = '', size = 0;
-    if (reader) try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > MAX_BODY) throw Error('Too large');
-        text += decoder.decode(value, { stream: true });
-      }
-    } finally { await reader.cancel().catch(() => {}); }
-    report = parseReport(JSON.parse(text + decoder.decode()));
+    report = parseReport(JSON.parse(await readBoundedText(request, MAX_BODY)));
   } catch { return json({ error: 'Invalid report' }, 400); }
   const ref = [...crypto.getRandomValues(new Uint8Array(3))].map(byte => byte.toString(16).padStart(2, '0')).join('');
   try {
@@ -85,9 +96,50 @@ export async function handleReport(request: Request, env: Env) {
   return json({ ref });
 }
 
+export async function handleTelemetry(request: Request, env: Env) {
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+  // IP is used only transiently for rate limiting and is never written to storage.
+  if (env.TELEMETRY_LIMIT && !(await env.TELEMETRY_LIMIT.limit({ key: request.headers.get('cf-connecting-ip') ?? 'unknown' })).success) return json({ error: 'Rate limit exceeded' }, 429);
+  if (env.TELEMETRY_GLOBAL_LIMIT && !(await env.TELEMETRY_GLOBAL_LIMIT.limit({ key: 'global' })).success) return json({ error: 'Rate limit exceeded' }, 429);
+  let batch: ReturnType<typeof validateTelemetryBatch>;
+  try {
+    batch = validateTelemetryBatch(JSON.parse(await readBoundedText(request, TELEMETRY_MAX_BODY)));
+  } catch { return json({ error: 'Invalid telemetry payload' }, 400); }
+  if (env.TELEMETRY_DB) {
+    const now = Date.now();
+    const minTs = now - 86_400_000;
+    const maxTs = now + 300_000;
+    const insert = env.TELEMETRY_DB.prepare(
+      'INSERT OR IGNORE INTO telemetry_events (batch_id, seq, ts, day, install_id, session_id, version, commit_sha, os, arch, event, props) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    const statements = batch.events.map((item, seq) => {
+      const ts = Math.min(maxTs, Math.max(minTs, item.ts));
+      const day = new Date(ts).toISOString().slice(0, 10);
+      return insert.bind(
+        batch.batchId,
+        seq,
+        ts,
+        day,
+        batch.installId,
+        batch.sessionId,
+        batch.system.version,
+        batch.system.commit,
+        batch.system.os,
+        batch.system.arch,
+        item.event,
+        JSON.stringify(item.props ?? {}),
+      );
+    });
+    try { await env.TELEMETRY_DB.batch(statements); }
+    catch { return json({ error: 'Telemetry unavailable' }, 502); }
+  }
+  return new Response(null, { status: 204 });
+}
+
 async function handleSite(request: Request, env: Env) {
   const { pathname } = new URL(request.url);
   if (pathname === '/api/report') return handleReport(request, env);
+  if (pathname === '/api/telemetry') return handleTelemetry(request, env);
   return pathname.startsWith('/api/') ? json({ error: 'Not found' }, 404) : env.ASSETS.fetch(request);
 }
 

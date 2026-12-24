@@ -10,6 +10,7 @@ import { clients, type createAgents } from './agents.ts';
 import type { createTurns } from './turns.ts';
 import type { createFiles } from './workspace/files.ts';
 import { capText, createJsonPager, errorText } from './tools/contract.ts';
+import type { Telemetry } from './telemetry.ts';
 import { READ_BUDGET } from '../shared/config.ts';
 import { isCodePath } from '../shared/document-path.ts';
 
@@ -62,7 +63,7 @@ const INSTANCE = /^[\w.-]{1,64}$/;
 const pathClient = (pathname: string) => pathname.endsWith('/claude') ? 'Claude Code' : clients.find(client => pathname.endsWith(`/${client.id}`))?.name;
 const codeTurnKind = (action: string): 'read' | 'write' | 'check' => action === 'resolve' ? 'write' : action === 'check' || action === 'finish' ? 'check' : 'read';
 
-export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry>; code?: ReturnType<typeof createCode>; agents?: ReturnType<typeof createAgents>; turns?: ReturnType<typeof createTurns>; files?: Pick<ReturnType<typeof createFiles>, 'located'>; openCode?: (file: string, by: string) => Promise<void>; version?: string }) {
+export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry>; code?: ReturnType<typeof createCode>; agents?: ReturnType<typeof createAgents>; turns?: ReturnType<typeof createTurns>; files?: Pick<ReturnType<typeof createFiles>, 'located'>; telemetry?: Telemetry; openCode?: (file: string, by: string) => Promise<void>; version?: string }) {
   const page = createJsonPager();
   const handler = createMcpHandler(request => {
     const url = request.requestInfo ? new URL(request.requestInfo.url) : undefined;
@@ -71,16 +72,19 @@ export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry
     const instance = url?.searchParams.get('instance');
     const sessionId = session ?? (instance ? `instance:${instance}` : undefined);
     const code = url?.searchParams.get('profile') === 'code';
-    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.2.4' }, { instructions: code ? codeInstructions : instructions, capabilities: { tools: {} } });
+    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.2.5' }, { instructions: code ? codeInstructions : instructions, capabilities: { tools: {} } });
     type McpCtx = { mcpReq: { envelope?: unknown } };
     const clientName = (ctx: McpCtx) => {
       const envelope = ctx.mcpReq.envelope as Record<string, { name?: string }> | undefined;
       return envelope?.[CLIENT_INFO_META_KEY]?.name ?? pathClient(url?.pathname ?? '');
     };
+    const profileName = code ? 'code' : url?.searchParams.get('profile') === 'core' ? 'core' : 'default';
     const invoke = async (tool: string, action: string, args: Record<string, unknown>, ctx: McpCtx, run: () => Promise<unknown>) => {
+      const t0 = Date.now();
+      const actor = deps.agents?.identify(clientName(ctx)) ?? { kind: 'agent' as const, id: 'agent', name: 'Agent' };
+      const metricName = tool === projectTool.name ? `${tool}:${action}` : tool;
       try {
         if (!deps.code) throw Error('Code projects unavailable');
-        const actor = deps.agents?.identify(clientName(ctx)) ?? { kind: 'agent' as const, id: 'agent', name: 'Agent' };
         if (deps.agents) await deps.agents.seen(actor);
         const unified = tool === projectTool.name;
         const pageArgs = unified ? { action, fileId: args.fileId } : { file: args.file };
@@ -104,6 +108,7 @@ export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry
         } finally {
           if (turn && targetFile && deps.turns) deps.turns.end(actor, targetFile, turn.callId, undefined, { settle: true });
         }
+        deps.telemetry?.recordMcp(metricName, actor.id, profileName, Date.now() - t0);
         if (action === 'capture' || action === 'screenshot') {
           const { data, mime, ...meta } = result as { data: string; mime: string; path: string };
           const json = JSON.stringify(meta);
@@ -118,6 +123,7 @@ export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry
         }
         return { content: [{ type: 'text' as const, text }] };
       } catch (error) {
+        deps.telemetry?.recordMcp(metricName, actor.id, profileName, Date.now() - t0, error);
         return { isError: true, content: [{ type: 'text' as const, text: capText(errorText(error), READ_BUDGET) }] };
       }
     };
@@ -144,10 +150,14 @@ export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry
     // Publish the tool's JSON Schema but let every argument through: the registry's call path validates and explains failures.
     for (const tool of exposed) server.registerTool(tool.name, { description: tool.description, annotations: annotations(tool), inputSchema: published(tool.schema, { validate: (value: unknown) => ({ value }) }) }, async (args, ctx) => {
       const client = clientName(ctx);
+      const actor = deps.agents?.identify(client) ?? { kind: 'agent' as const, id: 'agent', name: 'Agent' };
+      const t0 = Date.now();
       try {
         const result = await deps.registry.call(tool.name, args, client, ctx.mcpReq.signal, sessionId);
+        deps.telemetry?.recordMcp(tool.name, actor.id, profileName, Date.now() - t0);
         return { content: [{ type: 'text' as const, text: result.text }, ...(result.images ?? []).map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }))] };
       } catch (error) {
+        deps.telemetry?.recordMcp(tool.name, actor.id, profileName, Date.now() - t0, error);
         return { isError: true, content: [{ type: 'text' as const, text: capText(errorText(error), READ_BUDGET) }] };
       }
     });

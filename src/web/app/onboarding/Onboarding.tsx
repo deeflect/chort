@@ -1,15 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowRight, Check, CircleAlert, Copy, Plug } from 'lucide-react';
 import { setUi, useClient, useUi } from '../store.ts';
+import { decideTelemetry, getTelemetryState, refreshTelemetryState, subscribeTelemetry, track } from '../telemetry.tsx';
 import { openRepoSetup } from '../setup/RepoSetup.tsx';
 import { createFile } from '../NewFile.tsx';
 import { shownClients, useCopy, useInfo, type Info } from '../ui/Agents.tsx';
-import { Button } from '../ui/controls.tsx';
+import { Button, Switch } from '../ui/controls.tsx';
 import { Glyph } from '../ui/glyph/Glyph.tsx';
 import { Logo } from '../ui/Logo.tsx';
+import { TelemetryDetailsButton } from '../ui/TelemetryDetails.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { otherConfig, useConnect } from '../ui/settings/Agents.tsx';
 import './Onboarding.css';
+import './OnboardingPrivacy.css';
 
 // First run, Paper boards B2–B4. Covers the window until skipped or finished; the app behind it is inert meanwhile.
 const done = () => setUi({ onboarded: true });
@@ -51,8 +54,18 @@ export function Onboarding() {
   const { onboarded } = useUi();
   const client = useClient();
   const info = useInfo();
+  const telemetry = useSyncExternalStore(subscribeTelemetry, getTelemetryState, getTelemetryState);
+  const [shareData, setShareData] = useState(true);
   const [step, setStep] = useState(0);
   const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (onboarded) return;
+    void refreshTelemetryState().then(state => { if (state.loaded) setShareData(state.enabled); });
+  }, [onboarded]);
+  useEffect(() => {
+    if (onboarded) return;
+    track('onboarding_step', { step });
+  }, [onboarded, step]);
   useEffect(() => {
     if (onboarded) return;
     const behind: Element[] = [];
@@ -61,14 +74,33 @@ export function Onboarding() {
     return () => behind.forEach(el => el.removeAttribute('inert'));
   }, [onboarded]);
   if (onboarded) return null;
-  const open = async () => { await createFile(); done(); };
+  const commitChoice = async () => {
+    if (telemetry.lockedByEnv) return true;
+    // Never auto-enable before real telemetry state finishes loading (or after a read error).
+    if (!telemetry.loaded) return true;
+    return decideTelemetry(shareData);
+  };
+  const finish = async (action: 'draft' | 'open_repo' | 'new_code' | 'skipped') => {
+    if (telemetry.saving) return;
+    const saved = await commitChoice();
+    if (!saved && !shareData) return;
+    track('onboarding_done', { action, step, agents_connected: client.agents.length });
+    done();
+  };
+  const advance = async () => {
+    if (telemetry.saving) return;
+    const saved = await commitChoice();
+    if (!saved && !shareData) return;
+    setStep(1);
+  };
+  const open = async () => { await createFile(); await finish('draft'); };
   return <div ref={root} className="onboarding">
-    <div className="onb-titlebar"><Button className="onb-skip" onClick={done}>Skip setup</Button></div>
+    <div className="onb-titlebar"><Button className="onb-skip" disabled={telemetry.saving} onClick={() => void finish('skipped')}>Skip setup</Button></div>
     <div className="onb-stage" key={step}>
       {step === 0 && <>
         <span className="onb-glyph"><Glyph state="idle" size={120} /></span>
         <div className="onb-copy"><h1>Your agents can design now</h1><p>You still get the final say</p></div>
-        <Next label="Get started" onClick={() => setStep(1)} />
+        <Next label="Get started" onClick={() => void advance()} />
       </>}
       {step === 1 && <>
         <span className="onb-glyph"><Glyph state="waiting" size={80} /></span>
@@ -83,10 +115,27 @@ export function Onboarding() {
         <span className="onb-glyph"><Glyph state="drawing" size={80} /></span>
         <div className="onb-copy"><h1>Where do you want to start?</h1><p>In Review you comment while agents design. In Edit you change layers yourself</p></div>
         <Next label="New draft" onClick={() => void open()} />
-        <Button onClick={() => { done(); openRepoSetup(); }}>Open Astro or React project…</Button>
-        <Button onClick={() => void createFile(done, 'code')}>New React project</Button>
+        <Button onClick={() => void finish('open_repo').then(openRepoSetup)}>Open Astro or React project…</Button>
+        <Button onClick={() => void createFile(() => void finish('new_code'), 'code')}>New React project</Button>
       </>}
     </div>
+    {step === 0 && <div className="onb-privacy">
+      {telemetry.lockedByEnv
+        ? <span className="onb-privacy-note">Telemetry is turned off by your environment.</span>
+        : <>
+          <div className="onb-privacy-toggle">
+            <Switch
+              label="Share anonymous usage & crash counts"
+              checked={shareData}
+              disabled={!telemetry.loaded || telemetry.saving}
+              onChange={setShareData}
+            />
+            <span className="onb-privacy-label">Share anonymous usage &amp; crash counts</span>
+          </div>
+          <TelemetryDetailsButton />
+        </>}
+      {telemetry.error && <span className="onb-privacy-error" role="alert">{telemetry.error}</span>}
+    </div>}
     <div className="onb-steps" role="img" aria-label={`Step ${step + 1} of 3`}>
       {[0, 1, 2].map(index => <span key={index} className={index === step ? 'is-current' : ''} />)}
     </div>
