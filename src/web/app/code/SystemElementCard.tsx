@@ -6,7 +6,7 @@ import { Tooltip } from '../ui/Tooltip.tsx';
 import { useFrameSlot } from './frameQueue.ts';
 import { OriginPill } from './OriginPill.tsx';
 import { UsageBadge } from './SystemUsagePopover.tsx';
-import type { ProjectState } from './useProject.ts';
+import { idleHint, type ProjectState } from './useProject.ts';
 
 type Mount = CodeMethods['code/start']['result']['boards'][number];
 export const STATES: { value: string; label: string }[] = [
@@ -134,7 +134,7 @@ export const SystemElementCard = memo(function SystemElementCard({
           )
         ) : !loading ? (
           <div className="code-frozen">
-            <span>Start preview to inspect</span>
+            <span>{idleHint(state)}</span>
           </div>
         ) : null}
       </div>

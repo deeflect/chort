@@ -38,8 +38,8 @@ export const FieldButtons = () => <Group title="Field button">
 </Group>;
 
 export const SwatchButtons = () => <Group title="Swatch button">
-  <States disabled render={props => <SwatchButton label="Fill colour" background="var(--color-mark)" aria-haspopup="dialog" disabled={props.disabled} />} />
-  <Cell label="mixed"><SwatchButton label="Fill colour" mixed aria-haspopup="dialog" /></Cell>
+  <States disabled render={props => <SwatchButton label="Fill color" background="var(--color-mark)" aria-haspopup="dialog" disabled={props.disabled} />} />
+  <Cell label="mixed"><SwatchButton label="Fill color" mixed aria-haspopup="dialog" /></Cell>
 </Group>;
 
 export const PreviewTiles = () => <Group title="Preview tile">

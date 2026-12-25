@@ -769,7 +769,7 @@ export const removeDividerArgs = (doc: Doc, id: string) => ({ order: pageItems(d
 
 // Theme tab: token types matching TAILWIND_TOKEN_NAMESPACE. A token's type is its tokenMeta type, else its name prefix.
 export const TOKEN_TYPES = [
-  { type: 'color', label: 'Colour', prefix: '--color-', value: '#FFFFFF' },
+  { type: 'color', label: 'Color', prefix: '--color-', value: '#FFFFFF' },
   { type: 'spacing', label: 'Spacing', prefix: '--spacing-', value: '8px' },
   { type: 'radius', label: 'Radius', prefix: '--radius-', value: '8px' },
   { type: 'fontFamily', label: 'Font family', prefix: '--font-', value: 'Inter' },

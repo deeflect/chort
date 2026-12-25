@@ -45,7 +45,7 @@ function pickPalette(tokens: CodeToken[]) {
 function Placeholder({ missing }: { missing: (string | false)[] }) {
   const names = missing.filter(Boolean);
   if (!names.length) return null;
-  return <small>{names.length === missing.length ? 'Placeholder — no project tokens yet' : `Placeholder ${names.join(' and ')}`}</small>;
+  return <small>{names.length === missing.length ? 'Example only. No project tokens yet' : `Example ${names.join(' and ')}`}</small>;
 }
 
 export function FoundationsBand({

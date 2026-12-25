@@ -2,11 +2,14 @@ import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEn
 import { align } from '../../../../inspect/model.ts';
 import { IconButton } from '../../../ui/controls.tsx';
 import { Tooltip } from '../../../ui/Tooltip.tsx';
+import { isLocked } from '../../logic.ts';
 import { apply, type Ctx } from './context.ts';
+import { Fields } from './Section.tsx';
 
-// One quiet line only when it says something the sections do not: a text range or a multi-selection.
-export function Header({ nodes, range }: Ctx) {
-  const status = range ? `${range.count} ${range.count === 1 ? 'character' : 'characters'}` : nodes.length > 1 ? `${nodes.length} layers` : '';
+// One quiet line only when it says something the sections do not: a text range, a multi-selection or a lock.
+export function Header({ doc, nodes, range }: Ctx) {
+  const locked = nodes.filter(node => isLocked(doc, node.id)).length;
+  const status = range ? `${range.count} ${range.count === 1 ? 'character' : 'characters'}` : nodes.length > 1 ? `${nodes.length} layers${locked ? `, ${locked} locked` : ''}` : locked ? 'Locked' : '';
   return status ? <p className="ins-status" role="status">{status}</p> : null;
 }
 
@@ -18,10 +21,10 @@ const ALIGN = [
 
 export function Align(ctx: Ctx) {
   return <section className="ins-section" aria-label="Align">
-    <div className="ins-body ins-align-row" style={{ paddingTop: 'var(--spacing-3)', justifyContent: 'space-between' }}>
+    <Fields className="ins-body ins-align-row" style={{ paddingTop: 'var(--spacing-3)', justifyContent: 'space-between' }}>
       {ALIGN.map(item => <Tooltip key={item.dir} label={item.label}>
         <IconButton icon={item.icon} label={item.label} onClick={() => apply(() => align(item.dir, ctx.nodes, ctx.facts))} />
       </Tooltip>)}
-    </div>
+    </Fields>
   </section>;
 }

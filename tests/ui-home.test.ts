@@ -138,7 +138,7 @@ describe('General updates, Onboarding inline errors, agent status & Home folders
     const canvas = file('Canvas', ago(1000)), code = { ...canvas, name:'Code', file:'Code.chort-code', kind:'code' };
     const watch = vi.spyOn(client.socket,'watch').mockImplementation(()=>{});
     const close = vi.spyOn(client,'close').mockImplementation(()=>{});
-    vi.stubGlobal('fetch',vi.fn().mockResolvedValue(Response.json([canvas,code])));
+    vi.stubGlobal('fetch',vi.fn(async (url: string) => Response.json(url.endsWith('files.list') ? [canvas,code] : [])));
     try {
       setUi({tabs:[canvas.file,code.file],active:code.file});
       await client.refreshFiles();

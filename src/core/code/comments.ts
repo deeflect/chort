@@ -2,6 +2,7 @@ import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { id, sourcePath, viewport } from './manifest.ts';
+import { follow } from './anchors.ts';
 import { parseAnchor, replaceFile } from './source.ts';
 
 export async function privateDir(dir: string, name: '.cache' | '.chort-port') {
@@ -21,7 +22,7 @@ export const area = point.extend({
   inside: z.array(z.object({ source: anchor, instanceHint: z.int().nonnegative() })).max(12),
 });
 const thread = selection.extend({
-  id: z.uuid(), offset: point, area: area.optional(), status: z.enum(['open','resolved']),
+  id: z.uuid(), offset: point, area: area.optional(), state: z.string().trim().min(1).max(200).optional(), status: z.enum(['open','resolved']),
   messages: z.array(z.looseObject({ text: z.string().trim().min(1).max(16000), at: z.string() })).min(1),
   edit: z.object({ prop: z.string(), from: z.string(), to: z.string() }).optional(),
 });
@@ -48,8 +49,18 @@ export async function appendComments(dir: string, items: Record<string,unknown>[
   return created;
 }
 
-export async function comments(dir: string, action: string, args: Record<string,unknown>) {
-  const { path, previous, threads } = await loadComments(dir);
+// `read` returns a project file. With it, saved comments first move to where their elements stand now.
+export async function comments(dir: string, action: string, args: Record<string,unknown>, read?: (file: string) => Promise<string>) {
+  let { path, previous, threads } = await loadComments(dir);
+  if (read && threads.length) {
+    const moved = await follow(dir, threads, read);
+    if (moved.changed) {
+      threads = moved.threads;
+      const data = JSON.stringify(threads,null,2)+'\n';
+      if (await replaceFile(path,data,previous)) previous = data;
+      else ({ path, previous, threads } = await loadComments(dir)); // someone else just wrote; the next read moves these
+    }
+  }
   if (action === 'comments') return threads.filter(t => !args.boardId || t.boardId === args.boardId);
   const message = () => ({ text: z.string().trim().min(1).max(16000).parse(args.text), at: new Date().toISOString() });
   let item;

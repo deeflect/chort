@@ -148,6 +148,13 @@ describe('workspace transports', () => {
       const created = await (await app.post('folders.create', { name: 'Work' })).json() as { id: string };
       const nested = await (await app.post('folders.create', { name: 'Drafts', parent: created.id })).json() as { id: string; parentId: string };
       expect(nested).toMatchObject({ id: 'Work/Drafts', parentId: 'Work' });
+      const empty = await (await app.post('folders.create', { name: 'Moodboards' })).json() as { id: string };
+      const listedFolders = await (await app.post('folders.list', {})).json() as { id: string; parentId: string | null }[];
+      expect(listedFolders.map(folder => ({ id: folder.id, parentId: folder.parentId }))).toEqual([
+        { id: empty.id, parentId: null },
+        { id: 'Work', parentId: null },
+        { id: 'Work/Drafts', parentId: 'Work' },
+      ]);
       await app.post('files.create', { name: 'Sketch' });
       const moved = await (await app.post('files.move', { file: 'Sketch.chort', parent: nested.id })).json() as { file: string; parent: string };
       expect(moved).toMatchObject({ file: 'Work/Drafts/Sketch.chort', parent: 'Work/Drafts' });

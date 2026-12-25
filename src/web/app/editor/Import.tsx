@@ -5,8 +5,9 @@ import { api } from '../../client/api.ts';
 import { client, getUi } from '../store.ts';
 import { Button, Field, Segmented } from '../ui/controls.tsx';
 import { Dialog, DialogBody, DialogFoot, DialogHead } from '../ui/Dialog.tsx';
-import { classifyPaste, clipMarker, fitSize, placeImport, textNode, uploadMime, type ImportWhere } from './logic.ts';
-import { created, isCopied, paste } from './NodeMenu.tsx';
+import { classifyPaste, clipMarker, fitSize, placeImport, readClipMarker, textNode, uploadMime } from './logic.ts';
+import { copiedLayers, created, isCopied, paste } from './NodeMenu.tsx';
+import type { PasteWhere } from './place.ts';
 import { boardRects, fail, importWarnings, reveal, run, select, setTool } from './state.ts';
 
 type Size = { width: number; height: number };
@@ -20,15 +21,19 @@ export function writeClipboard(data: DataTransfer, ids: string[]) {
   data.setData('text/plain', els.map(el => el.innerText).join('\n'));
 }
 
-async function upload(file: string, image: File, room?: Size): Promise<NewNode> {
+// Stores an image or video with the file's assets and reads its size back, which also proves it can be shown.
+export async function ingest(file: string, image: File): Promise<{ src: string; video: boolean; size: Size }> {
   const mime = uploadMime(image);
   const response = await fetch(`/files/${encodeURIComponent(file)}/assets`, { method: 'POST', headers: { 'content-type': mime }, body: image });
   const result = await response.json() as { url?: string; error?: string };
   if (!result.url) throw Error(result.error ?? 'Upload failed');
   const video = mime.startsWith('video/');
   const assetUrl = `/files/${encodeURIComponent(file)}/${result.url}`;
-  const size = fitSize(video ? await videoSize(assetUrl) : await imageSize(assetUrl), room);
-  return { type: video ? 'video' : 'image', name: image.name.replace(/\.[^.]+$/, '') || (video ? 'Video' : 'Image'), src: result.url, styles: [['width', `${size.width}px`], ['height', `${size.height}px`]] };
+  return { src: result.url, video, size: await (video ? videoSize(assetUrl) : imageSize(assetUrl)) };
+}
+async function upload(file: string, image: File, room?: Size): Promise<NewNode> {
+  const { src, video, size: full } = await ingest(file, image), size = fitSize(full, room);
+  return { type: video ? 'video' : 'image', name: image.name.replace(/\.[^.]+$/, '') || (video ? 'Video' : 'Image'), src, styles: [['width', `${size.width}px`], ['height', `${size.height}px`]] };
 }
 
 // The size is read from the uploaded copy: the page CSP (default-src 'self') does not allow blob: media.
@@ -48,10 +53,12 @@ async function videoSize(url: string): Promise<Size> {
 }
 
 // A paste or drop from outside: classify, build the nodes, insert them in one op (one undo step), select the top level.
-export async function importData(data: { html: string; text: string; files: File[] }, where: ImportWhere & { room?: Size }) {
+export async function importData(data: { html: string; text: string; files: File[] }, where: PasteWhere) {
   const file = client.current, plan = classifyPaste(data, isCopied);
   if (!file || !plan) return;
-  if (plan.kind === 'internal') return paste();
+  const mark = where.board && plan.kind === 'html' ? readClipMarker(plan.html) : null;
+  if (mark && mark.file !== file && copiedLayers(mark)) where = { parent: where.board!, page: false };
+  if (plan.kind === 'internal') return paste(where.selection);
   if (plan.kind === 'unsupported') return fail(plan.reason);
   try {
     let nodes: NewNode[], warnings: string[] = [];

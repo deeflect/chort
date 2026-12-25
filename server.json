@@ -3,7 +3,7 @@
   "name": "io.github.deeflect/chort",
   "title": "chort",
   "description": "Local HTML and CSS design canvas for coding agents over MCP on macOS.",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "repository": {
     "source": "github",
     "url": "https://github.com/deeflect/chort"
@@ -12,8 +12,8 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/deeflect/chort/releases/download/v0.2.5/chort-0.2.5.mcpb",
-      "fileSha256": "dd99b02e0669d743863c9f590506ed44aaa079fab2911c7b7bd425396f6607ec",
+      "identifier": "https://github.com/deeflect/chort/releases/download/v0.2.6/chort-0.2.6.mcpb",
+      "fileSha256": "db1700b158c390fccfd9713c8bd78e14097716fd1ab3dbe452b3b856aa07614b",
       "transport": {
         "type": "stdio"
       }

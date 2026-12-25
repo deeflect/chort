@@ -9,7 +9,7 @@ import { fileName } from '../TabBar.tsx';
 import { ControlRail, Field, IconButton, PlainButton, Row, StopButton } from '../ui/controls.tsx';
 import { Glyph, LiveGlyph } from '../ui/glyph/Glyph.tsx';
 import { useHeld } from '../ui/glyph/hold.ts';
-import { moreAgents } from '../ui/LivePill.tsx';
+import { MoreAgents } from './MoreAgents.tsx';
 import { Menu } from '../ui/Menu.tsx';
 import { PANEL_BOUNDS, ResizeHandle, setPanelLayout, usePanelLayout } from '../ui/PanelResize.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
@@ -75,7 +75,7 @@ export function agentTargetInfo(doc: Doc | null, turn: Turn | null): { ids: stri
   return { ids, jumpId, label };
 }
 
-export function StatusView({ file, doc, page = null, selection = [], turn, others = 0, error, noAgent }: { file: string; doc: Doc | null; page?: string | null; selection?: string[]; turn: Turn | null; others?: number; error: string; noAgent: boolean }) {
+export function StatusView({ file, doc, page = null, selection = [], turn, others = [], error, noAgent }: { file: string; doc: Doc | null; page?: string | null; selection?: string[]; turn: Turn | null; others?: Turn[]; error: string; noAgent: boolean }) {
   const live = turn?.state === 'running' ? turn : null;
   const [menu, setMenu] = useState<DOMRect | null>(null);
   const timer = useTimer(live?.startedAt ?? null);
@@ -90,7 +90,7 @@ export function StatusView({ file, doc, page = null, selection = [], turn, other
   const canJump = !!live && target.ids.length > 0 && !error;
   useEffect(() => () => setAgentHover([]), []);
   useEffect(() => { if (!canJump) setAgentHover([]); }, [canJump]);
-  const text = `${shown.word}${live && label ? ` · ${label}` : ''}`;
+  const text = `${live && others.length ? `${live.actor.name} · ` : ''}${shown.word}${live && label ? ` · ${label}` : ''}`;
   const content = <>
     <Glyph state={live && !error ? live.status : shown.glyph} size={20} />{/* the raw status: Glyph holds it the same way as the word */}
     <span className={`status-word${live ? ' is-live' : ''}${error ? ' is-error' : ''}`} role="status" title={error || (label ? `${shown.word}: ${label}` : undefined)}>
@@ -111,7 +111,7 @@ export function StatusView({ file, doc, page = null, selection = [], turn, other
         </PlainButton>}
     {menu && !live && <AgentMenu anchor={menu} file={file} prompt={() => boardPrompt(file, doc, page, selection)} onClose={() => setMenu(null)} />}
     {live && <>
-      {others > 0 && <span className="mono status-timer" title={moreAgents(others)} aria-label={moreAgents(others)}>+{others}</span>}
+      <MoreAgents file={file} doc={doc} page={page} turns={others} className="status-timer" />
       {live.status !== 'waiting' && <span className="mono status-timer">{timer}</span>}
       <Tooltip label="Stop"><StopButton label={`Stop ${live.actor.name}`} onClick={() => client.stop(file, live.actor.id, live.id)} /></Tooltip>
     </>}
@@ -120,7 +120,7 @@ export function StatusView({ file, doc, page = null, selection = [], turn, other
 
 export function Status({ file, doc, page, selection, turn, turns, error }: { file: string; doc: Doc | null; page: string | null; selection: string[]; turn: Turn | null; turns: Turn[]; error: string }) {
   useClient(file);
-  return <StatusView file={file} doc={doc} page={page} selection={selection} turn={turn} others={turns.length - 1} error={error} noAgent={!client.agents.length} />;
+  return <StatusView file={file} doc={doc} page={page} selection={selection} turn={turn} others={turns.filter(item => item.id !== turn?.id)} error={error} noAgent={!client.agents.length} />;
 }
 
 export function reorderPages(ids: string[], id: string, before?: string): string[] | null {
@@ -185,7 +185,13 @@ function Pages({ doc, page, turns, linked, editable, create }: { doc: Doc; page:
     window.addEventListener('pointercancel', stop);
   }
 
+  const adding = useRef(false); // a second click before the first page arrives would reuse its number
   async function addPage() {
+    if (adding.current) return;
+    adding.current = true;
+    try { await createPage(); } finally { adding.current = false; }
+  }
+  async function createPage() {
     const file = getUi().active;
     const before = new Set(Object.keys(doc.pages));
     const names = new Set(pages.map(item => item.name));
@@ -289,7 +295,7 @@ export function LeftPanel({ over, onCollapse, rename, create }: { create?: () =>
   return <aside className={`panel panel-left${over ? ' is-over' : ''}`} style={{ width: leftWidth }} aria-label="File">
     <div className="panel-header file-header">
       {project ? <Layers2 className="project-icon" size={14} strokeWidth={1.5} aria-hidden /> : <span className="file-tile" aria-hidden><File size={14} strokeWidth={1.5} /></span>}
-      {manualEditing ? <FileName file={file} display={project?.name} /> : <span className="file-name-text">{project?.name ?? fileName(file)}</span>}
+      <FileName file={file} display={project?.name} />
       <span className="header-spacer" />
       <Tooltip label={manualEditing ? 'Collapse' : 'Close project panel'}>
         <IconButton icon={manualEditing ? PanelLeft : PanelLeftClose} label={manualEditing ? 'Collapse panel' : 'Close project panel'} onClick={onCollapse} />

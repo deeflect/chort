@@ -70,6 +70,7 @@ it('routes only Code bundles and lays out one switchable frame per board in its 
   expect(rows[0]).toMatchObject({ width: 195, height: 422, size: { width: 390, height: 844 } });
   expect(warmBoards(rows, { scale: 0.5, x: 0, y: 0 }, 240, 360, 'c')).toEqual(['c', 'a']);
   expect(warmBoards(rows, { scale: 0.3, x: 0, y: 0 }, 800, 360, null)).toEqual([]);
+  expect(warmBoards(rows, { scale: 0.3, x: 0, y: 0 }, 800, 360, null, id => id !== 'a')).toEqual(['a']); // no picture yet
   expect(zoomAt({ x: 10, y: 10, scale: 1 }, 50, 50, 0.5)).toEqual({ x: 30, y: 30, scale: 0.5 });
 });
 it('opens guarded literal editing or a composer on the same repeated source instance', () => {
@@ -281,7 +282,7 @@ it('labels placeholder foundations and identifies the linked sheet without mixin
   expect(html).toContain('#123');
   expect(html).not.toContain('#fff');
   // Nothing but colours is declared, so type, spacing and motion say they are stand-ins.
-  expect(html.match(/Placeholder — no project tokens yet/g)).toHaveLength(3);
+  expect(html.match(/Example only\. No project tokens yet/g)).toHaveLength(3);
   expect(html).not.toContain('NaN%');
   expect(html).toContain('width:100%');
 });
@@ -349,10 +350,11 @@ it('counts left System issues and right Check badge issues with one shared helpe
 });
 
 it('explains a preview-only outline without suggesting inspection is in progress', () => {
-  const render = (previewOnly: boolean) => renderToStaticMarkup(createElement(OutlineTree, {
-    boards: [board('home')], active: 'home', outlines: {}, pick: null, select: () => {}, systemBySource: new Map(), previewOnly,
+  const render = (note: string, resolutions = {}) => renderToStaticMarkup(createElement(OutlineTree, {
+    boards: [board('home')], active: 'home', outlines: {}, pick: null, select: () => {}, systemBySource: new Map(), note, resolutions,
   }));
-  expect(render(true)).toContain('Preview only');
-  expect(render(true)).not.toContain('Inspecting board');
-  expect(render(false)).toContain('Inspecting board');
+  expect(render('Preview only')).toContain('Preview only');
+  // The row names the size on show, not the first one.
+  expect(render('')).not.toContain('>390<');
+  expect(render('', { home: '390' })).toContain('>390<');
 });

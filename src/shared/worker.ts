@@ -25,10 +25,11 @@ export type WorkerBridge = {
   sanitizeMarkupBatch(items: MarkupItem[]): Record<string, Markup>;
   measure(ids: string[]): Record<string, Box | null>;
   measureCanvas(ids: string[]): Record<string, Box | null>;
-  standaloneHtml(file: string, id: string): Promise<{ html: string; fonts: string[] }>;
+  standaloneHtml(file: string, id: string): Promise<{ html: string; fonts: string[]; note?: string }>;
   computed(ids: string[]): Record<string, Computed | null>;
   check(rootId: string, platformFonts?: Record<string, string[]>, widths?: number[], only?: string[]): DesignReport;
   rect(id: string): Box | null;
+  paintBounds(id: string): Box | null;
   measureContent(id: string, axes: 'height' | 'width' | 'both'): { width: number; height: number } | null;
   previewWidth(id: string, width?: number): void;
   previewState(mainId: string | null, state?: string): void;

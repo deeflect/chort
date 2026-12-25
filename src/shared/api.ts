@@ -7,8 +7,10 @@ import type { TelemetryEventName, TelemetryProps, TelemetryState } from './telem
 export type SystemInfo = { version: string; commit: string; os: string; arch: string };
 export type ReportInput = { text: string; email?: string; logs: boolean; screenshot?: string; crash?: string };
 
+export type FolderInfo = { type: 'folder'; id: string; name: string; parentId: string | null; archived: boolean; open: boolean; active: boolean; modifiedAt: string };
+
 export type ApiMethods = CodeMethods & {
-  'info.get': { params: { profile?: 'code' }; result: { version: string; system: SystemInfo; browser: { found: boolean; name?: string }; workspace: { id: 'local'; name: string; path: string }; port: number; defaultPort?: number; mcpUrl: string; clients: { id: string; name: string; command: string; found: boolean }[]; apps: { id: string; name: string; file: string; config: string; link?: string; codeConfig?: string; codeLink?: string; setup?: boolean; found: boolean }[] } };
+  'info.get': { params: { profile?: 'code' }; result: { version: string; system: SystemInfo; browser: { found: boolean; name?: string }; workspace: { id: 'local'; name: string; path: string }; port: number; defaultPort?: number; mcpUrl: string; clients: { id: string; name: string; command: string; codeCommand?: string; found: boolean }[]; apps: { id: string; name: string; file: string; config: string; link?: string; codeConfig?: string; codeLink?: string; setup?: boolean; found: boolean }[] } };
   'telemetry.get': { params: Record<string, never>; result: TelemetryState };
   'telemetry.set': { params: { enabled: boolean }; result: TelemetryState };
   'telemetry.decide': { params: { enabled: boolean }; result: TelemetryState };
@@ -19,7 +21,9 @@ export type ApiMethods = CodeMethods & {
   'files.create': { params: { name?: string; template?: 'blank' | 'landing' | 'dashboard' | 'mobile' }; result: FileInfo };
   'files.importFrom': { params: { file: string; sourceFile: string; tokens?: boolean; components?: boolean; preview?: boolean }; result: { conflicts?: string[]; tokensImported: number; tokensSkipped: number; componentsImported: number } };
   'files.importPaper': { params: { name?: string; content: string; file?: string }; result: { file: string; pages: number; tokens: number; warnings: string[] } };
-  'folders.create': { params: { name: string; parent?: string | null }; result: { type: 'folder'; id: string; name: string; parentId: string | null; archived: boolean; open: boolean; active: boolean; modifiedAt: string } };
+  'folders.list': { params: Record<string, never>; result: FolderInfo[] };
+  'folders.create': { params: { name: string; parent?: string | null }; result: FolderInfo };
+  'folders.delete': { params: { folder: string }; result: { ok: true } };
   'files.move': { params: { file: string; parent: string | null }; result: FileInfo };
   'files.rename': { params: { file: string; name: string }; result: FileInfo };
   'files.duplicate': { params: { file: string }; result: FileInfo };

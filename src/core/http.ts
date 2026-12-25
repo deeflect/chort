@@ -1,3 +1,4 @@
+import { plainError } from '../shared/plain-error.ts';
 import { mountFrame, frameTarget } from './code/frame.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -81,7 +82,7 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
           const result = await deps.upload?.(file, Buffer.concat(chunks), mime);
           if (!result) throw Error('Upload unavailable');
           res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result));
-        } catch (error) { res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: (error as Error).message })); }
+        } catch (error) { res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: plainError(error) })); }
       })(); return;
     }
     if (req.method === 'GET' && (req.url?.startsWith('/api/thumb?') || req.url?.startsWith('/api/port-ref?') || req.url?.startsWith('/files/') || req.url?.startsWith('/fonts/') || req.url?.startsWith('/models/depth-anything-v2-small/'))) {

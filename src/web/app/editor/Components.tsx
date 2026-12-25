@@ -15,6 +15,7 @@ import { childrenOf, pageOfNode, type Camera, type Rect } from './logic.ts';
 import { Section } from './right/styles/Section.tsx';
 import type { Ctx } from './right/styles/context.ts';
 import { getCamera } from './camera.ts';
+import { editLayers } from './editLayers.ts';
 import { closeMessage, editingIn, editState, fail, getEditing, pageOf, reveal, run, select, setPage, useMessage } from './state.ts';
 import { Properties, PropertyDefinition, propertyLayers } from './ComponentProperties.tsx';
 import { leaveFade } from '../ui/motion.ts';
@@ -120,7 +121,7 @@ export function ComponentSection({ doc, nodes, single }: Ctx) {
   }
   if (!root) return null;
   const actions = <div className="comp-actions">
-    <Button icon={RotateCcw} disabled={!changes.length} onClick={() => void run({ name: 'resetOverrides', args: { id: root.id, deep: true } })}>Reset all</Button>
+    <Button icon={RotateCcw} disabled={!changes.length} onClick={() => void editLayers({ name: 'resetOverrides', args: { id: root.id, deep: true } })}>Reset all</Button>
     <Button icon={Unlink} onClick={() => detach([root.id])}>Detach</Button>
   </div>;
   const exposed = properties.filter(({ source }) => source.propertyName);
@@ -150,7 +151,7 @@ const InstanceChanges = memo(function InstanceChanges({ doc, changes }: { doc: D
         <Icon size={14} strokeWidth={1.5} className="comp-change-icon" aria-hidden />
         <span className="comp-change-name">{change.name}</span>
         <span className="mono comp-change-key">{change.label}</span>
-        <Tooltip label="Reset"><IconButton icon={RotateCcw} size={14} label={`Reset ${change.label} on ${change.name}`} onClick={() => void run({ name: 'resetOverrides', args: { id: change.id, keys: change.keys } })} /></Tooltip>
+        <Tooltip label="Reset"><IconButton icon={RotateCcw} size={14} label={`Reset ${change.label} on ${change.name}`} onClick={() => void editLayers({ name: 'resetOverrides', args: { id: change.id, keys: change.keys } })} /></Tooltip>
       </div>;
     })}
   </div>;
@@ -163,7 +164,7 @@ function StatesSection({ doc, main }: { doc: Doc; main: Node }) {
   const editing = getEditing();
   const current = editing?.main === main.id ? editing.state : null;
   const names = statesOf(doc.nodes, main.id), free = BUILT_IN_STATES.filter(name => !names.includes(name));
-  const add = (name: string) => void run({ name: 'editStates', args: { id: main.id, add: [name] } });
+  const add = (name: string) => void editLayers({ name: 'editStates', args: { id: main.id, add: [name] } });
   const commit = () => {
     const name = draft?.trim() ?? '';
     if (!name) return setDraft(null);
@@ -178,7 +179,7 @@ function StatesSection({ doc, main }: { doc: Doc; main: Node }) {
         <ItemRow label={stateLabel(name)} className={name === current ? 'is-selected' : ''} aria-pressed={name === current}
           trailing={name && <span className="mono">{stateCount(doc.nodes, main.id, name) || ''}</span>} onClick={() => editState(name ? { main: main.id, state: name } : null)} />
         {name && <Tooltip label="Remove"><IconButton icon={Minus} size={14} label={`Remove ${stateLabel(name)}`} className="comp-state-remove"
-          onClick={() => void run({ name: 'editStates', args: { id: main.id, remove: [name] } })} /></Tooltip>}
+          onClick={() => void editLayers({ name: 'editStates', args: { id: main.id, remove: [name] } })} /></Tooltip>}
       </div>)}
       {draft !== null && <Field className="field-row" autoFocus aria-label="State name" placeholder="Name" value={draft} onChange={event => setDraft(event.currentTarget.value)}
         onBlur={() => { if (!draft.trim()) setDraft(null); }}
@@ -197,7 +198,7 @@ function StateSelect({ doc, roots }: { doc: Doc; roots: Node[] }) {
   return <div className="comp-row">
     <span className="comp-label">State</span>
     <SelectTrigger label="State" className="comp-state-select" value={one === undefined ? 'Mixed' : stateLabel(one)}
-      items={() => [null, ...names].map(name => ({ label: stateLabel(name), checked: name === one, onSelect: () => void run({ name: 'pickState', args: { ids: roots.map(root => root.id), state: name } }) }))} />
+      items={() => [null, ...names].map(name => ({ label: stateLabel(name), checked: name === one, onSelect: () => void editLayers({ name: 'pickState', args: { ids: roots.map(root => root.id), state: name } }) }))} />
   </div>;
 }
 
@@ -207,10 +208,10 @@ export function overRing(node: Node | null, property: string) {
   const state = node && editingIn([node.id]);
   if (node && state) {
     const keys = (Object.hasOwn(node.states ?? {}, state) ? node.states![state] : []).map(([name]) => name).filter(name => name.startsWith(property));
-    return keys.length ? <ResetRing label="Reset to default" onClick={() => void run({ name: 'setStyles', args: { ids: [node.id], remove: keys, state } })} /> : null;
+    return keys.length ? <ResetRing label="Reset to default" onClick={() => void editLayers({ name: 'setStyles', args: { ids: [node.id], remove: keys, state } })} /> : null;
   }
   const keys = overKeys(node, property);
-  return node && keys.length ? <ResetRing label="Reset to main" onClick={() => void run({ name: 'resetOverrides', args: { id: node.id, keys } })} /> : null;
+  return node && keys.length ? <ResetRing label="Reset to main" onClick={() => void editLayers({ name: 'resetOverrides', args: { id: node.id, keys } })} /> : null;
 }
 
 // Canvas chip (board 31) above the selected or hovered main or instance. Rects are read once per target and doc change and

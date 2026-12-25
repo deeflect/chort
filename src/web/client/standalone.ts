@@ -37,7 +37,7 @@ async function imageData(path: string): Promise<string> {
   } finally { URL.revokeObjectURL(image.src); }
 }
 
-export async function standaloneHtml(renderer: Renderer, file: string, id: string): Promise<{ html: string; fonts: string[] }> {
+export async function standaloneHtml(renderer: Renderer, file: string, id: string): Promise<{ html: string; fonts: string[]; note?: string }> {
   const root = renderer.element(id);
   if (!root?.isConnected || !renderer.hosts.has(id) || renderer.doc.pages[renderer.doc.nodes[id].parent]?.archive)
     throw Error('Select one Draft board to export HTML.');
@@ -56,6 +56,31 @@ export async function standaloneHtml(renderer: Renderer, file: string, id: strin
     return images.get(key)!.catch(() => { unsupported.add(`${name} (unreadable image)`); return ''; });
   };
 
+  // Snapshot every shader canvas under this board at 1x before walking the DOM.
+  const shaderCanvases = new Map<HTMLCanvasElement, string>();
+  const shadedNodes: { el: HTMLElement; canvas: HTMLCanvasElement }[] = [];
+  for (const el of [root, ...root.querySelectorAll<HTMLElement>('[data-node-id]')]) {
+    const nodeId = el.dataset.nodeId;
+    const node = nodeId && renderer.element(nodeId) === el ? renderer.doc.nodes[nodeId] : undefined;
+    if (!node?.shader || node.type === 'video') continue;
+    const canvas = el.querySelector<HTMLCanvasElement>(':scope > canvas[aria-hidden="true"]');
+    if (canvas) shadedNodes.push({ el, canvas });
+  }
+  if (shadedNodes.length) {
+    await Promise.all([...root.querySelectorAll<HTMLImageElement>('img[data-shader-source]')].map(img => img.decode().catch(() => {})));
+    renderer.drawShaders(1, id);
+    try {
+      for (const { canvas } of shadedNodes) {
+        if (!canvas.width || !canvas.height) { shaderCanvases.set(canvas, ''); continue; }
+        let data = '';
+        try { data = canvas.toDataURL('image/png'); } catch { data = ''; }
+        shaderCanvases.set(canvas, data.startsWith('data:image/png;base64,') ? data : 'error');
+      }
+    } finally {
+      renderer.drawShaders(0, id);
+    }
+  }
+
   // Only keep IDs needed for local gradient and clip references, with anonymous names.
   const fragments = new Map<string, string>();
   for (const def of root.querySelectorAll('svg :is(clipPath,linearGradient,radialGradient)[id]')) {
@@ -63,17 +88,35 @@ export async function standaloneHtml(renderer: Renderer, file: string, id: strin
     fragments.set(def.id, `v${fragments.size}`);
   }
   const output = document.implementation.createHTMLDocument();
-  function copy(el: HTMLElement | SVGElement, owner: string): HTMLElement | SVGElement {
+  let stillShaders = 0;
+  function copy(el: HTMLElement | SVGElement, owner: string): HTMLElement | SVGElement | null {
+    if (el instanceof HTMLImageElement && el.dataset.shaderSource === 'true') return null;
+    if (el instanceof HTMLCanvasElement && shaderCanvases.has(el)) {
+      const data = shaderCanvases.get(el)!;
+      if (!data) return null;
+      if (data === 'error') { unsupported.add(`${owner} (shader)`); return null; }
+      const img = output.createElement('img');
+      img.setAttribute('alt', '');
+      img.setAttribute('aria-hidden', 'true');
+      img.setAttribute('src', data);
+      img.style.cssText = el.style.cssText;
+      return img;
+    }
     const nodeId = el.dataset.nodeId;
     const node = nodeId && renderer.element(nodeId) === el ? renderer.doc.nodes[nodeId] : undefined;
     const name = node && /[\\/]/.test(node.name) ? node.type : node?.name ?? owner;
+    if (node?.type === 'video') {
+      unsupported.add(`${name} (video)`);
+      return output.createElement('div');
+    }
     const tag = el.localName;
     const svg = el instanceof SVGElement;
     const allowed = svg ? SVG_TAGS.has(tag) : /^(div|img|span|b|strong|i|em|u|s|br)$/.test(tag);
-    if (!allowed || node?.shader) {
-      unsupported.add(`${name} (${node?.shader ? node.shader.kind + ' shader' : tag})`);
+    if (!allowed) {
+      unsupported.add(`${name} (${tag})`);
       return output.createElement('div');
     }
+    if (node?.shader) stillShaders++;
     const dest = svg ? output.createElementNS('http://www.w3.org/2000/svg', tag) : output.createElement(tag);
     const computed = getComputedStyle(el);
     if (svg) {
@@ -89,9 +132,15 @@ export async function standaloneHtml(renderer: Renderer, file: string, id: strin
     }
     if (node?.type === 'svg' && !el.querySelector('svg > *')) unsupported.add(`${name} (empty SVG)`);
     if (node?.type === 'image') {
-      pending.push(asset(el.getAttribute('src') ?? '', name).then(data => dest.setAttribute('src', data)));
-      // The renderer defaults alt to a layer name, which can be an import path.
-      dest.setAttribute('alt', '');
+      if (node.shader) {
+        const srcImg = el.querySelector<HTMLImageElement>(':scope > img[data-shader-source]');
+        if (!node.src || !ASSET_PATH.test(node.src)) unsupported.add(`${name} (unsupported image)`);
+        else if (!srcImg?.naturalWidth) unsupported.add(`${name} (unreadable image)`);
+      } else {
+        pending.push(asset(el.getAttribute('src') ?? '', name).then(data => dest.setAttribute('src', data)));
+        // The renderer defaults alt to a layer name, which can be an import path.
+        dest.setAttribute('alt', '');
+      }
     }
     if (node?.styles.some(([, value]) => !safeCssValue(value, node.type === 'svg'))) unsupported.add(`${name} (unsafe CSS)`);
     for (const property of el.style) {
@@ -116,8 +165,10 @@ export async function standaloneHtml(renderer: Renderer, file: string, id: strin
     }
     for (const child of el.childNodes) {
       if (child instanceof SVGElement && ['title', 'desc', 'metadata'].includes(child.localName)) continue;
-      if (child instanceof HTMLElement || child instanceof SVGElement) dest.append(copy(child, name));
-      else if (!svg && child.nodeType === Node.TEXT_NODE) {
+      if (child instanceof HTMLElement || child instanceof SVGElement) {
+        const copied = copy(child, name);
+        if (copied) dest.append(copied);
+      } else if (!svg && child.nodeType === Node.TEXT_NODE) {
         dest.append(child.textContent ?? '');
         for (const face of computed.fontFamily.match(/"[^"]+"|[^,"]+/g) ?? []) {
           const family = face.trim().replace(/^"|"$/g, '');
@@ -127,8 +178,9 @@ export async function standaloneHtml(renderer: Renderer, file: string, id: strin
     }
     return dest;
   }
-  const board = copy(root, '');
+  const board = copy(root, '')!;
   await Promise.all(pending);
   if (unsupported.size) throw Error(`HTML export doesn't support ${[...unsupported].join(', ')}.`);
-  return { html: `${HEAD}${board.outerHTML}</body></html>`, fonts: [...fonts] };
+  const note = stillShaders ? (stillShaders === 1 ? 'Shader exported as a still image.' : 'Shaders exported as still images.') : undefined;
+  return { html: `${HEAD}${board.outerHTML}</body></html>`, fonts: [...fonts], ...(note ? { note } : {}) };
 }

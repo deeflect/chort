@@ -18,7 +18,7 @@ function HexField({ value }: { value: string }) {
   const valid = hexColor(text);
   return <label className="field field-row set-hex">
     <Swatch background={valid ?? value} />
-    <input className="mono" aria-label="New board colour" spellCheck={false} value={text} aria-invalid={!valid || undefined}
+    <input className="mono" aria-label="New board color" spellCheck={false} value={text} aria-invalid={!valid || undefined}
       onChange={event => { setText(event.target.value); const next = hexColor(event.target.value); if (next) setPrefs({ boardColor: next }); }}
       onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
       onBlur={() => setText(valid ?? value)} />
@@ -33,7 +33,7 @@ export function Canvas() {
         <Segmented row className="set-segmented" label="Background" value={prefs.background} onChange={(background: Background) => setPrefs({ background })}
           options={[{ value: 'dots', label: 'Dots' }, { value: 'grid', label: 'Grid' }, { value: 'none', label: 'None' }]} />
       </Line>
-      <Line name="New board colour" description="Fill of a board you draw"><HexField value={prefs.boardColor} /></Line>
+      <Line name="New board color" description="Fill of a board you draw"><HexField value={prefs.boardColor} /></Line>
       <Toggle prefs={prefs} flag="pixelGrid" name="Pixel grid" description="Shows pixel lines when you zoom in close" />
       <Toggle prefs={prefs} flag="comments" name="Show comments" description="Comment pins on the canvas" />
       <Toggle prefs={prefs} flag="rulers" name="Rulers" description="Drag from one to add a guide" />

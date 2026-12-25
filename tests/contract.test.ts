@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -473,6 +473,55 @@ test('an agent opening its MCP session counts as connected before any tool call'
     expect(seen).toEqual(['Claude Code', 'Codex']);
   } finally {
     server.close();
+    await f.close();
+  }
+});
+
+test('set_image replaces video src in place, keeps video rules, and refuses mixing image and video', async () => {
+  const f = await fixture();
+  try {
+    const tool = f.registry.tools.find(t => t.name === 'set_image')!;
+    expect(tool.description.toLowerCase()).toContain('video');
+
+    const root = f.files.path('Example.chort').replace(/\/Example\.chort$/, '');
+    const mp4Bytes = Uint8Array.from([0, 0, 0, 20, ...Buffer.from('ftypisom'), 0, 0, 2, 0, ...Buffer.from('isommp41')]);
+    const mp4Path = join(root, 'clip.mp4');
+    const pngPath = join(root, 'pic.png');
+    await writeFile(mp4Path, mp4Bytes);
+    await writeFile(pngPath, Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]));
+
+    const [imgId, vidId] = (await f.entry.store.commit(human, 'media', {
+      name: 'insertNodes',
+      args: {
+        parent: 'n2',
+        nodes: [
+          { type: 'image', name: 'Photo', styles: [['width', '120px']], src: '' },
+          { type: 'video', name: 'Clip', styles: [['width', '160px'], ['height', '90px']], src: '', video: { loop: true, muted: true, autoplay: false } },
+        ],
+      },
+    })).created;
+    await f.call('get_node_info', { nodeIds: [imgId, vidId] });
+
+    // Refuses mixing image and video, and cleans up unreferenced mismatched assets.
+    await expect(f.call('set_image', { updates: [{ nodeId: vidId, src: pngPath }] })).rejects.toThrow(/Video node .* requires a video source/);
+    await expect(f.call('set_image', { updates: [{ nodeId: imgId, src: mp4Path }] })).rejects.toThrow(/Image node .* requires an image source/);
+    await expect(f.call('set_image', { updates: [{ nodeId: vidId, src: mp4Path, alt: 'Nope' }] })).rejects.toThrow(/do not accept alt/);
+    const assetsDir = join(f.files.path('Example.chort'), 'assets');
+    expect(await readdir(assetsDir).catch(() => [])).toEqual([]);
+
+    // Replaces video src in place while preserving layer id, styles and playback flags.
+    await f.call('set_image', { updates: [{ nodeId: vidId, src: mp4Path }] });
+    const afterVid = f.entry.store.snapshot().nodes[vidId];
+    expect(afterVid).toMatchObject({ id: vidId, type: 'video', styles: [['width', '160px'], ['height', '90px']], video: { loop: true, muted: true, autoplay: false } });
+    expect(afterVid.src).toMatch(/^assets\/[a-f0-9]{64}\.mp4$/);
+
+    // Existing bundle assets are also kind-checked.
+    await expect(f.call('set_image', { updates: [{ nodeId: imgId, src: afterVid.src! }] })).rejects.toThrow(/Image node .* requires an image source/);
+    await f.call('set_image', { updates: [{ nodeId: imgId, src: pngPath, alt: 'Still' }] });
+    const afterImg = f.entry.store.snapshot().nodes[imgId];
+    expect(afterImg.src).toMatch(/^assets\/[a-f0-9]{64}\.png$/);
+    await expect(f.call('set_image', { updates: [{ nodeId: vidId, src: afterImg.src! }] })).rejects.toThrow(/Video node .* requires a video source/);
+  } finally {
     await f.close();
   }
 });

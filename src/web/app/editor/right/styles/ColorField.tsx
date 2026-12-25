@@ -45,7 +45,7 @@ export function ColorField({ label, value, token, mixed, dot, tokens, onCommit, 
   const blur = (commit: (text: string) => void) => (event: React.FocusEvent<HTMLInputElement>) => { if (skip.current) { skip.current = false; return; } commit(event.currentTarget.value); };
 
   return <div ref={field} className={`field field-row ins-field ins-color${dot ? ' has-dot' : ''} ${className}`}>
-    <SwatchButton label={`${label} colour`} background={value} mixed={mixed} aria-haspopup="dialog" aria-expanded={!!anchor}
+    <SwatchButton label={/color/i.test(label) ? label : `${label} color`} background={value} mixed={mixed} aria-haspopup="dialog" aria-expanded={!!anchor}
       onClick={() => setAnchor(anchor ? null : field.current!.getBoundingClientRect())} />
     <input className="mono ins-color-name" aria-label={label} value={draft.name ?? name} placeholder={mixed ? 'Mixed' : undefined} spellCheck={false}
       onChange={event => setDraft({ name: event.currentTarget.value })} onKeyDown={keys} onBlur={blur(commitName)} />

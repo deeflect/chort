@@ -52,7 +52,7 @@ it('discovers and moves code bundles without loading Classic, inheriting duplica
 
 it('binds only a trusted checkout locally and persists anchored comment replies, resolution and deletion', async () => {
   const file = await create(), repo = join(root,'repo');
-  await mkdir(repo);
+  await mkdir(join(repo,'boards'),{recursive:true}); await writeFile(join(repo,'boards/welcome.board.tsx'),''); // linking drops a starter board the checkout lacks
   await call('trust',{file}); await call('link',{file,root:repo});
   expect(await readFile(join(root,file,'chort.json'),'utf8')).not.toContain(repo);
   const thread = await call('comment',{file,boardId:'welcome',source:'boards/welcome.board.tsx:8:4',instanceHint:2,text:'Change title',edit:{prop:'color',from:'ink',to:'muted'}}) as {id:string};
@@ -245,6 +245,9 @@ it('lints Code Mode copy without color false positives and catches palette, hove
   expect(rules('boards/a.board.tsx', '<p className="text-[#123456]">x</p>', 'const s = { color: "#111" };', '<path fill="#000" />', 'background: lab(50% 40 59);', 'color: hwb(12 50% 0%);', 'const c = "#abc";'))
     .toEqual(Array(6).fill('raw-color'));
   expect(rules('styles.css', '.a { --x: #1042; }')).toEqual(['raw-color']);
+  // motion.ts is where hand-written frame loops belong; flagging them there made agents delete the animation.
+  for (const file of ['motion.ts', 'src/motion.ts']) expect(rules(file, 'this.frame = requestAnimationFrame(tick);'), file).toEqual([]);
+  expect(lintSource('boards/a.board.tsx', 'requestAnimationFrame(tick);')).toMatchObject([{ rule: 'timer-animation', message: expect.stringMatching(/motion\.ts.*never delete/) }]);
   for (const file of ['tokens.css', 'src/tokens.css', 'styles/tokens.css']) expect(rules(file, ':root { --brand: #abc; --ink: oklch(0.2 0 0); }', '.x { @apply bg-gray-500; }'), file).toEqual([]);
   expect(rules('boards/a.board.tsx', '<p className="text-gray-500 hover:bg-red-50">x</p>', '<p className="text-primary bg-muted/50 to-transparent">x</p>')).toEqual(['tailwind-palette-color']);
   expect(rules('boards/a.board.tsx', 'className="hover:border"', 'className="hover:w-12"', 'className="focus:h-[2px]"', 'className="hover:tracking-wide"', 'className="hover:border-primary hover:bg-card"'))

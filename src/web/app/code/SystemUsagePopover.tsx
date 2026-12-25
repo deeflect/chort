@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowUpRight, Check, ChevronDown, Component, Copy, Monitor, PanelTop, Smartphone, Tag } from 'lucide-react';
-import type { Board, SystemComponent, SystemElement, SystemItemUsage } from '../../../shared/code.ts';
+import type { Board, SystemComponent, SystemElement, SystemItemUsage, SystemUsage } from '../../../shared/code.ts';
 import { Chip, Disclosure, IconButton, Row, useCopy } from '../ui/controls.tsx';
 import { Menu } from '../ui/Menu.tsx';
 
@@ -162,4 +162,25 @@ export function SystemIdentitySection({
       )}
     </section>
   );
+}
+
+export function systemSources(elements: SystemElement[], components: SystemComponent[], usage: SystemUsage | undefined, families: ReadonlyMap<string, { examples: { source: string }[] }>) {
+  const map = new Map<string, ActiveSystemItem>();
+  for (const item of [...components, ...elements]) {
+    const found = families.get(item.id);
+    const kind = components.includes(item) ? 'component' : 'element';
+    const entry: ActiveSystemItem = { item, kind, usage: usage?.items[item.id] };
+    // A field and its containing page can share a file. Only register the field's own anchors.
+    if (found) {
+      for (const e of found.examples) map.set(e.source, entry);
+    } else if (item.source && !map.has(item.source)) map.set(item.source, entry);
+  }
+  return map;
+}
+
+export function systemItem(id: string, elements: SystemElement[], components: SystemComponent[], usage?: SystemUsage): ActiveSystemItem | null {
+  const el = elements.find((e) => e.id === id);
+  if (el) return { item: el, kind: 'element', usage: usage?.items[id] };
+  const cmp = components.find((c) => c.id === id);
+  return cmp ? { item: cmp, kind: 'component', usage: usage?.items[id] } : null;
 }

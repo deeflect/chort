@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { ControlRailValue } from '../ui/controls.tsx';
+import { useState, type ComponentProps, type ReactNode } from 'react';
+import { ControlRailValue, IconButton } from '../ui/controls.tsx';
 import { Menu, type MenuItem } from '../ui/Menu.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 
@@ -18,5 +18,13 @@ export function RailMenu({ label, name, align, items, children }: {
       </Tooltip>
       {anchor && <Menu anchor={anchor} align={align} label={label} onClose={() => setAnchor(null)} items={items} />}
     </>
+  );
+}
+
+export function Action({ keys, ...p }: ComponentProps<typeof IconButton> & { keys?: string }) {
+  return (
+    <Tooltip label={p.label} keys={keys}>
+      <IconButton {...p} />
+    </Tooltip>
   );
 }

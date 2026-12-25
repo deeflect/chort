@@ -59,12 +59,15 @@ const published = <T extends { '~standard': unknown }>(schema: T, override: obje
   return { '~standard': { ...standard, ...override, jsonSchema: { ...standard.jsonSchema, input: (options: unknown) => lean(standard.jsonSchema.input(options)) } } } as unknown as T;
 };
 
+const INITIALIZE_LIMIT = 64 * 1024, SESSION_NAMES = 500;
 const INSTANCE = /^[\w.-]{1,64}$/;
 const pathClient = (pathname: string) => pathname.endsWith('/claude') ? 'Claude Code' : clients.find(client => pathname.endsWith(`/${client.id}`))?.name;
 const codeTurnKind = (action: string): 'read' | 'write' | 'check' => action === 'resolve' ? 'write' : action === 'check' || action === 'finish' ? 'check' : 'read';
 
 export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry>; code?: ReturnType<typeof createCode>; agents?: ReturnType<typeof createAgents>; turns?: ReturnType<typeof createTurns>; files?: Pick<ReturnType<typeof createFiles>, 'located'>; telemetry?: Telemetry; openCode?: (file: string, by: string) => Promise<void>; version?: string }) {
   const page = createJsonPager();
+  // 2025 clients on the base URL name themselves once, in initialize; their session id carries the name from then on.
+  const sessionNames = new Map<string, string>();
   const handler = createMcpHandler(request => {
     const url = request.requestInfo ? new URL(request.requestInfo.url) : undefined;
     const session = request.requestInfo?.headers.get('mcp-session-id')?.trim() || undefined;
@@ -72,11 +75,11 @@ export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry
     const instance = url?.searchParams.get('instance');
     const sessionId = session ?? (instance ? `instance:${instance}` : undefined);
     const code = url?.searchParams.get('profile') === 'code';
-    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.2.5' }, { instructions: code ? codeInstructions : instructions, capabilities: { tools: {} } });
+    const server = new McpServer({ name: 'chort', version: deps.version ?? '0.2.6' }, { instructions: code ? codeInstructions : instructions, capabilities: { tools: {} } });
     type McpCtx = { mcpReq: { envelope?: unknown } };
     const clientName = (ctx: McpCtx) => {
       const envelope = ctx.mcpReq.envelope as Record<string, { name?: string }> | undefined;
-      return envelope?.[CLIENT_INFO_META_KEY]?.name ?? pathClient(url?.pathname ?? '');
+      return envelope?.[CLIENT_INFO_META_KEY]?.name ?? pathClient(url?.pathname ?? '') ?? (session && sessionNames.get(session));
     };
     const profileName = code ? 'code' : url?.searchParams.get('profile') === 'core' ? 'core' : 'default';
     const invoke = async (tool: string, action: string, args: Record<string, unknown>, ctx: McpCtx, run: () => Promise<unknown>) => {
@@ -175,7 +178,23 @@ export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry
     if (client && deps.agents) void deps.agents.seen(deps.agents.identify(client)).catch(error => { if (!loggedSeen) console.error('Agent registration failed:', error); loggedSeen = true; });
     // Serving stays stateless, but a 2025 client keeps the id it is handed and sends it back, so two processes of one client
     // get separate turns, Stop and focus. 2026 requests carry Mcp-Method and have no sessions; this call's own sessionId stays unset.
-    if (req.method === 'POST' && !req.headers['mcp-session-id'] && !req.headers['mcp-method']) res.setHeader('Mcp-Session-Id', crypto.randomUUID());
+    if (req.method === 'POST' && !req.headers['mcp-session-id'] && !req.headers['mcp-method']) {
+      const session = crypto.randomUUID();
+      res.setHeader('Mcp-Session-Id', session);
+      if (!client && Number(req.headers['content-length']) <= INITIALIZE_LIMIT) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        let body: { method?: unknown; params?: { clientInfo?: { name?: unknown } } } | undefined;
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+        catch { res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })); return; }
+        const name = body?.method === 'initialize' ? body.params?.clientInfo?.name : undefined;
+        if (typeof name === 'string') {
+          if (sessionNames.size >= SESSION_NAMES) sessionNames.delete(sessionNames.keys().next().value!);
+          sessionNames.set(session, name.slice(0, 200));
+        }
+        return node(req, res, body);
+      }
+    }
     return node(req, res);
   };
 }

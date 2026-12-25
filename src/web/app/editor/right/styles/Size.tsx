@@ -4,7 +4,7 @@ import { expand, ONE } from '../../../../inspect/box.ts';
 import { authored, write, type Extra } from '../../../../inspect/model.ts';
 import { parseTransform, readKind, writeKind, type Kind } from '../../../../inspect/transform.ts';
 import { percentOf, readSize, sizeLabel, writeSize, type Axis } from '../../../../inspect/size.ts';
-import type { Style } from '../../../../../shared/types.ts';
+import type { Node, Style } from '../../../../../shared/types.ts';
 import { resolved, tokenLiteral, tokensOf, useTokenField } from './Tokens.tsx';
 import { IconTile, Row } from '../../../ui/controls.tsx';
 import { Menu } from '../../../ui/Menu.tsx';
@@ -58,6 +58,15 @@ function Containers({ ctx, close }: { ctx: Ctx; close: () => void }) {
   </div>;
 }
 
+// W and H show the outer size. On a content-box layer the CSS size excludes borders and padding, so they come off a typed px.
+function innerSize(ctx: Ctx, node: Node, axis: Axis, css: string): string {
+  const computed = ctx.facts.computed?.[node.id], px = /^(\d*\.?\d+)px$/.exec(css);
+  if (!px || computed?.['box-sizing'] !== 'content-box') return css;
+  const sides = axis === 'width' ? ['left', 'right'] : ['top', 'bottom'], padding = expand(computed.padding ?? '') ?? [0, 0, 0, 0];
+  const edges = sides.reduce((sum, side) => sum + (Number.parseFloat(computed[`border-${side}-width`]) || 0), axis === 'width' ? padding[1] + padding[3] : padding[0] + padding[2]);
+  return `${Math.max(0, Number(px[1]) - edges)}px`;
+}
+
 function SizeMode({ ctx, axis }: { ctx: Ctx; axis: Axis }) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const node = ctx.single!, parent = ctx.facts.parent;
@@ -85,7 +94,7 @@ export function Size({ ctx, axis }: { ctx: Ctx; axis: Axis }) {
   const value = field(ctx, axis);
   const mode = single ? readSize(single, ctx.facts.parent, axis) : 'fixed';
   const relative = mode === 'relative';
-  const node = single ?? ctx.nodes[0];
+  const node = single ?? ctx.nodes[0], preview = livePreview(ctx.ids, [axis]);
   // Fill / Fit read as the mode; a scrubbed, stepped or typed number makes the size fixed.
   const label = !value.mixed && !value.token ? sizeLabel(mode) : null;
   const token = axis === 'width' && value.token?.startsWith(CONTAINER) ? value.token : undefined, own = token ? tokenLiteral(ctx.doc, token) : '';
@@ -94,6 +103,7 @@ export function Size({ ctx, axis }: { ctx: Ctx; axis: Axis }) {
     onDetach: () => apply(() => write('width', own || value.value, ctx.nodes, ctx.facts)),
     parse: text => { const css = parseNumber(text); return /^\d*\.?\d+px$/.test(css) ? css : null; }, onUse: css => apply(() => write(axis, css, ctx.nodes, ctx.facts)) });
   return <>{bound.popup}<Num ctx={ctx} id={axis} lead={axis === 'width' ? 'W' : 'H'} property={axis} label={title(axis)} min={0}
+    {...(single && { onCommit: (css: string) => apply(() => write(axis, innerSize(ctx, single, axis, css), ctx.nodes, ctx.facts)), onPreview: (css: string | null) => preview(css && innerSize(ctx, single, axis, css)) })}
     trailing={single && <SizeMode ctx={ctx} axis={axis} />} className={single ? 'has-chevron' : ''}
     {...(bound.token ? { token: bound.token, onToken: bound.onToken, tokenValue: bound.tokenValue } : {})}
     {...(label ? { format: (css: string) => css === value.value ? label : formatNumber(css), parse: (text: string) => /^(fill|fit)$/i.test(text.trim()) ? null : parseNumber(text) } : {})}

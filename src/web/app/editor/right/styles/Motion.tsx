@@ -8,7 +8,7 @@ import { reducedMotion } from '../../../ui/motion.ts';
 import { Popover } from '../../../ui/Popover.tsx';
 import { PreviewTile } from '../../../ui/PreviewTile.tsx';
 import { clampMotionTime, playMotion, stopMotion } from '../../Motion.tsx';
-import { run } from '../../state.ts';
+import { editLayers } from '../../editLayers.ts';
 import type { Ctx } from './context.ts';
 import { choice, NumberField, Select } from './NumberField.tsx';
 import { Remove } from './rows.tsx';
@@ -91,6 +91,11 @@ function PresetMenu({ ctx, node, presets, anchor, onPick, onClose }: { ctx: Ctx;
     } catch (error) { renderer.dispose(); throw error; }
     return () => { cancelAnimationFrame(frame); renderer.dispose(); };
   }, [look]);
+  // It is tall: keep it above the canvas tools, which the shared placement does not know about.
+  useLayoutEffect(() => {
+    const pop = stages.current[0]?.closest<HTMLElement>('.motion-menu'), tools = document.querySelector('.canvas-tools')?.getBoundingClientRect();
+    if (pop && tools) pop.style.top = `${Math.max(8, Math.min(parseFloat(pop.style.top), tools.top - 8 - pop.offsetHeight))}px`;
+  }, [anchor]);
   return <Popover anchor={anchor} label="Add motion" onClose={onClose} className="motion-menu">
     <div className="motion-tiles">
       {presets.map((motion, index) => <PreviewTile key={motion.effect + (motion.control ?? '')} label={motionLabel(node, motion)} stage={el => { stages.current[index] = el; }} onClick={() => onPick(motion)} />)}
@@ -114,7 +119,7 @@ export function MotionSection(ctx: Ctx) {
       if (client.mirror.file !== file) return null;
       const motion = edit(client.documents.get(file)?.doc.nodes[node.id]?.motion ?? []);
       stopMotion();
-      return run({ name: 'setMotion', args: { ids: [node.id], motion: motion.length ? motion : null } }, file);
+      return editLayers({ name: 'setMotion', args: { ids: [node.id], motion: motion.length ? motion : null } }, file);
     });
   };
   const change = (index: number, next: Partial<Motion>) => void save(list => list.map((item, at) => at === index ? { ...item, ...next } : item));

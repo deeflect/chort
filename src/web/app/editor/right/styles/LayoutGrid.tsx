@@ -1,5 +1,5 @@
 import type { LayoutGrid as Grid } from '../../../../../shared/types.ts';
-import { run } from '../../state.ts';
+import { editLayers } from '../../editLayers.ts';
 import type { Ctx } from './context.ts';
 import { choice, NumberField, Select } from './NumberField.tsx';
 import { Section } from './Section.tsx';
@@ -13,7 +13,7 @@ const whole = (min: number) => (text: string) => { const n = Number(text.trim().
 // An artboard's layout grids: drawn on the canvas, edges are snap targets, never part of the design's HTML.
 export function LayoutGrid(ctx: Ctx) {
   const node = ctx.single!, grids = node.grids ?? [];
-  const save = (next: Grid[]) => void run({ name: 'setGrids', args: { id: node.id, grids: next } });
+  const save = (next: Grid[]) => void editLayers({ name: 'setGrids', args: { id: node.id, grids: next } });
   const edit = (i: number, next: Grid) => save(grids.map((grid, j) => j === i ? next : grid));
   const add = () => save([...grids, START.columns]);
   if (!grids.length) return <Section title="Layout grid" empty onAdd={add} />;

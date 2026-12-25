@@ -277,8 +277,9 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
       if (!op.args.updates.length || new Set(op.args.updates.map(update => update.id)).size !== op.args.updates.length) throw new Error('Invalid image targets');
       for (const { id, src, alt } of op.args.updates) {
         const node = need(doc.nodes, id, unknownNode);
-        if (node.type !== 'image') throw new Error('Not an image node');
-        if (node.src !== src) delete node.depthSrc;
+        if (node.type !== 'image' && node.type !== 'video') throw new Error('Not an image or video node');
+        if (node.type === 'video' && alt !== undefined) throw new Error('Video nodes do not accept alt text');
+        if (node.type === 'image' && node.src !== src) delete node.depthSrc;
         node.src = src;
         if (alt !== undefined) node.alt = alt;
         mark(result, id);

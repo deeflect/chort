@@ -48,7 +48,7 @@ Wrap each board's root in `<MotionConfig reducedMotion="user">`: Motion drops tr
 
 ## 6. Capture, Pause and slow-mo hygiene
 Chort captures, Pauses and slows boards (Replay, Pause, 0.25×, 0.1×) by controlling CSS and Web Animations. Keep motion inside what it can control:
-- Animate with CSS or Motion only. No `setInterval`/`setTimeout` chains or hand `requestAnimationFrame` loops driving visuals; they ignore Pause and break captures.
+- Prefer CSS or Motion: hand `requestAnimationFrame` loops ignore Pause. Where one is needed (a rolling figure, a tween over SVG points), keep it in `motion.ts`, ending on the final value. Never flatten an existing animation to pass `check`.
 - Entrances finish on their own into the final layout; content never waits on a timer to appear.
 - A board whose first frame isn't final (entrance motion, late fonts, an image decoding) gates its capture:
 ```ts

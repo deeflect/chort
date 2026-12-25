@@ -209,9 +209,9 @@ it('aligns dock and comment controls, keeps configs readable and opens blank dra
     await page.click(mode + ' [data-value="agent"]');
     await page.click('button[aria-label="New file"]');
     await page.click('.menu ::-p-text(New draft)');
-    await page.waitForSelector('.new-artboard-slot');
-    expect.soft(await page.$('.new-artboard-slot :is(button, p, .glyph)')).toBeNull();
-    await page.keyboard.press('c');
+    await page.waitForSelector('.new-artboard-slot button'); // the slot alone may still be the loading skeleton
+    await page.keyboard.press('c'); // the starter steps aside so an empty page still takes comments
+    await page.waitForFunction(() => document.querySelector('.new-artboard-slot')?.textContent === 'Click to comment');
     await page.click('.viewport');
     await page.waitForSelector('.pin-shell textarea:focus');
     expect(await page.$('.new-artboard-slot')).toBeNull();

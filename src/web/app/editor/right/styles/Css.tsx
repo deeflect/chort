@@ -60,23 +60,23 @@ function downloadBlob(blob: Blob, download: string) {
 export function BoardHtml({ file, board }: { file: string; board: Node }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [fonts, setFonts] = useState<string[]>([]);
+  const [notes, setNotes] = useState<string[]>([]);
   const download = async () => {
-    setBusy(true); setError(''); setFonts([]);
+    setBusy(true); setError(''); setNotes([]);
     try {
       const { mirror } = client;
       if (mirror.file !== file) throw Error('Board is no longer open.');
       const result = await standaloneHtml(mirror.renderer, file, board.id);
       const name = /[\\/:]/.test(board.name) ? 'Board' : board.name;
       downloadBlob(new Blob([result.html], { type: 'text/html;charset=utf-8' }), `${name}.html`);
-      setFonts(result.fonts);
+      setNotes([...(result.fonts.length ? [`Local fonts required · ${result.fonts.join(', ')}`] : []), ...(result.note ? [result.note] : [])]);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setBusy(false); }
   };
   return <>
     <Button className="ins-export-button" title="Animated images export as stills" icon={Download} disabled={busy} aria-busy={busy} onClick={download}>Export standalone HTML</Button>
-    {!!fonts.length && <span className="menu-hint" role="status">Local fonts required · {fonts.join(', ')}</span>}
+    {notes.map(note => <span key={note} className="menu-hint" role="status">{note}</span>)}
     {error && <p className="import-url-error ins-export-error" role="alert">{error}</p>}
   </>;
 }
@@ -142,7 +142,7 @@ export function Export(ctx: Ctx & { file: string }) {
         {video && <NumberField label="Export seconds" value={String(item.seconds ?? videoSeconds(ctx.doc, node.id))} format={css => `${css}s`} min={1}
           parse={text => { const seconds = Math.round(parseFloat(text)); return Number.isFinite(seconds) ? String(Math.min(60, Math.max(1, seconds))) : null; }}
           onCommit={css => change({ seconds: Number(css) })} />}
-        <Select label="Format" value={FORMAT_LABEL[item.format]} items={() => FORMATS.flatMap((format): MenuItem[] => [...(format === 'svg' || format === 'mp4' || format === 'handoff' ? ['separator' as const] : []),
+        <Select label="Format" value={FORMAT_LABEL[item.format]} items={() => FORMATS.filter(format => format !== 'svg' || node.type === 'svg').flatMap((format): MenuItem[] => [...(format === 'svg' || format === 'mp4' || format === 'handoff' ? ['separator' as const] : []),
           // Video scale is capped at 2x and the seconds field only applies to video.
           { label: FORMAT_LABEL[format], checked: format === item.format, onSelect: () => change(isVideo(format) ? { format, ...(parseFloat(item.scale) > 2 ? { scale: '2x' } : {}) } : { format, seconds: undefined, ...(format === 'handoff' ? { scale: '1x' } : {}) }) }])} />
         <Tooltip label="Remove"><IconButton icon={Minus} label="Remove export" onClick={() => save(list.filter((_, at) => at !== index))} /></Tooltip>

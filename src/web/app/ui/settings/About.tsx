@@ -32,7 +32,7 @@ export function About({ version }: { version?: string }) {
       <External href={CHORT_ISSUES_URL} label="Issues & roadmap" />
       <External href={CHORT_AUTHOR_URL} label="Made by Dee" value="deeflect.com" />
       <External href={CHORT_SESSION_URL} label="Team working sessions" value="hi@deeflect.com" />
-      <div className="set-about-row"><span>Licence</span><span className="set-about-value">AGPL-3.0</span></div>
+      <div className="set-about-row"><span>License</span><span className="set-about-value">AGPL-3.0</span></div>
       <button type="button" className="set-about-row interactive" onClick={openReport}>
         <span>Report a bug</span><span className="set-about-end"><ChevronRight size={14} strokeWidth={1.5} aria-hidden /></span>
       </button>

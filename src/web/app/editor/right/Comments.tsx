@@ -13,7 +13,7 @@ import { Menu, type MenuItem } from '../../ui/Menu.tsx';
 import { Tooltip } from '../../ui/Tooltip.tsx';
 import { attachmentName, authorKey, clipboardImages, filterThreads, IMAGE_ACCEPT, nodeLabel, pageOfNode, threadAuthors, uploadMime, type ThreadFilter } from '../logic.ts';
 import './comments.css';
-import { fail, getPrefs, keepReply, notify, replyOf, run, selectThread, setPrefs, useEditor, usePrefs, useReply, type Reply } from '../state.ts';
+import { fail, getPrefs, keepReply, lastError, notify, replyOf, run, selectThread, setPrefs, useEditor, usePrefs, useReply, type Reply } from '../state.ts';
 
 // The server stamps author, time and actor; the shared Operation type still lists them (contract gap).
 const send = (name: string, args: Record<string, unknown>) => run({ name, args } as unknown as Operation);
@@ -49,9 +49,9 @@ export function AuthorTile({ actor }: { actor: Actor }) {
 }
 
 const emptyReply: Reply = {text:'',files:[]};
-// onBlurEmpty: leaving the field with nothing typed (the draft composer closes then). onSubmit resolving false (a failed post) puts
-// the sent text and images back; initial and onDraft carry the unsent ones in and out.
-export function ReplyField({ file, threadId, placeholder, label, onSubmit, onEscape, onBlurEmpty, autoFocus, initial, onDraft }: { file: string; threadId?: string; placeholder: string; label: string; onSubmit: (text: string, attachments: Attachment[]) => void | Promise<boolean>; onEscape?: () => void; onBlurEmpty?: () => void; autoFocus?: boolean; initial?: { text?: string; files?: Attachment[] }; onDraft?: (text: string, files: Attachment[]) => void }) {
+// onBlurEmpty: leaving the field with nothing typed (the draft composer closes then). The text and images stay until onSubmit succeeds;
+// when it resolves false (a failed post) they are kept and the reason shows under them. initial and onDraft carry the unsent ones in and out.
+export function ReplyField({ file, threadId, placeholder, label, onSubmit, onEscape, onBlurEmpty, autoFocus, initial, onDraft }: { file: string; threadId?: string; placeholder: string; label: string; onSubmit: (text: string, attachments: Attachment[]) => Promise<boolean>; onEscape?: () => void; onBlurEmpty?: () => void; autoFocus?: boolean; initial?: { text?: string; files?: Attachment[] }; onDraft?: (text: string, files: Attachment[]) => void }) {
   const [local, setLocal] = useState<Reply>(() => ({text:initial?.text ?? '',files:initial?.files ?? []}));
   const reply = useReply(file,threadId);
   const {text,files} = threadId ? reply ?? emptyReply : local;
@@ -63,6 +63,7 @@ export function ReplyField({ file, threadId, placeholder, label, onSubmit, onEsc
   useEffect(() => onDraft?.(text, files), [text, files]);
   const busy = useRef(0);
   const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState('');
   const mounted = useRef(true);
   const filesRef = useRef(files);
   filesRef.current = files;
@@ -74,11 +75,11 @@ export function ReplyField({ file, threadId, placeholder, label, onSubmit, onEsc
   const canSend = !pending && (!!text.trim() || files.length > 0);
   const submit = () => {
     if (!canSend || busy.current) return;
-    const sent = text.trim(), sentFiles = files;
     changePending(1);
-    update(() => emptyReply);
-    void Promise.resolve(onSubmit(sent, sentFiles)).then(ok => {
-      if (ok === false && !threadId && mounted.current) update(current => current.text || current.files.length ? current : {text:sent,files:sentFiles});
+    setFailure('');
+    void onSubmit(text.trim(), files).then(ok => {
+      if (ok) update(current => current.text === text && current.files === files ? emptyReply : current); // anything typed since stays
+      else setFailure(`Not sent. ${lastError()}`);
     }).finally(() => changePending(-1));
   };
   const key = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -120,11 +121,12 @@ export function ReplyField({ file, threadId, placeholder, label, onSubmit, onEsc
         onClick={() => update(current => ({...current,files:current.files.filter((_, at) => at !== index)}))} />
     </li>)}</ul>}
     <TextArea className="reply-field" value={text} placeholder={placeholder} aria-label={label} autoFocus={autoFocus}
-      onChange={event => { const text = event.target.value; update(current => ({...current,text})); }} onKeyDown={key} onBlur={() => { if (!text.trim() && !files.length && !busy.current) onBlurEmpty?.(); }} trailing={<>
+      onChange={event => { const text = event.target.value; setFailure(''); update(current => ({...current,text})); }} onKeyDown={key} onBlur={() => { if (!text.trim() && !files.length && !busy.current) onBlurEmpty?.(); }} trailing={<>
       <IconButton icon={Paperclip} size={14} className="reply-attach" label="Attach image" disabled={files.length >= MAX_ATTACHMENTS}
         onMouseDown={event => event.preventDefault()} onClick={() => void attach()} />
       <IconButton icon={ArrowUp} size={14} className="reply-send" label="Send" disabled={!canSend} onMouseDown={event => event.preventDefault()} onClick={() => void submit()} />
     </>} />
+    {failure && <p className="import-url-error ins-export-error" role="alert">{failure}</p>}
   </div>;
 }
 
@@ -175,15 +177,10 @@ export async function deleteThread(comment: Comment) {
   if (await send('deleteComment', { id: comment.id }) && !getUi().manualEditing) notify('Comment deleted');
 }
 
-// The unsent reply lives in state.ts by file and thread; a refused send puts it back there even after the field has closed,
-// unless something new was typed for that thread since.
+// The unsent reply lives in state.ts by file and thread, so it outlives the field and goes only once it was sent.
 export function ThreadReply({ file, comment, onEscape, autoFocus }: { file: string; comment: Comment; onEscape?: () => void; autoFocus?: boolean }) {
   const id = comment.id;
-  const submit = async (text: string, attachments: Attachment[]) => {
-    if (await send('replyComment', { id, text, ...(attachments.length && { attachments }) })) return true;
-    if (!replyOf(file, id)) keepReply(file, id, text, attachments);
-    return false;
-  };
+  const submit = async (text: string, attachments: Attachment[]) => !!await send('replyComment', { id, text, ...(attachments.length && { attachments }) });
   return <ReplyField key={`${file}:${id}`} file={file} placeholder="Reply" label="Reply" onEscape={onEscape} autoFocus={autoFocus}
     threadId={id} onSubmit={submit} />;
 }

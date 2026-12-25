@@ -40,15 +40,16 @@ export function BoardCheckPanel({ mobile, busy, error, issues, stale, last, open
   const list = useRef<HTMLDivElement>(null);
   // Back from a finding: its row is in view again.
   useEffect(() => { if (open) list.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }, [open, last]);
+  const label = issues ? 'Check again' : 'Check';
   const rows = (issues ?? []).map((issue, index) => ({ issue, index, group: checkGroup(issue) }));
   const groups = CHECK_GROUPS.map(group => ({ group, rows: rows.filter(row => row.group === group) })).filter(item => item.rows.length);
-  return <Section title="Check board" actions={<div className="check-controls">
+  return <Section title="Check" actions={<div className="check-controls">
     <Tooltip label="Also check at 390px"><PlainButton role="checkbox" aria-checked={mobile} aria-label="Also check at 390px" className="check-phone interactive"
       disabled={busy} onClick={() => onMobileChange(!mobile)}>
       <Smartphone size={12} strokeWidth={1.5} aria-hidden /><span className="mono">390</span>
     </PlainButton></Tooltip>
-    <Tooltip label={busy ? 'Checking…' : stale ? `${STALE}. Run again` : 'Run board checks'}>
-      <IconButton icon={busy ? LoaderCircle : issues ? RotateCw : Play} label="Run board checks" className={busy ? 'is-checking' : stale ? 'is-due' : ''}
+    <Tooltip label={busy ? 'Checking…' : stale ? `${STALE}. Check again` : label}>
+      <IconButton icon={busy ? LoaderCircle : issues ? RotateCw : Play} label={label} className={busy ? 'is-checking' : stale ? 'is-due' : ''}
         aria-busy={busy} disabled={busy} onClick={onRun} />
     </Tooltip>
   </div>}>

@@ -127,8 +127,8 @@ export function describePlan(plan: PromotePlan) {
 
   const repoFiles = plan.files.filter(item => item.where === 'repo').length;
   return {
-    draft: `${plan.items.map(item => [item.name, size(item)].filter(Boolean).join(' · ')).join(', ')} · rev ${plan.source.rev}`,
-    detail: [plan.items.length > 1 ? count(plan.items.length, 'layer') : size(plan.items[0]), `rev ${plan.source.rev}`].filter(Boolean).join(' · '),
+    draft: plan.items.map(item => [item.name, size(item)].filter(Boolean).join(' · ')).join(', '),
+    detail: plan.items.length > 1 ? count(plan.items.length, 'layer') : size(plan.items[0]),
     changes: [fresh && count(fresh, 'new file'), edited && count(edited, 'edited file')].filter(Boolean).join(', ') || 'No files',
     destination: pin
       ? `Comment on ${[...new Set(plan.items.map(item => item.board?.name))].join(', ')} in ${project}`

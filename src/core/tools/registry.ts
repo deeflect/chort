@@ -38,7 +38,7 @@ import { buildBatchHandoff, buildHandoff, handoffAssetReader, writeHandoff } fro
 import { MIGRATE_PAPER_GUIDE, parsePaperExport } from '../migrate-paper.ts';
 import { parseCssTokens } from '../sync.ts';
 import { TEMPLATE_IDS } from '../templates.ts';
-import { ASSET_PATH, NOTE_MAX, READ_BUDGET } from '../../shared/config.ts';
+import { ASSET_PATH, MEDIA_ASSET_PATH, NOTE_MAX, READ_BUDGET } from '../../shared/config.ts';
 import { appRoot } from '../root.ts';
 import { recentLogs, sendReport } from '../report.ts';
 import { bindTokens } from '../../shared/system.ts';
@@ -195,6 +195,10 @@ function changedFields(before: Doc, after: Doc, ids: Iterable<string>): Fields {
   }
   return fields;
 }
+// A shorthand and its parts write the same thing: padding and padding-top, gap and row-gap, background and background-color.
+const covers = (whole: string, part: string) => (part.startsWith(whole + '-') || whole === 'gap' && part.endsWith('-gap') || whole === 'inset' && /^(?:top|right|bottom|left)$/.test(part))
+  && whole !== 'text' && !(whole === 'border' && part.startsWith('border-radius')) && !(whole === 'flex' && /^flex-(?:direction|wrap)$/.test(part));
+const overlapping = (theirs: Set<string>, field: string) => [...theirs].filter(name => name === field || covers(name, field) || covers(field, name));
 const commitIds = (commit: Commit) => new Set([...Object.keys(commit.touched), ...commit.created, ...commit.patches.filter(patch => patch.path[0] === 'nodes' && patch.path.length > 1).map(patch => String(patch.path[1]))]);
 // fields null: the change is unknown (the file reloaded from disk), so it meets every field.
 type Change = { rev: number; owner?: string; by: string; fields: Fields | null };
@@ -392,7 +396,10 @@ export function createToolRegistry(deps: Deps) {
                 const theirs = change.fields === null ? null : change.fields.get(id);
                 if (theirs === undefined) return [];
                 // Removing a layer drops every field they changed on it.
-                const hit = [...fields.has('*') && theirs ? theirs : fields].filter(field => (!theirs || theirs.has('*') || theirs.has(field)) && change.rev > (session.readAt.get(id + ':' + field) ?? 0));
+                const hit = [...fields.has('*') && theirs ? theirs : fields].filter(field => {
+                  const names = !theirs || theirs.has('*') ? [field] : overlapping(theirs, field);
+                  return names.some(name => change.rev > Math.max(session.readAt.get(id + ':' + field) ?? 0, session.readAt.get(id + ':' + name) ?? 0));
+                });
                 return hit.length ? [`${id} ${hit.join(', ')} by ${change.by} (rev ${change.rev})`] : [];
               }));
               if (clashes.length) throw Error(`Write conflict: unseen edits to the same fields: ${clashes.slice(0, 8).join('; ')}${clashes.length > 8 ? ` and ${clashes.length - 8} more` : ''}. Nothing was written. Re-read those nodes (get_node_info or get_computed_styles) and retry; to overwrite deliberately, pass expectedRev: ${entry.store.rev}.`);
@@ -1198,7 +1205,7 @@ export function createToolRegistry(deps: Deps) {
     }, async next => { warnings.push(...await touchedWarnings(ctx.worker, next, a.updates.map((item: { nodeId: string }) => item.nodeId))); }, { clonePlan: false, expectedRev: a.expectedRev });
     return resultFor(ctx.file, { updated: a.updates.map((item: { nodeId: string }) => item.nodeId), ...(warnings.length ? { warnings } : {}), rev: commit.rev });
   }, updateTargets);
-  add('set_image', 'write', 'write', 'Replace image src/alt in place.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeId: id, src: z.string().min(1).max(14_000_000), alt: z.string().max(10_000).optional() })) }), async (a, ctx) => {
+  add('set_image', 'write', 'write', 'Replace image src/alt or video src in place.', z.object({ ...file, ...expectedRev, updates: z.array(z.object({ nodeId: id, src: z.string().min(1).max(14_000_000), alt: z.string().max(10_000).optional() })) }), async (a, ctx) => {
     if (!a.updates.length) {
       if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
       return resultFor(ctx.file, { updated: [], rev: ctx.entry.store.rev });
@@ -1206,25 +1213,40 @@ export function createToolRegistry(deps: Deps) {
     const fileDir = deps.files.path(ctx.file);
     const snapshot = ctx.entry.store.snapshot();
     if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
-    for (const item of a.updates as { nodeId: string }[]) {
+    const expectedTypes = new Map<string, 'image' | 'video'>();
+    for (const item of a.updates as { nodeId: string; alt?: string }[]) {
       const node = assertNode(snapshot, item.nodeId);
-      if (node.type !== 'image') throw Error(`Not an image node: ${item.nodeId}`);
+      if (node.type !== 'image' && node.type !== 'video') throw Error(`Not an image or video node: ${item.nodeId}`);
+      if (node.type === 'video' && item.alt !== undefined) throw Error(`Video nodes do not accept alt text: ${item.nodeId}`);
+      expectedTypes.set(item.nodeId, node.type);
     }
     const updates = await Promise.all(a.updates.map(async (item: { nodeId: string; src: string; alt?: string }) => {
+      const expected = expectedTypes.get(item.nodeId)!;
       let src = item.src;
+      let mime: string;
       if (src.startsWith('assets/')) {
-        const match = ASSET_PATH.exec(src);
+        const match = MEDIA_ASSET_PATH.exec(src);
         if (!match) throw Error(`Invalid asset reference "${item.src}"; assets/ paths are reserved for content-hashed bundle assets (assets/<sha256>.<ext>). Pass a file path inside the chort workspace, a data:image/... URL, or a public https:// URL.`);
-        await deps.assets.resolve(fileDir, match[1], match[2]);
+        mime = (await deps.assets.resolve(fileDir, match[1], match[2])).mime;
       } else {
-        src = (await deps.assets.ingest(src, fileDir, ctx.signal)).url;
+        const ingested = await deps.assets.ingest(src, fileDir, ctx.signal);
+        src = ingested.url;
+        mime = ingested.mime;
+        if (expected === 'image' ? !mime.startsWith('image/') : !mime.startsWith('video/')) {
+          if (ingested.created && deps.assets.canDelete(ingested.path, ingested.claim)) await rm(ingested.path, { force: true }).catch(() => {});
+          throw Error(`${expected === 'image' ? 'Image' : 'Video'} node ${item.nodeId} requires ${expected === 'image' ? 'an image' : 'a video'} source, got ${mime}`);
+        }
+      }
+      if (expected === 'image' ? !mime.startsWith('image/') : !mime.startsWith('video/')) {
+        throw Error(`${expected === 'image' ? 'Image' : 'Video'} node ${item.nodeId} requires ${expected === 'image' ? 'an image' : 'a video'} source, got ${mime}`);
       }
       return { id: item.nodeId, src, ...(item.alt === undefined ? {} : { alt: item.alt }) };
     }));
     const commit = await ctx.commit(async doc => {
       for (const item of updates) {
         const node = assertNode(doc, item.id);
-        if (node.type !== 'image') throw Error(`Not an image node: ${item.id}`);
+        const expected = expectedTypes.get(item.id)!;
+        if (node.type !== expected) throw Error(`Not ${expected === 'image' ? 'an image' : 'a video'} node: ${item.id}`);
       }
       return parseOperation('setImage', { updates }, ctx.actor);
     }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
@@ -1696,6 +1718,7 @@ export function createToolRegistry(deps: Deps) {
       ? listed.find(item => item.file === a.name + DOCUMENT_SUFFIX) ?? listed.find(item => item.file === a.name + LEGACY_DOCUMENT_SUFFIX)
       : undefined;
     if (a.fileId && !existing) throw Error(`Unknown file: ${a.fileId}`);
+    if (existing?.damaged) throw Error(`${existing.file} is damaged: its saved data cannot be read. The folder is still in the workspace; restore it from a backup.`);
     const info = existing ?? await deps.files.create(a.name ?? 'Untitled', ctx.signal);
     const entry = await withAbort(deps.open.get(info.file, 'agent'), ctx.signal);
     sessionOf(track(entry), agentSessionKey(ctx.actor.id, ctx.sessionId), entry.store.rev);
@@ -1732,10 +1755,14 @@ export function createToolRegistry(deps: Deps) {
       if (a.htmlBoard) {
         const node = assertNode(doc, a.htmlBoard);
         if (node.type !== 'frame' || !doc.pages[node.parent]) throw Error('HTML export requires a top-level board');
-        const { html, fonts } = await ctx.worker.standaloneHtml(node.id);
+        const { html, fonts, note } = await ctx.worker.standaloneHtml(node.id);
         const bytes = Buffer.from(html);
         const path = await saveExport(ctx.file, 'html', bytes, ctx.signal);
-        return resultFor(ctx.file, { nodeId: node.id, path, mime: 'text/html', bytes: bytes.length, fonts, ...(fonts.length && { warning: 'Install these fonts locally to preserve typography.' }) });
+        const warnings = [
+          ...(fonts.length ? ['Install these fonts locally to preserve typography.'] : []),
+          ...(note ? [note] : []),
+        ];
+        return resultFor(ctx.file, { nodeId: node.id, path, mime: 'text/html', bytes: bytes.length, fonts, ...(note ? { note } : {}), ...(warnings.length ? { warning: warnings.join(' ') } : {}) });
       }
       if (a.combinedPdf) {
         const placed = await Promise.all(a.combinedPdf.map(async (nodeId: string) => { assertNode(doc, nodeId); const box = await ctx.worker.rect(nodeId); if (!box) throw Error(`Node has no rendered box: ${nodeId}`); return { id: nodeId, box }; }));
@@ -1752,7 +1779,7 @@ export function createToolRegistry(deps: Deps) {
         return top.parent === page && saved(node).length > 0;
       }).map(node => [node.id, saved(node)])) : a.nodes;
       // Each file is written before the next one renders, so only one video is in memory. A failure takes back the files already written.
-      const written: { nodeId: string; path: string; mime: string; bytes: number }[] = [];
+      const written: { nodeId: string; path: string; mime: string; bytes: number; missingMedia?: string[] }[] = [];
       try {
         for (const [nodeId, requested] of Object.entries(selected)) {
           const node = assertNode(doc, nodeId);
@@ -1765,8 +1792,8 @@ export function createToolRegistry(deps: Deps) {
             const [, number, unit] = /^([0-9]+(?:\.[0-9]+)?)([xwhp])$/.exec(setting.scale)!;
             const amount = Number(number), scale = unit === 'x' ? amount : unit === 'w' ? amount / box.width : unit === 'h' ? amount / box.height : amount / Math.min(box.width, box.height);
             if (!Number.isFinite(scale) || scale <= 0 || scale * Math.max(box.width, box.height) > 100_000) throw Error('Export scale is out of range');
-            const output = setting.format === 'mp4' || setting.format === 'webm' ? await ctx.worker.record(nodeId, setting.format, scale, setting.durationSeconds ?? setting.seconds ?? videoSeconds(doc, nodeId)) : await ctx.worker.capture(nodeId, setting.format as 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale);
-            written.push({ nodeId, path: await saveExport(ctx.file, setting.format, output.bytes, ctx.signal), mime: output.mime, bytes: output.bytes.length });
+            const output = setting.format === 'mp4' || setting.format === 'webm' ? await ctx.worker.record(nodeId, setting.format, scale, setting.durationSeconds ?? setting.seconds ?? videoSeconds(doc, nodeId)) : await ctx.worker.capture(nodeId, setting.format as 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale, { transparent: true, includeOverflow: true });
+            written.push({ nodeId, path: await saveExport(ctx.file, setting.format, output.bytes, ctx.signal), mime: output.mime, bytes: output.bytes.length, ...('missingMedia' in output && output.missingMedia ? { missingMedia: output.missingMedia } : {}) });
             ctx.signal.throwIfAborted();
           }
         }

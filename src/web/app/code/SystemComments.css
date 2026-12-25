@@ -1,0 +1,3 @@
+.code-system-body { position:relative; } /* comments are placed on, and scroll with, its cards */
+.code-system-comments { position:absolute; top:0; left:0; }
+.code-system-shell { --over-left:0px; --over-right:0px; } /* its dock has no panels over it; without a value the dock lost its place */

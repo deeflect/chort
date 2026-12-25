@@ -16,7 +16,7 @@ export function Shortcuts({ onClose }: { onClose: () => void }) {
   return <Dialog label="Keyboard shortcuts" size="md" className={`shortcuts${filtered ? ' is-filtered' : ''}`} onClose={onClose}>
     <div className="shortcuts-head">
       {!filtered && <h2 className="shortcuts-title">Keyboard shortcuts</h2>}
-      <Field icon={Search} className="shortcuts-search" type="search" placeholder="Search" aria-label="Search shortcuts" autoFocus value={query} onChange={event => setQuery(event.target.value)} />
+      <Field icon={Search} className="shortcuts-search" type="search" placeholder="Search shortcuts" aria-label="Search shortcuts" autoFocus value={query} onChange={event => setQuery(event.target.value)} />
       <IconButton icon={X} label="Close" onClick={onClose} />
     </div>
     <div className="shortcuts-body">

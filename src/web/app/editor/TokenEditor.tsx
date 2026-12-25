@@ -72,11 +72,11 @@ function ValueField({ type, label, active, field, invalid, inherited, tokens, ex
     } };
   return <>
     {type === 'shadow' ? <TextArea {...fieldProps} /> : <Field className="field-row" {...fieldProps}
-      lead={type === 'color' ? <SwatchButton label={name('colour')} background={colour(shown, tokens)} onClick={show} /> : preview}
+      lead={type === 'color' ? <SwatchButton label={name('color')} background={colour(shown, tokens)} onClick={show} /> : preview}
       trailing={field.unit ? <SelectTrigger label="Unit" className="token-unit" value={field.unit} items={() => ['px', 'rem', 'em', '%', 'vw', 'vh'].map(label => ({
         label, checked: field.unit === label, onSelect: () => onChange({ ...field, unit: label }),
       }))} /> : type === 'fontFamily' ? <IconButton icon={ChevronDown} label={name('font')} onClick={show} /> : undefined} />}
-    {picker && type === 'color' && <ColourPicker anchor={picker} label={name('colour')} value={colour(shown, tokens)} onCommit={setText}
+    {picker && type === 'color' && <ColourPicker anchor={picker} label={name('color')} value={colour(shown, tokens)} onCommit={setText}
       onBind={key => setText(`var(${key})`)} onClose={() => setPicker(null)}
       rows={colorTokens(tokens).filter(([key]) => key !== exclude).map(([key, raw]) => ({ key, label: shortToken(key), detail: raw, swatch: colour(raw, tokens), checked: shown === `var(${key})` }))} />}
     {picker && type === 'fontFamily' && <Picker anchor={picker} label={name('font')} onClose={() => setPicker(null)} onPick={setText}

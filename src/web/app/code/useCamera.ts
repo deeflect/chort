@@ -1,8 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Board } from '../../../shared/code.ts';
+import { glideFrom } from '../ui/motion.ts';
 import { BOARD_HEADER_H, flowLayout, TOP_CLEAR, type BoardOffset, type Camera, type FlowNode } from './model.ts';
 
 export const worldTransform = (c: Camera) => 'translate(' + c.x + 'px,' + c.y + 'px)';
+
+// Where each project's canvas was left, for the way back from another tab.
+const cameras = new Map<string, { group: string; camera: Camera }>();
+export const leaveCamera = (file: string, group: string | null, camera: Camera) => { if (group) cameras.set(file, { group, camera }); };
+export const lastCamera = (file: string, group: string) => { const last = cameras.get(file); return last?.group === group ? last.camera : null; };
+
+// The part of the canvas between floating panels, and a camera fitted to it put in its place.
+export const clearView = (size: { width: number; height: number }, left: number, right: number) => ({
+  width: Math.max(size.width - left - right, Math.min(size.width, 240)), height: size.height, at: (c: Camera): Camera => ({ ...c, x: c.x + left }),
+});
 
 export type ZoomLayout = {
   boards: Board[];
@@ -47,7 +58,7 @@ export function useCamera() {
   const [camera, setCameraNow] = useState<Camera>({ x: 24, y: TOP_CLEAR, scale: 0.5 });
   const at = useRef(camera), drawn = useRef(camera), frame = useRef(0),
     zoomOrigin = useRef<{ x: number; y: number } | null>(null),
-    world = useRef<HTMLDivElement>(null);
+    world = useRef<HTMLDivElement>(null), glideIn = useRef<(() => void) | null>(null);
   // Entering Interact from the overview eases the zoom in; any other camera write stops that ease where it is.
   const ease = useRef(() => {});
   const paint = () => {
@@ -56,6 +67,7 @@ export function useCamera() {
     const c = at.current, base = drawn.current;
     const ratio = base.scale > 0 ? c.scale / base.scale : 1;
     el.style.transformOrigin = '0 0';
+    el.style.setProperty('--unzoom', String(1 / ratio)); // titles keep their size while the boards scale
     el.style.transform = Math.abs(ratio - 1) < 1e-6
       ? worldTransform(c)
       : `translate(${c.x}px,${c.y}px) scale(${ratio})`;
@@ -112,6 +124,8 @@ export function useCamera() {
     const cur = at.current, base = drawn.current;
     if (cur.scale !== base.scale && zoomOrigin.current && layout) {
       at.current = settleZoomCamera(base, cur, zoomOrigin.current, layout);
+      // Gaps do not scale with the boards, so the neighbours of the one under the pointer land somewhere else.
+      if (world.current) glideIn.current = glideFrom(world.current, '.code-board, .code-lane', '.code-wires');
     }
     zoomOrigin.current = null;
     setCameraNow(at.current);
@@ -120,6 +134,8 @@ export function useCamera() {
   useLayoutEffect(() => {
     drawn.current = camera;
     paint();
+    glideIn.current?.();
+    glideIn.current = null;
   });
   useEffect(() => () => {
     ease.current();

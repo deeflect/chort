@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Archive, ArchiveRestore, Clock, Code2, Copy, Download, Ellipsis, FolderInput, FolderOpen, LayoutGrid, List, Pencil, Plug, Plus } from 'lucide-react';
+import { Archive, ArchiveRestore, Clock, Code2, Copy, Download, Ellipsis, FolderInput, FolderOpen, LayoutGrid, List, Pencil, Plug, Plus, Trash2 } from 'lucide-react';
 import type { FileInfo } from '../../../shared/types.ts';
 import { api } from '../../client/api.ts';
-import { relativeTime, touched, visibleFiles, type HomeFile } from '../logic.ts';
+import { edited, relativeTime, visibleFiles, type HomeFile } from '../logic.ts';
 import { client, openTab, running, setUi, useClient, useUi } from '../store.ts';
 import { createFile, newFiles, NewFileMenu } from '../NewFile.tsx';
 import { Button, EmptyState, Field, IconButton, Segmented, Skeleton, WorkingOutline } from '../ui/controls.tsx';
@@ -13,6 +13,7 @@ import { openSettings } from '../ui/Settings.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { handoffMenu, handoffReach, type HandoffIntent } from '../editor/handoff.ts';
 import { SendToCodeDialog } from '../editor/SendToCodeDialog.tsx';
+import { HomeMessage, say } from './HomeMessage.tsx';
 import { Sidebar } from './Sidebar.tsx';
 import './Home.css';
 
@@ -70,18 +71,17 @@ export type FolderState = {
 };
 
 export function Home({ searchRequest, onSearchFocused }: { searchRequest: number; onSearchFocused: () => void }) {
-  const { files, agents } = useClient();
+  const { files, folders: saved, agents } = useClient();
   const { view, layout } = useUi();
   const [query, setQuery] = useState('');
   const [renaming, setRenaming] = useState<string | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
-  const [extraFolders, setExtraFolders] = useState<string[]>([]);
   const [addingFolder, setAddingFolder] = useState(false);
   const [createMenu,setCreateMenu] = useState<DOMRect | null>(null);
   const [handoff, setHandoff] = useState<{ file: FileInfo; intent: HandoffIntent } | null>(null);
   useEffect(() => { if (searchRequest) setFolder(null); }, [searchRequest]);
   const rail = useRail('(max-width: 1023px)');
-  const folders = useMemo(() => foldersOf(files, extraFolders), [files, extraFolders]);
+  const folders = useMemo(() => foldersOf(files, saved), [files, saved]);
   const counts = useMemo(() => Object.fromEntries(folders.map(path => [path, visibleFiles(files, 'all', '').filter(file => inFolder(file, path)).length])), [files, folders]);
   const activeFolder = view !== 'archive' && folder && folders.includes(folder) ? folder : null;
   const list = visibleFiles(files, view, query).filter(file => !activeFolder || inFolder(file, activeFolder));
@@ -96,10 +96,12 @@ export function Home({ searchRequest, onSearchFocused }: { searchRequest: number
     if (!name) return;
     try {
       const created = await api('folders.create', { name, parent: activeFolder });
-      setExtraFolders(prev => prev.includes(created.id) ? prev : [...prev, created.id]);
+      await client.refreshFiles();
       setFolder(created.id);
     } catch (error) { client.setError(error); }
   };
+  const canDelete = !!activeFolder && !query.trim() && !counts[activeFolder] && !folders.some(path => path.startsWith(`${activeFolder}/`));
+  const deleteFolder = (path: string) => act(async () => { await api('folders.delete', { folder: path }); say(`Deleted folder “${path}”`); });
   const onHandoff: OnHandoff = (file, intent) => setHandoff({ file, intent });
   const folderState: FolderState = {
     folders, counts, active: activeFolder, adding: addingFolder,
@@ -125,7 +127,10 @@ export function Home({ searchRequest, onSearchFocused }: { searchRequest: number
         />
       )}
       {!list.length && <EmptyState className="home-empty" glyph={<Glyph state={none.connect ? 'asleep' : 'idle'} size={64} />} title={none.title}
-        action={none.draft ? <Button className="button-chip" icon={Plus} onClick={() => void createFile()}>New draft</Button>
+        action={none.draft ? <>
+            <Button className="button-chip" icon={Plus} onClick={() => void createFile()}>New draft</Button>
+            {canDelete && <Button variant="ghost" icon={Trash2} onClick={() => void deleteFolder(activeFolder!)}>Delete folder</Button>}
+          </>
           : none.connect && <Button className="button-chip" icon={Plug} onClick={() => openSettings('agents')}>Connect an agent</Button>} />}
       {!!list.length && <div className={layout === 'grid' ? 'card-grid' : 'file-list'}>
         {layout === 'list' && <ListHead />}
@@ -134,22 +139,32 @@ export function Home({ searchRequest, onSearchFocused }: { searchRequest: number
           : <ListRow key={file.file} file={file} order={order} renaming={renaming === file.file} setRenaming={setRenaming} folders={folders} onHandoff={onHandoff} />)}
       </div>}
     </main>
+    <HomeMessage />
   </div>;
 }
 
 type OnHandoff = (file: FileInfo, intent: HandoffIntent) => void;
 
 const reveal = (label: string, { file }: FileInfo): MenuItem => ({ label, icon: FolderOpen, onSelect: () => void act(() => api('files.reveal', { file })) });
-const setArchived = (archived: boolean, ...files: FileInfo[]) => act(async () => { for (const { file } of files) await api('files.archive', { file, archived }); });
+const archiving = new Set<string>(); // a second click while the first is under way does nothing
+const setArchived = (archived: boolean, ...files: FileInfo[]) => act(async () => {
+  const moved: FileInfo[] = [];
+  for (const { file } of files) {
+    if (archiving.has(file)) continue;
+    archiving.add(file);
+    try { moved.push(await api('files.archive', { file, archived })); } finally { archiving.delete(file); }
+  }
+  if (moved.length) say(`${archived ? 'Archived' : 'Restored'} “${files[0].name}”`, archived ? { label: 'Undo', run: () => void setArchived(false, ...moved) } : undefined);
+});
 
 // Rename and Move act on a pair's Code project, whose name the pair shows; the draft keeps its path, which is what links the two.
 export function menuItems(file: HomeFile, rename: () => void, onHandoff?: OnHandoff, folders: readonly string[] = []): MenuItem[] {
   if (file.archived) return [reveal('Show in Finder', file), 'separator', { label: 'Restore', icon: ArchiveRestore, onSelect: () => void setArchived(false, file) }];
   const { draft: linked } = file, draft = linked ?? (file.kind === 'code' ? undefined : file);
-  const moveTo = (parent: string | null) => { if (parent !== file.parent) void act(() => api('files.move', { file: file.file, parent })); };
+  const moveTo = (parent: string | null) => { if (parent !== file.parent) void act(async () => { await api('files.move', { file: file.file, parent }); say(parent ? `Moved “${file.name}” to ${parent}` : `Moved “${file.name}” out of its folder`); }); };
   return [
     { label: 'Rename', icon: Pencil, onSelect: rename },
-    { label: linked ? 'Duplicate draft' : 'Duplicate', icon: Copy, onSelect: () => void act(() => api('files.duplicate', { file: (linked ?? file).file })) },
+    { label: linked ? 'Duplicate draft' : 'Duplicate', icon: Copy, onSelect: () => void act(async () => { await api('files.duplicate', { file: (linked ?? file).file }); say(`Duplicated “${file.name}”`); }) },
     ...(folders.length ? [{ label: 'Move to folder', icon: FolderInput, submenu: [
       { label: 'No folder', checked: !file.parent, onSelect: () => moveTo(null) },
       'separator' as const,
@@ -172,11 +187,15 @@ type ItemProps = { file: HomeFile; order: number; renaming: boolean; setRenaming
 
 function useItem({ file, setRenaming, folders, onHandoff }: ItemProps) {
   const [menu, setMenu] = useState<DOMRect | null>(null);
-  const open = () => { if (!file.archived) openTab((file.draft ?? file).file); };
+  const open = () => {
+    if (file.damaged) void act(() => Promise.reject(Error(`“${file.name}” is damaged and can’t be opened. Its folder is still in your workspace.`)));
+    else if (file.archived) say(`Restore “${file.name}” to open it`, { label: 'Restore', run: () => void setArchived(false, file) });
+    else openTab((file.draft ?? file).file);
+  };
   const kebab = <IconButton icon={Ellipsis} label={`${file.name} options`} className="item-kebab" pressed={!!menu} aria-haspopup="menu" aria-expanded={!!menu}
     onClick={event => { event.stopPropagation(); setMenu(menu ? null : event.currentTarget.getBoundingClientRect()); }} />;
   const popover = menu && <Menu anchor={menu} label={`${file.name} options`} align="end" onClose={() => setMenu(null)} items={menuItems(file, () => setRenaming(file.file), onHandoff, folders)} />;
-  return { open, kebab, popover, menuOpen: !!menu, run: running(file.file) ?? (file.draft ? running(file.draft.file) : null), time: relativeTime(new Date(touched(file)).toISOString()) };
+  return { open, kebab, popover, menuOpen: !!menu, run: running(file.file) ?? (file.draft ? running(file.draft.file) : null), time: file.damaged ? 'Damaged' : relativeTime(new Date(edited(file)).toISOString()) };
 }
 
 function Name({ file, renaming, setRenaming }: ItemProps) {
@@ -276,11 +295,11 @@ function ListRow(props: ItemProps) {
     <button type="button" className="list-open" aria-label={file.name} onClick={event => { event.stopPropagation(); open(); }} />
     <span className="list-name">
       <span className="list-thumb"><Thumb file={file} order={props.order} /></span>
-      {file.kind === 'code' && !file.draft && <Code2 size={14} strokeWidth={1.5} className="list-kind" aria-label="Code (Beta)" />}
       <Name {...props} />
+      {file.kind === 'code' && !file.draft && <span className="mono list-kind" title="Code (Beta)">Code</span>}
       {file.draft && <OpenCode file={file} className="list-code" />}
     </span>
-    <span className="mono list-pages">{(file.draft ?? file).pages || null}</span>
+    <span className="mono list-pages">{(file.draft ?? (file.kind === 'code' ? null : file))?.pages || null}</span>
     <span className="mono list-edited">{time}</span>
     <span className="mono list-agent">
       <RunGlyph run={run} words />

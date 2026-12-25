@@ -103,8 +103,9 @@
 .canvas-area:has(> .has-rulers) { --chrome-top: calc(var(--rail-ruler) + var(--space-chrome)); --chrome-left: calc(var(--rail-ruler) + var(--space-chrome)); }
 .float-pill { position: absolute; z-index: var(--z-overlay); }
 .float-pill .float-button > svg { width: var(--glyph-tool); height: var(--glyph-tool); }
+/* Floating panels cover the canvas; --over-left and --over-right keep this row beside them. */
 /* Bottom row: Undo | tools + mode | zoom, the tools centred. The row is its own size container, so a narrow canvas lifts the side pills above the tools. */
-.canvas-tools { position: absolute; inset: auto var(--space-chrome) var(--space-chrome) var(--chrome-left); z-index: var(--z-overlay); container-type: inline-size; pointer-events: none; }
+.canvas-tools { position: absolute; inset: auto calc(var(--space-chrome) + var(--over-right)) var(--space-chrome) calc(var(--chrome-left) + var(--over-left)); z-index: var(--z-overlay); container-type: inline-size; pointer-events: none; }
 .canvas-tools-row { display: grid; grid-template-columns: 1fr auto 1fr; grid-template-areas: "history tools zoom"; align-items: center; gap: var(--spacing-2); }
 .canvas-tools-row > * { pointer-events: auto; }
 .dock { grid-area: tools; }

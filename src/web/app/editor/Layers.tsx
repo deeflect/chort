@@ -6,7 +6,7 @@ import { Field, IconButton, ResetRing } from '../ui/controls.tsx';
 import { Glyph } from '../ui/glyph/Glyph.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
 import { isInstance } from './components.ts';
-import { childMap, dotRows, dropTarget, flattenLayers, inLayerOrder, isHidden, layerRange, tokenPrefix, tokenType, touchedWithin, type Drop } from './logic.ts';
+import { childrenOf, childMap, dotRows, dropTarget, flattenLayers, inLayerOrder, isHidden, layerRange, tokenPrefix, tokenType, touchedWithin, type Drop } from './logic.ts';
 import { NodeMenu, toggleHidden, toggleLocked } from './NodeMenu.tsx';
 import { useDots, useTurnMarks } from './live.ts';
 import { getUi } from '../store.ts';
@@ -41,11 +41,11 @@ type Actions = {
 };
 type RowProps = {
   project?: string; doc: Doc; rev: number; node: Node; index: number; depth: number; hasChildren: boolean; expanded: boolean; selected: boolean; focusable: boolean;
-  status?: Turn['status']; leaving: boolean; actor?: string; touched: boolean; drop: string; renaming: boolean; match: boolean; on: { current: Actions };
+  twin?: number; status?: Turn['status']; leaving: boolean; actor?: string; touched: boolean; drop: string; renaming: boolean; match: boolean; on: { current: Actions };
 };
 
 // rev is a prop because nodes are patched in place: a node edit leaves every other prop equal.
-const Row = memo(function Row({ project, doc, node, index, depth, hasChildren, expanded, selected, focusable, status, leaving, actor, touched, drop, renaming, match, on }: RowProps) {
+const Row = memo(function Row({ project, twin, doc, node, index, depth, hasChildren, expanded, selected, focusable, status, leaving, actor, touched, drop, renaming, match, on }: RowProps) {
   const Icon = icon(doc, node);
   const artboard = !!doc.pages[node.parent];
   const width = project && artboard && style(node, 'width')?.match(/^([0-9.]+)px$/)?.[1];
@@ -77,7 +77,7 @@ const Row = memo(function Row({ project, doc, node, index, depth, hasChildren, e
             const name = event.currentTarget.value.trim();
             if (name && name !== node.name) void run({ name: 'renameNodes', args: { ids: [node.id], name } });
           }} />
-      : <span className="layer-name" title={node.name} onDoubleClick={() => on.current.rename(node.id)}><span>{artboard ? boardLabel(node.name, project) : node.name}</span></span>}
+      : <span className="layer-name" title={node.name} onDoubleClick={() => on.current.rename(node.id)}><span>{artboard ? boardLabel(node.name, project) : node.name}{twin && ` (${twin})`}</span></span>}
     {width && !renaming && <span className="project-width">{width}</span>}
     <span className="layer-actions" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
       <IconButton tabIndex={-1} className={`layer-action${hidden ? ' is-set' : ''}`} icon={hidden ? EyeOff : Eye} label={hidden ? 'Show' : 'Hide'} aria-pressed={hidden} onClick={() => toggleHidden([node.id])} />
@@ -276,6 +276,17 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
     reveal(id);
   };
 
+  // Boards that would read the same get a number, in page order.
+  const twins = useMemo(() => {
+    const seen = new Map<string, number>(), numbers = new Map<string, number>();
+    for (const node of childrenOf(doc, page)) {
+      const label = boardLabel(node.name, project), n = (seen.get(label) ?? 0) + 1;
+      seen.set(label, n);
+      if (n > 1) numbers.set(node.id, n);
+    }
+    return numbers;
+  }, [doc, rev, page, project]);
+
   return <>
   <LayerFilter value={query} count={found.matches.length} onChange={filter} onReveal={revealMatch}
     onFocusResults={() => list.current?.querySelector<HTMLElement>('[data-row]')?.focus()}
@@ -293,7 +304,7 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
       const selected = selection.includes(node.id);
       // Tab must always enter the tree: when no rendered row is selected the first rendered one takes the stop.
       const focusable = selected || (!anySelected && offset === 0);
-      return <Row key={node.id} project={project} doc={doc} rev={rev} node={node} index={index} depth={row.depth} hasChildren={row.hasChildren} expanded={row.expanded}
+      return <Row key={node.id} project={project} twin={twins.get(node.id)} doc={doc} rev={rev} node={node} index={index} depth={row.depth} hasChildren={row.hasChildren} expanded={row.expanded}
         selected={selected} focusable={focusable} status={caller?.status} leaving={writing.every(id => calls.leaving.includes(id))} actor={caller?.actor.name}
         touched={dots.has(node.id)} drop={`${drop?.inside && drop.parent === node.id ? ' drop-inside' : ''}${indicator}`} renaming={renaming === node.id} match={filtered && matches.has(node.id)} on={actions} />;
     })}

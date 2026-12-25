@@ -9,12 +9,13 @@ import { Tooltip } from '../../../ui/Tooltip.tsx';
 import { ColorField } from './ColorField.tsx';
 import { formatCss } from '../../../../inspect/color.ts';
 import { readColour } from './ColourPicker.tsx';
-import { run, useEditor } from '../../state.ts';
+import { editLayers } from '../../editLayers.ts';
+import { useEditor } from '../../state.ts';
 import { client } from '../../../store.ts';
 import { choice, NumberField, Select } from './NumberField.tsx';
 import { Eye_, Remove } from './rows.tsx';
 
-export const setShader = (node: Node, shader: Shader | null) => void run({ name: 'setShader', args: { ids: [node.id], shader } });
+export const setShader = (node: Node, shader: Shader | null) => void editLayers({ name: 'setShader', args: { ids: [node.id], shader } });
 
 // A bounded decimal field: typed, stepped and scrubbed in `unit` steps, clamped to [lo, hi].
 const decimal = ([lo, hi]: readonly [number, number], unit: number) => {
@@ -131,7 +132,7 @@ export function ShaderRows({ node, shader, doc, uploadImage }: { node: Node; sha
 
   // Leaving a single frame shader puts its colours into a fill row; one batch, one undo step.
   const firstColor = resolveToken(layers[0]?.colors[0] ?? '#5B8CFF', doc.tokens).literal || '#5B8CFF';
-  const swap = (layer: Layer, place?: Place) => void run({ name: 'batch', args: { operations: [
+  const swap = (layer: Layer, place?: Place) => void editLayers({ name: 'batch', args: { operations: [
     { name: 'setShader', args: { ids: [node.id], shader: null } }, { name: 'setStyles', args: addFill(node, layer, place) }] } });
   const gradient = () => {
     const colors = (layers[0]?.colors ?? ['#5B8CFF', '#FF7A59']).map(c => resolveToken(c, doc.tokens).literal || '#5B8CFF');
@@ -146,7 +147,7 @@ export function ShaderRows({ node, shader, doc, uploadImage }: { node: Node; sha
       const showColors = !isMediaEffect || node.type === 'frame';
       return <div key={`${node.id}-${index}-${layer.kind}`} className="ins-rows">
         <div className={`ins-row${enabled ? '' : ' is-off'}`}>
-          <Select label={`Shader layer ${index + 1}`} lead={Sparkles} className="ins-row-main" value={kindLabel(layer)}
+          <Select label={`Shader layer ${index + 1}`} lead={layers.length > 1 ? undefined : Sparkles} className="ins-row-main" value={kindLabel(layer)}
             items={() => kindChoices(layer.kind, kind => replaceKind(index, kind))} />
           {index === 0 && node.type === 'frame' && layers.length === 1 && <>
             <Tooltip label="Fill type"><IconButton icon={Sparkles} label="Shader fill type" aria-haspopup="menu" aria-expanded={!!fillMenu}
@@ -163,12 +164,12 @@ export function ShaderRows({ node, shader, doc, uploadImage }: { node: Node; sha
               }, ImageIcon),
               choice('Shader', true, () => {}, Sparkles)]} />}
           </>}
-          {layers.length > 1 && <>
-            <Tooltip label="Move up"><IconButton icon={ArrowUp} label={`Move shader ${index + 1} up`} disabled={index === 0} onClick={() => moveLayer(index, index - 1)} /></Tooltip>
-            <Tooltip label="Move down"><IconButton icon={ArrowDown} label={`Move shader ${index + 1} down`} disabled={index === layers.length - 1} onClick={() => moveLayer(index, index + 1)} /></Tooltip>
-            <Eye_ on={enabled} label={`shader ${index + 1}`} onToggle={() => updateLayer(index, { enabled: !enabled })} />
-          </>}
-          {showColors && <Tooltip label="Add colour"><IconButton icon={Plus} label="Add shader colour" disabled={layer.colors.length >= 4}
+          {/* One move per row reaches every order and leaves room for the name. */}
+          {layers.length > 1 && (index
+            ? <Tooltip label="Move up"><IconButton icon={ArrowUp} label={`Move shader ${index + 1} up`} onClick={() => moveLayer(index, index - 1)} /></Tooltip>
+            : <Tooltip label="Move down"><IconButton icon={ArrowDown} label="Move shader 1 down" onClick={() => moveLayer(0, 1)} /></Tooltip>)}
+          {layers.length > 1 && <Eye_ on={enabled} label={`shader ${index + 1}`} onToggle={() => updateLayer(index, { enabled: !enabled })} />}
+          {showColors && <Tooltip label="Add color"><IconButton icon={Plus} label="Add shader color" disabled={layer.colors.length >= 4}
             onClick={() => updateLayer(index, { colors: [...layer.colors, layer.colors.at(-1)!] })} /></Tooltip>}
           <Remove label="shader" onRemove={() => removeLayer(index)} />
         </div>
@@ -176,11 +177,11 @@ export function ShaderRows({ node, shader, doc, uploadImage }: { node: Node; sha
           {showColors && layer.colors.map((color, i) => {
             const { literal, token } = resolveToken(color, doc.tokens);
             return <div key={`${index}-${i}-${layer.colors.length}`} className="ins-row">
-              <ColorField label={`Shader colour ${i + 1}`} value={literal} token={token} tokens={doc.tokens}
+              <ColorField label={`Shader color ${i + 1}`} value={literal} token={token} tokens={doc.tokens}
                 onCommit={css => { const next = toHex(css); if (next && next !== color) updateLayer(index, { colors: layer.colors.map((c, k) => k === i ? next : c) }); }}
                 onBind={name => updateLayer(index, { colors: layer.colors.map((c, k) => k === i ? `var(${name})` : c) })}
                 onDetach={() => literal && updateLayer(index, { colors: layer.colors.map((c, k) => k === i ? (toHex(literal) ?? '#000000') : c) })} />
-              <Remove label={`shader colour ${i + 1}`} disabled={layer.colors.length <= 2} onRemove={() => updateLayer(index, { colors: layer.colors.filter((_, k) => k !== i) })} />
+              <Remove label={`shader color ${i + 1}`} disabled={layer.colors.length <= 2} onRemove={() => updateLayer(index, { colors: layer.colors.filter((_, k) => k !== i) })} />
             </div>;
           })}
           <div className="ins-grid">

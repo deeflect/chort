@@ -5,7 +5,7 @@ import type { ActiveSystemItem } from './SystemUsagePopover.tsx';
 import type { Board, OutlineNode } from '../../../shared/code.ts';
 import { PlainButton } from '../ui/controls.tsx';
 import { LiveGlyph } from '../ui/glyph/Glyph.tsx';
-import { sameAnchor, sourceLabel, type Pick } from './model.ts';
+import { sameAnchor, sourceLabel, viewports, type Pick } from './model.ts';
 import type { CodeWork } from './presence.ts';
 
 export type OutlineItem = {
@@ -69,7 +69,8 @@ function nodeIcon(item: OutlineItem) {
 
 export function OutlineTree({
   work = {},
-  previewOnly,
+  note,
+  resolutions,
   project,
   boards,
   active,
@@ -79,7 +80,8 @@ export function OutlineTree({
   systemBySource,
 }: {
   work?: CodeWork['on'];
-  previewOnly: boolean;
+  note: string; // stands in for a board's layers until they are read
+  resolutions: Record<string, string>;
   project?: string;
   boards: Board[];
   active: string;
@@ -189,7 +191,7 @@ export function OutlineTree({
       {boards.map((b) => {
         const roots = trees.get(b.id) ?? [];
         const open = b.id === active && !expanded.has('closed:' + b.id);
-        const widthLabel = b.viewports[0]?.width;
+        const views = viewports(b), widthLabel = (views.find((v) => v.label === resolutions[b.id]) ?? views[0])?.width;
         return (
           <div key={b.id} className="code-tree-board">
             <div
@@ -220,7 +222,7 @@ export function OutlineTree({
             </div>
             {open && roots.length > 0 && renderItems(b.id, roots, 1)}
             {open && !roots.length && (
-              <p className="code-muted">{previewOnly ? 'Preview only' : 'Inspecting board…'}</p>
+              <p className="code-muted">{note}</p>
             )}
           </div>
         );

@@ -51,6 +51,7 @@ export function useProject(file: string, outlines: Record<string, OutlineNode[]>
   }, [changed]);
   const [error, setError] = useState('');
   const [pollError, setPollError] = useState(''); // of the status poll alone: the next good poll clears it
+  const closedPollError = useRef(''); // the poll repeats every pass: once closed, the same message stays closed
   const [history, setHistory] = useState<Change[]>([]);
   const lock = useRef(false);
   const fail = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
@@ -196,14 +197,16 @@ export function useProject(file: string, outlines: Record<string, OutlineNode[]>
         elements = nextElements;
         components = nextComponents;
         lastOrigin = next.origin;
-        if (passes++ % 4 === 0) await refreshThreads();
+        if (passes++ % 4 === 0 || revision !== next.revision) await refreshThreads();
         if (revision !== next.revision || passes === 1 || restarted) {
           await refreshTheme();
           revision = next.revision;
         }
+        closedPollError.current = '';
         if (live) setPollError('');
       } catch (e) {
-        if (live) setPollError(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        if (live && message !== closedPollError.current) setPollError(message);
       }
       if (live) timer = window.setTimeout(refresh, 1500);
     }
@@ -329,7 +332,8 @@ export function useProject(file: string, outlines: Record<string, OutlineNode[]>
       setEditing(false);
     }
   }
-  async function comment(pick: Pick, text: string, area?: CodeArea) {
+  async function comment(pick: Pick, text: string, area?: CodeArea, state?: string) {
+    setError(''); // the last try's failure
     await api('code/comment', {
       file,
       boardId: pick.boardId,
@@ -339,11 +343,13 @@ export function useProject(file: string, outlines: Record<string, OutlineNode[]>
       instanceHint: pick.instanceHint,
       offset: pick.offset,
       area,
+      state: state || undefined,
       text,
     });
     await refreshThreads();
   }
   async function threadAction(t: Thread, action: 'reply' | 'resolve' | 'delete', text?: string) {
+    setError('');
     if (action === 'reply') await api('code/reply', { file, id: t.id, text: text! });
     else if (action === 'resolve') {
       await api('code/resolve', { file, id: t.id, resolved: t.status !== 'resolved' });
@@ -415,7 +421,9 @@ export function useProject(file: string, outlines: Record<string, OutlineNode[]>
     error: error || pollError,
     setError: (next: string) => {
       setError(next);
-      if (!next) setPollError('');
+      if (next) return;
+      if (pollError) closedPollError.current = pollError;
+      setPollError('');
     },
     fail,
     trust,
@@ -439,3 +447,4 @@ export function useProject(file: string, outlines: Record<string, OutlineNode[]>
   };
 }
 export type ProjectState = ReturnType<typeof useProject>;
+export const idleHint = (state: ProjectState) => (state.project?.trusted === false ? 'Trust this project to inspect' : 'Start preview to inspect');

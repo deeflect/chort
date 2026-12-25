@@ -89,7 +89,8 @@ export function ColourPicker({ anchor, label, value, token, rows, onCommit, onBi
   // 8 bits would otherwise read back as the old value, and a held key would step from a value not yet echoed.
   const sent = useRef<string[]>([]);
   const release = () => { sent.current = []; live.current = null; setDrag(null); };
-  const blur = () => { if (sent.current.length) release(); };
+  // On the way to another slider the hold goes on: letting go before the last press is echoed would drop it from the next one.
+  const blur = (event: React.FocusEvent) => { if (sent.current.length && !(event.relatedTarget?.role === 'slider' && root.current?.contains(event.relatedTarget))) release(); };
   useEffect(() => { if (sent.current.length && !sent.current.includes(value)) release(); }, [value]);
   const nudge = (event: React.KeyboardEvent, next: Partial<{ hsv: Hsv; alpha: number }> | null) => {
     if (event.metaKey || event.ctrlKey) return release();
@@ -146,7 +147,7 @@ export function ColourPicker({ anchor, label, value, token, rows, onCommit, onBi
 
   return createPortal(<div ref={root} className="colour" role="dialog" aria-label={label}
     onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } else if (event.key === 'Enter') event.stopPropagation(); /* stays inside, not the popover under it */ }}>
-    {segments('Colour mode', [['custom', 'Custom'], ['tokens', 'Tokens']] as const, mode, setMode)}
+    {segments('Color mode', [['custom', 'Custom'], ['tokens', 'Tokens']] as const, mode, setMode)}
     {mode === 'tokens'
       ? <Picker inline label={`${label} tokens`} rows={rows} onPick={onBind} onDetach={onDetach} onClose={onClose}
           trailing={onCreate && <Tooltip label="Create token"><IconButton icon={Plus} label="Create token" onClick={onCreate} /></Tooltip>} />

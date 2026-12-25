@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createApplication } from '../src/core/main.ts';
 import { projectChecks, STARTER_OXLINT } from '../src/core/code/check.ts';
 import { createCode } from '../src/core/code/service.ts';
+import { classifyErrorKind } from '../src/shared/telemetry.ts';
 
 const template = join(process.cwd(), 'templates/code');
 const fakeRuntime = { start: async () => ({ origin: 'http://127.0.0.1:49999', bundle: 'b' }), status: () => ({ running: true, revision: 1 }), stop: async () => {}, forget: async () => {}, close: async () => {} } as never;
@@ -123,6 +124,63 @@ it('direct project checks share one oxlint run per revision and rerun after a fa
   expect(await calls(dir)).toHaveLength(1);
   await check(dir, 'r', false, false);
   expect(await calls(dir)).toHaveLength(1);
+});
+
+it('drops the missing starter welcome board on code/link and reports missing board modules cleanly on check', async () => {
+  const repo = join(root, 'minimal-react');
+  await mkdir(join(repo, 'src'), { recursive: true });
+  await writeFile(join(repo, 'package.json'), JSON.stringify({ name: 'minimal-react', private: true }));
+  await writeFile(join(repo, 'src/App.tsx'), 'export function App() { return <main>Hi</main>; }\n');
+  await fakeTsc(repo);
+
+  const { file, dir } = await created();
+  await app.api('code/link', { file, root: repo });
+  const manifest = JSON.parse(await readFile(join(dir, 'chort.json'), 'utf8')) as { linkedRoot: string; boards: unknown[] };
+  expect(manifest.linkedRoot).toBe('repo');
+  expect(manifest.boards).toEqual([]);
+
+  const code = service();
+  try {
+    const clean = await code.call('check', { file }) as Report & { boards: { boardId: string; errors: string[] }[] };
+    expect(clean.ok).toBe(true);
+    expect(clean.boards).toEqual([]);
+
+    // If a manifest explicitly lists a board file that does not exist, check reports a clean message instead of raw realpath ENOENT.
+    await writeFile(join(dir, 'chort.json'), JSON.stringify({
+      version: 1,
+      linkedRoot: 'repo',
+      boards: [{ id: 'ghost', name: 'Ghost', module: 'boards/ghost.board.tsx', export: 'Ghost', viewports: [{ width: 960, height: 640 }] }],
+    }));
+    const missing = await code.call('check', { file }) as Report & { boards: { boardId: string; errors: string[] }[] };
+    expect(missing.ok).toBe(false);
+    expect(missing.boards).toEqual([expect.objectContaining({
+      boardId: 'ghost',
+      errors: ['Missing board module "boards/ghost.board.tsx". Add the file or update chort.json.'],
+    })]);
+  } finally { await code.close(); }
+});
+
+it('tells CLI code/link callers to run chort code trust for React while preserving Astro and MCP trust boundaries', async () => {
+  const repo = join(root, 'untrusted-repo');
+  await mkdir(repo, { recursive: true });
+  const { file } = await app.api('code/create', { name: 'Kite Linked' }).then(r => r.body as { file: string });
+
+  let linkError: unknown;
+  try { await app.api('code/link', { file, root: repo }); } catch (e) { linkError = e; }
+  expect(linkError).toBeInstanceOf(Error);
+  expect((linkError as Error).message).toBe(`Trust this Code project first. Run \`chort code trust ${JSON.stringify(file)}\` (or click Trust in the Chort window), then retry.`);
+  expect(classifyErrorKind(linkError)).toBe('TrustError');
+
+  // Non-link actions reachable from MCP keep the UI Trust prompt.
+  await expect(app.api('code/check', { file })).rejects.toThrow('Ask the user to click Trust in the Chort window, then retry.');
+
+  // Native Astro projects (with .astro boards) still require UI Astro approval even for code/link.
+  const astro = await app.files.createCode('Astro Untrusted', join(process.cwd(), 'templates/astro'));
+  await writeFile(join(root, astro.file, 'chort.json'), JSON.stringify({
+    version: 1,
+    boards: [{ id: 'home', name: 'Home', module: 'src/pages/index.astro', export: 'default', viewports: [{ width: 1280, height: 800 }] }],
+  }));
+  await expect(app.api('code/link', { file: astro.file, root: repo })).rejects.toThrow('Trust this Code project first. Open it in Chort and approve Astro execution.');
 });
 
 // CHORT_CODE_LINT_SMOKE=1 installs the starter's locked packages once (npm cache) and runs the real tools.

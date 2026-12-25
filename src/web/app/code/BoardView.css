@@ -1,0 +1,10 @@
+.code-cached { position:absolute; top:0; overflow:hidden; background:var(--color-surface); }
+.code-cached > img { position:relative; display:block; width:100%; height:auto; }
+.code-loading { position:absolute; inset:0; display:grid; place-content:center; color:var(--color-fg-3); transition:opacity var(--duration-base) var(--ease) var(--duration-skeleton); }
+@starting-style { .code-loading { opacity:0; } } /* only a slow start gets words */
+.code-draft-pin.is-area { margin-top:calc(-1 * var(--spacing-3)); } /* clear of the corner handle */
+.code-draft-pin.is-area.is-below { margin-top:var(--spacing-3); }
+.code-draft-pin { pointer-events:none; transition:opacity var(--duration-base) var(--ease), scale var(--duration-base) var(--ease); }
+@starting-style { .code-draft-pin { opacity:0; } } /* the pin you place lands where you clicked, as Draft's does */
+@media (prefers-reduced-motion: no-preference) { @starting-style { .code-draft-pin { scale:0.6; } } }
+.code-board header,.code-lane-head { transform:scale(var(--unzoom, 1)); transform-origin:left bottom; }

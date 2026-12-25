@@ -8,12 +8,10 @@ import {
   ChevronDown,
   Code2,
   Component,
-  FolderOpen,
   Frame,
   LayoutGrid,
   Layers2,
   PanelLeftClose,
-  Pencil,
   Trash2,
   Workflow,
   X,
@@ -23,7 +21,8 @@ import { sharedElements } from '../../../shared/project-nav.ts';
 import { ThreadScope } from './ThreadScope.tsx';
 import { api } from '../../client/api.ts';
 import { fileName } from '../TabBar.tsx';
-import { client } from '../store.ts';
+import { client, useClient } from '../store.ts';
+import { menuItems } from '../home/Home.tsx';
 import { Button, Field, IconButton, PlainButton, Row } from '../ui/controls.tsx';
 import { LiveGlyph } from '../ui/glyph/Glyph.tsx';
 import { Menu } from '../ui/Menu.tsx';
@@ -55,6 +54,7 @@ type LeftProps = {
   focus: (name: string) => void;
   active: string;
   outlines: Record<string, OutlineNode[]>;
+  resolutions: Record<string, string>;
   systemBySource: Map<string, ActiveSystemItem>;
   pick: Pick | null;
   select: (id: string, n?: OutlineNode) => void;
@@ -81,6 +81,7 @@ export function LeftPanel({
   focus,
   active,
   outlines,
+  resolutions,
   systemBySource,
   pick,
   select,
@@ -102,6 +103,8 @@ export function LeftPanel({
   const asideRef = useRef<HTMLElement>(null);
   const flowsRef = useRef<HTMLDivElement>(null);
   const name = fileName(file);
+  const stopped = status === 'Stopped' || (status === 'Error' && !state.status.running);
+  const info = useClient().files.find((row) => row.file === file), draft = project && client.files.find((row) => row.file === project.draft);
   const issues = systemIssueCount(state.project?.systemUsage, state.report);
   // Counted as the Draft project list counts it (files.ts): elements, components and any unmounted Astro components System will show.
   const shownSources = new Set([...elements, ...components].map((e) => e.source ?? e.module));
@@ -131,9 +134,7 @@ export function LeftPanel({
         {project ? <Layers2 className="project-icon" size={14} strokeWidth={1.5} aria-hidden /> : <span className="code-file-tile" aria-hidden>
           <Code2 size={14} strokeWidth={1.5} />
         </span>}
-        {!state.manualEditing ? (
-          <span className="code-file-btn"><span>{name}</span></span>
-        ) : renaming ? (
+        {renaming ? (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -170,21 +171,12 @@ export function LeftPanel({
           </PlainButton>
         )}
         <IconButton icon={PanelLeftClose} label="Close project panel" onClick={collapse} />
-        {state.manualEditing && menu && (
+        {menu && info && (
           <Menu
             anchor={menu}
             label="Project"
             onClose={() => setMenu(null)}
-            items={[
-              { label: 'Rename', icon: Pencil, onSelect: () => setRenaming(true) },
-              {
-                label: 'Show in Finder',
-                icon: FolderOpen,
-                onSelect: () => {
-                  void api('files.reveal', { file }).catch(state.fail);
-                },
-              },
-            ]}
+            items={menuItems({ ...info, draft }, () => setRenaming(true))}
           />
         )}
       </header>
@@ -255,16 +247,16 @@ export function LeftPanel({
       ) : (
         <div className="code-scroll">
           {project && <div className="project-heading project-outline">Outline</div>}
-          <OutlineTree work={work} previewOnly={state.project?.trusted === false} project={project?.name} boards={boards} active={active} outlines={outlines} pick={pick} select={select} systemBySource={systemBySource} />
+          <OutlineTree work={work} resolutions={resolutions} note={status === 'Preview only' ? status : stopped ? 'Preview not running' : 'Inspecting board…'} project={project?.name} boards={boards} active={active} outlines={outlines} pick={pick} select={select} systemBySource={systemBySource} />
         </div>
       )}
       <footer className="code-footer">
-        <div className="agent-footer" title={`Preview: ${status}`}>
-          <span className={`status-word${status === 'Error' ? ' is-error' : ''}`} role="status">Preview: {status}</span>
+        <div className="agent-footer" title={status === 'Preview only' ? 'Preview only: not trusted to run' : `Preview: ${status}`}>
+          <span className={`status-word${status === 'Error' ? ' is-error' : ''}`} role="status">{status === 'Preview only' ? status : `Preview: ${status}`}</span>
         </div>
         <ProjectMode state={state} />
-        {(status === 'Stopped' || status === 'Trust required' || (status === 'Error' && !state.status.running)) && (
-          <Button onClick={retry}>{status === 'Trust required' ? 'Review' : 'Start'}</Button>
+        {(stopped || status === 'Preview only') && (
+          <Button onClick={retry}>{stopped ? 'Start' : 'Trust…'}</Button>
         )}
         <Tooltip label="Agent"><IconButton icon={Bot} label="Agent" pressed={!!agentMenu} aria-pressed={undefined} aria-haspopup="menu" aria-expanded={!!agentMenu}
           onClick={e => setAgentMenu(agentMenu ? null : e.currentTarget.getBoundingClientRect())} /></Tooltip>
@@ -284,10 +276,15 @@ export function LeftPanel({
   );
 }
 
+// Typed but unsent replies, so one survives its card closing, moving between canvas and panel, or losing its pin.
+const replies = new Map<string, string>();
 export function ThreadCard({ thread, state, locate, onJumpBoard, onResolved, close }: { thread: Thread; onJumpBoard?: (id: string) => void; state: ProjectState; locate?: () => void; onResolved?: () => void; close?: () => void }) {
-  const [reply, setReply] = useState('');
+  const [reply, setText] = useState(() => replies.get(thread.id) ?? '');
+  const setReply = (text: string) => { if (text) replies.set(thread.id, text); else replies.delete(thread.id); setText(text); };
   const [scope, setScope] = useState(false);
   const [busy, setBusy] = useState(false);
+  const { boards = [], system } = state.project?.manifest ?? {};
+  const removed = !!state.project && ![...boards, ...(system?.elements ?? []), ...(system?.components ?? [])].some((b) => b.id === thread.boardId);
   async function action(a: 'reply' | 'resolve' | 'delete') {
     setBusy(true);
     try {
@@ -303,13 +300,14 @@ export function ThreadCard({ thread, state, locate, onJumpBoard, onResolved, clo
   return (
     <article className="code-thread">
       <div className="code-thread-head">
-        <PlainButton disabled={!locate} title={thread.area ? `${thread.source} · framed at ${thread.area.viewport.width} × ${thread.area.viewport.height}` : thread.source} className="code-thread-target" onClick={locate}>
+        <PlainButton disabled={!locate || removed} title={thread.area ? `${thread.source} · framed at ${thread.area.viewport.width} × ${thread.area.viewport.height}` : thread.source} className="code-thread-target" onClick={locate}>
           <span>{thread.area ? `Area · ${Math.round(thread.area.width)} × ${Math.round(thread.area.height)}` : sourceLabel(thread.source)}</span>
         </PlainButton>
         <IconButton icon={Check} size={14} label={thread.status === 'open' ? 'Resolve' : 'Reopen'} pressed={thread.status === 'resolved'} disabled={busy} onClick={() => void action('resolve')} />
         <IconButton icon={Trash2} size={14} label="Delete comment" disabled={busy} onClick={() => void action('delete')} />
         {close && <IconButton icon={X} size={14} label="Close thread" onClick={close} />}
       </div>
+      {removed && <small>Board removed from this project</small>}
       {thread.call && onJumpBoard && state.project && <>
         <Button aria-expanded={scope} onClick={() => setScope(!scope)}>{scope ? 'Hide component usage' : 'Show component usage'}</Button>
         {scope && <ThreadScope key={state.status.revision} file={state.project.file} thread={thread} boards={state.project.manifest.boards} jump={onJumpBoard} />}

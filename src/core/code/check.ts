@@ -26,10 +26,10 @@ const MESSAGES: Record<string, string> = {
   'raw-color': 'Use a tokens.css color token instead of a raw color value.',
   'tailwind-palette-color': 'Use a semantic token class (bg-primary, text-muted-foreground) instead of a raw Tailwind palette color.',
   'banned-dependency': 'Boards must not import routing, auth, data-fetching or state libraries or call fetch; use fixtures.',
-  'layout-transition': 'Transition transform/opacity/colors, not all or layout properties.',
+  'layout-transition': 'Transition transform/opacity/colors, not all or layout properties. Keep the motion; do not delete it to pass this check.',
   'hover-layout-class': 'Hover/focus/active must not change size, weight, padding, margin or border width; use color, shadow or transform.',
   'outline-none': 'Removing the outline needs a focus-visible: replacement style.',
-  'timer-animation': 'Animate with CSS or motion.ts, not setInterval/requestAnimationFrame.',
+  'timer-animation': 'Move this frame loop into motion.ts, or use CSS or Motion. Keep the animation looking the same; never delete or flatten it to pass this check.',
   'reduced-motion-kill': 'Do not zero all durations for reduced motion; tone motion down per element.',
   'placeholder-copy': 'Replace lorem ipsum with realistic copy.',
   'viewport-height': 'Use min-h-dvh (outside ui/) instead of h-screen/100vh.',
@@ -86,7 +86,8 @@ export function lintSource(file: string, source: string, tokensCss = '', isToken
   const lines = source.split(/\r?\n/);
   const ui = /(?:^|\/)ui\//.test(file), css = file.endsWith('.css'), astro = file.endsWith('.astro'), tokens = isTokenFile || /(?:^|\/)tokens\.css$/.test(file);
   const cap = ui ? 180 : 400;
-  if (!/(?:^|\/)fixtures\.ts$/.test(file) && !tokens && lines.filter((_,i) => i < lines.length-1 || lines[i]).length > cap) issues.push(issue(file, cap+1, 'file-length'));
+  // A board's own stylesheet is written whole by the handoff, so its length is not the agent's to split.
+  if (!/(?:^|\/)fixtures\.ts$|(?:^|\/)boards\/[^/]+\.css$/.test(file) && !tokens && lines.filter((_,i) => i < lines.length-1 || lines[i]).length > cap) issues.push(issue(file, cap+1, 'file-length'));
   let inStyle = false;
   for (const [i,line] of lines.entries()) {
     if (astro && /<style\b/i.test(line)) inStyle = true;
@@ -101,7 +102,7 @@ export function lintSource(file: string, source: string, tokensCss = '', isToken
     if (/(?:hover|focus(?:-visible)?|active):(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|border(?:-[trblxy])?-(?:0|2|4|8)|border(?![-\w])|[wh]-[\w.[\]/]+|tracking-[\w.[\]-]+|p[trblxy]?-\d|m[trblxy]?-\d|text-(?:xs|sm|base|lg|xl|\d+xl))\b/.test(line)) add('hover-layout-class');
     // Multi-line classNames often put focus-visible: on a neighbouring line of the same element.
     if (/outline:\s*none\b/.test(line) || (/\boutline-none\b/.test(line) && !/\bfocus-visible:/.test(lines.slice(Math.max(0, i-3), i+4).join('\n')))) add('outline-none');
-    if (/\b(?:setInterval|requestAnimationFrame)\s*\(/.test(line)) add('timer-animation');
+    if (!/(?:^|\/)motion\.tsx?$/.test(file) && /\b(?:setInterval|requestAnimationFrame)\s*\(/.test(line)) add('timer-animation');
     if (/(?:animation|transition)-duration:\s*0?\.01ms\s*!important/i.test(line)) add('reduced-motion-kill');
     if (/\blorem\s+ipsum\b/i.test(line)) add('placeholder-copy');
     if (/\b(?:min-|max-)?h-screen\b|\b100vh\b/.test(line)) add('viewport-height');
@@ -325,7 +326,9 @@ export function projectChecks() {
       const linting = oxlint ? tool('node_modules/oxlint/bin/oxlint', ...STARTER_OXLINT) : '';
       for (const project of refs.length ? refs : [null]) {
         outputs.push(await run(process.execPath, [bin, ...(project ? ['-p', project] : []), '--noEmit','--pretty','false'], { cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 60000, maxBuffer: 1024*1024 })
-          .then(() => '', (e: { stdout?: string; stderr?: string; message: string }) => e.stdout || e.stderr || e.message));
+          .then(() => '', (e: { stdout?: string; stderr?: string; message: string }) =>
+            // Without a tsconfig, tsc prints its whole manual.
+            !config && e.stdout?.includes('COMMON COMMANDS') ? 'No tsconfig.json in this project, so types were not checked. Add one to check them.' : e.stdout || e.stderr || e.message));
       }
       outputs.push(await linting);
     }

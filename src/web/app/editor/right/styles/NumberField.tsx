@@ -2,6 +2,7 @@ import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Check, type LucideIcon } from 'lucide-react';
 import { SelectTrigger } from '../../../ui/controls.tsx';
 import { client } from '../../../store.ts';
+import { isLocked } from '../../logic.ts';
 import type { MenuItem } from '../../../ui/Menu.tsx';
 import { formatNumber, parseNumber, scrubDelta, step } from './logic.ts';
 import './styles.css';
@@ -15,7 +16,8 @@ const LeadMark = ({ lead }: { lead?: Lead }) => !lead ? null
 export function livePreview(ids: string[], properties: string[]) {
   let saved: [HTMLElement, string][] | null = null;
   return (value: string | null) => {
-    const els = ids.flatMap(id => client.mirror.renderer.element(id) ?? []);
+    const { doc } = client.documents.get(client.mirror.file ?? '') ?? {};
+    const els = ids.filter(id => !doc || !isLocked(doc, id)).flatMap(id => client.mirror.renderer.element(id) ?? []);
     if (value === null) { saved?.forEach(([el, css]) => { el.style.cssText = css; }); saved = null; return; }
     saved ??= els.map(el => [el, el.style.cssText]);
     for (const el of els) for (const property of properties) el.style.setProperty(property, value);

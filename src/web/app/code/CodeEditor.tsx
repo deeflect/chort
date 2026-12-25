@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Component,
   Hand,
@@ -29,12 +29,14 @@ import { leaveFade, tween, useModeMotion, useScreenAnchor } from '../ui/motion.t
 import { BoardView } from './BoardView.tsx';
 import { FlowWires } from './FlowWires.tsx';
 import { LeftPanel, RightPanel, type FoundationKey } from './Panels.tsx';
-import { RailMenu } from './RailMenu.tsx';
+import { Action, RailMenu } from './RailMenu.tsx';
 import { useImpact } from './useImpact.ts';
-import type { ActiveSystemItem } from './Inspector.tsx';
 import { exampleKey, layerName } from './Samples.tsx';
 import { exampleFor, hasAstroSystem, variants, type Example } from './astro-elements.ts';
 import { SystemView } from './SystemView.tsx';
+import { SystemComments } from './SystemComments.tsx';
+import { systemItem, systemSources } from './SystemUsagePopover.tsx';
+import { useShown } from './useShown.ts';
 import { CodeLive } from './CodeLive.tsx';
 import { changedBoards, useCodeWork } from './presence.ts';
 import { SnapGuides } from './SnapGuides.tsx';
@@ -64,9 +66,13 @@ import {
   type Position,
   type SpacingGuide,
 } from './model.ts';
-import { useCamera, worldTransform } from './useCamera.ts';
-import { SyncCache, useFrameUpdates, type FrameEvent } from './frameQueue.ts';
+import { clearView, lastCamera, leaveCamera, useCamera, worldTransform } from './useCamera.ts';
+import { useFollow } from './useFollow.ts';
+import { isRevealed, SyncCache, useFrameUpdates, type FrameEvent } from './frameQueue.ts';
 import { useProject } from './useProject.ts';
+import { loadOffsets } from './offsets.ts';
+import { usePreviewOnly } from './usePreviewOnly.ts';
+import { usePanelLayout } from '../ui/PanelResize.tsx';
 import { UpdateCard } from '../ui/updates/UpdateCard.tsx';
 import './CodeEditor.css';
 
@@ -75,30 +81,6 @@ type Tool = 'select' | 'hand' | 'comment';
 export function nextAgentEscape(state: { manualEditing: boolean; tool: Tool; hasPick: boolean }): 'clear-pick' | 'default-tool' {
   return !state.manualEditing && state.tool === 'select' && state.hasPick ? 'clear-pick' : 'default-tool';
 }
-function Action({ keys, ...p }: React.ComponentProps<typeof IconButton> & { keys?: string }) {
-  return (
-    <Tooltip label={p.label} keys={keys}>
-      <IconButton {...p} />
-    </Tooltip>
-  );
-}
-
-function loadOffsets(file: string): Record<string, BoardOffset> {
-  try {
-    const raw = JSON.parse(localStorage.getItem('chort.code.offsets:' + file) ?? 'null');
-    if (!raw || typeof raw !== 'object') return {};
-    const out: Record<string, BoardOffset> = {};
-    for (const [k, v] of Object.entries(raw)) {
-      if (v && typeof v === 'object' && Number.isFinite((v as BoardOffset).x) && Number.isFinite((v as BoardOffset).y)) {
-        out[k] = { x: (v as BoardOffset).x, y: (v as BoardOffset).y };
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
 export { CodeTrustDialog } from './CodeTrustDialog.tsx';
 import { CodeTrustDialog } from './CodeTrustDialog.tsx';
 
@@ -142,7 +124,7 @@ export default function CodeEditor({ file }: { file: string }) {
   const [offsets, setOffsets] = useState<Record<string, BoardOffset>>(() => loadOffsets(file));
   const [snapGuides, setSnapGuides] = useState<{ guides: Line[]; spacings: SpacingGuide[] } | null>(null);
   const dragSession = useRef<{ id: string; startOffset: BoardOffset; rows: FlowNode[]; scale: number } | null>(null);
-  const { metrics, readyMounts, queueMetric, clearMetric, setMountReady } = useFrameUpdates();
+  const { metrics, readyMounts, queueMetric, clearMetric, revealFrame, hideFrame, holdFrame } = useFrameUpdates();
   const syncCache = useRef(new SyncCache());
   const [clippedHeights, setClippedHeights] = useState<Record<string, boolean>>({});
   const [boardInteract, setInteractMode] = useState(false),
@@ -152,13 +134,13 @@ export default function CodeEditor({ file }: { file: string }) {
     [peek, setPeek] = useState(false),
     [space, setSpace] = useState(false);
   const [replays, setReplays] = useState(0);
-  const interactMode = boardInteract || systemOpen; // System is a live view: its frames always take the pointer
   const { manualEditing } = state;
   const defaultTool: Tool = 'select';
   const [tool, setTool] = useState<Tool>(defaultTool),
     [paused, setPaused] = useState(false),
     [speed, setSpeed] = useState(1),
     [reducedMotion, setReducedMotion] = useState(false);
+  const interactMode = boardInteract || (systemOpen && tool !== 'comment');
   const [inspectRequest, setInspectRequest] = useState(0);
   const [chosen, setChosen] = useState<string>();
   const [pick, setPick] = useState<Pick | null>(null),
@@ -172,7 +154,7 @@ export default function CodeEditor({ file }: { file: string }) {
   const { camera, at, world, ease, place, setCamera, glide, glideZoom, settle: settleCamera } = useCamera();
   const movingRef = useRef(false);
   const areaRect = useRef<DOMRect | null>(null);
-  const [previewOnly, setPreviewOnly] = useState(false);
+  const [previewOnly, setPreviewOnly] = usePreviewOnly(file);
   const project = useLinkedProject(file);
   const dockWidth = project ? 1200 : 1280;
   const { reviewLeft } = useUi();
@@ -191,13 +173,14 @@ export default function CodeEditor({ file }: { file: string }) {
     frames = useRef(new Map<string, { id: string; mountId: string; el: HTMLIFrameElement }>()),
     motionTimer = useRef(0);
   // Review / Edit: anchor boards while panels slide; ease tools rail width and playback fade.
+  const { leftWidth, rightWidth } = usePanelLayout();
   const shell = useRef<HTMLDivElement>(null),
     bottom = useRef<HTMLDivElement>(null),
     dock = useRef<HTMLDivElement>(null),
     playback = useRef<HTMLDivElement>(null),
     panels = `${manualEditing} ${left} ${right}`,
     opens = '.code-open-left, .code-open-right';
-  useScreenAnchor(area, panels, (dx, dy) => {
+  useScreenAnchor(area, `${panels} ${innerWidth < dockWidth} ${innerWidth < 1024}`, (dx, dy) => {
     areaRect.current = area.current?.getBoundingClientRect() ?? null;
     setCamera((c) => ({ ...c, x: c.x + dx, y: c.y + dy }));
   });
@@ -206,7 +189,7 @@ export default function CodeEditor({ file }: { file: string }) {
   useModeMotion(bottom, manualEditing, { move: false, leave: '.code-history' });
   useModeMotion(dock, manualEditing, { size: true });
   useModeMotion(playback, interactMode, { move: false, leave: true });
-  const pendingSelect = useRef<Target | null>(null);
+  const pendingSelect = useRef<Target | null>(null), pendingSince = useRef(0);
   const interact = systemOpen
     ? (interactMode || peek ? active || 'system' : null)
     : ((peek ? hoveredBoard || active : interactMode ? focusedBoard : '') || null);
@@ -236,7 +219,8 @@ export default function CodeEditor({ file }: { file: string }) {
   );
   const rows = graph.nodes;
   const overview = camera.scale < 0.35;
-  const warmNext = warmBoards(rows, camera, size.width, size.height, interact);
+  const pictureOf = (id: string) => state.project?.boardThumbs?.[id] ?? (boards?.[0]?.id === id ? (state.project?.thumb ?? null) : null);
+  const warmNext = warmBoards(rows, camera, size.width, size.height, interact ?? draft?.pick.boardId ?? (tool === 'comment' ? active : null), (id) => !!pictureOf(id));
   const setMoving = (next: boolean) => {
     movingRef.current = next;
     area.current?.classList.toggle('is-moving', next);
@@ -254,13 +238,13 @@ export default function CodeEditor({ file }: { file: string }) {
   const registerFrame = useCallback((id: string, mountId: string, el: HTMLIFrameElement | null) => {
     if (el) {
       frames.current.set(mountId, { id, mountId, el });
-      if (readyFrames.current.get(el) === mountId) setMountReady(mountId, true);
+      revealFrame(el, mountId);
     } else {
       frames.current.delete(mountId);
       syncCache.current.clear(mountId);
-      setMountReady(mountId, false);
+      hideFrame(mountId);
     }
-  }, [setMountReady]);
+  }, [revealFrame, hideFrame]);
   const resetPick = () => {
     if (pick && forced !== 'rest') send(pick.boardId, 'state', { state:'rest' });
     setChosen(undefined);
@@ -290,38 +274,32 @@ export default function CodeEditor({ file }: { file: string }) {
       entry.el.contentWindow?.postMessage({ ...detail, type, mountId: entry.mountId }, location.origin);
     }
   }
-  // System's cards load as they scroll into view, so the state each one last asked for is sent again once its frame is ready.
-  const previews = useRef(new Map<string, { type: string; detail?: object }>());
-  useEffect(() => {
-    if (!systemOpen) previews.current.clear();
-  }, [systemOpen]);
-  function sendPreview(id: string, type: string, detail?: object) {
-    if (type === 'state' || type === 'steps') previews.current.set(id, { type, detail });
-    else if (type === 'replay' && previews.current.get(id)?.type === 'steps') previews.current.delete(id);
-    send(id, type, detail);
-  }
+  const { shown, preview, show, resend } = useShown(send, boards ?? [], [...systemElements, ...systemComponents], systemOpen);
   const anchorList = (id: string) => {
-    const list: Omit<Target, 'boardId'>[] = [];
-    for (const item of [pick, draft?.pick, ...state.threads.filter((t) => t.status === 'open' || t.id === thread)]) {
+    const list: { id?: string; source: string; instanceHint: number; hash?: string }[] = [];
+    for (const item of [pick, draft?.pick]) {
       if (item?.boardId !== id || list.some((a) => sameAnchor(a, item))) continue;
-      list.push({ source: item.source, instanceHint: item.instanceHint ?? 0 });
+      list.push({ source: item.source, instanceHint: item.instanceHint, hash: item.hash });
+    }
+    for (const t of state.threads) {
+      if (t.boardId === id && (t.status === 'open' || t.id === thread)) list.push({ id: t.id, source: t.source, instanceHint: t.instanceHint ?? 0, hash: t.sourceHash });
     }
     return list.slice(0, 400);
   };
   function sync(id: string) {
     const isInteract = systemOpen ? !!(interactMode || peek) : id === interact;
     const wheel = systemOpen && soloElement !== id ? 'forward' : 'auto';
-    const cursor = !systemOpen && tool === 'comment' ? 'crosshair' : 'default';
+    const cursor = tool === 'comment' ? 'crosshair' : 'default';
     send(id, 'mode', { mode: isInteract ? 'interact' : 'design', wheel, cursor, drag: systemOpen ? 6 : dragMin }, true);
     send(id, 'playback', { paused: (systemOpen || id === active) && play.paused, speed: (systemOpen || id === active) ? play.speed : 1 }, true);
     send(id, 'reducedMotion', { value: reducedMotion }, true);
-    send(id, 'anchors', { nodes: systemOpen ? [] : anchorList(id) }, true);
+    send(id, 'anchors', { nodes: anchorList(id) }, true);
   }
   function replayBoard(id: string) {
     if (!live || (!systemOpen && !warm.includes(id))) return;
     focusBoard(id);
     if (paused) setPaused(false);
-    send(id, 'replay');
+    preview(id, 'replay');
     setReplays((n) => n + 1);
   }
   useEffect(() => {
@@ -329,7 +307,8 @@ export default function CodeEditor({ file }: { file: string }) {
     if (pick) send(pick.boardId, 'state', { state: 'rest' });
   }, [manualEditing]);
   useEffect(() => {
-    if (!interactMode && (manualEditing || tool === 'select' || systemOpen)) return;
+    // The Comment tool keeps a forced hover or focus: that is what the comment is about.
+    if (!interactMode) return;
     setForced('rest');
     if (pick) send(pick.boardId, 'state', {state:'rest'});
   }, [interactMode, manualEditing, tool, systemOpen]);
@@ -368,14 +347,18 @@ export default function CodeEditor({ file }: { file: string }) {
     } catch { /* ignore storage quota errors */ }
   }, [file, offsets]);
   const fittedGroup = useRef<string | null>(null);
+  // The part of the canvas no floating panel covers.
+  const overLeft = left && innerWidth < dockWidth ? leftWidth : 0, overRight = right && innerWidth < 1024 ? rightWidth : 0;
+  const clear = clearView(size, overLeft, overRight);
+  useEffect(() => () => leaveCamera(file, fittedGroup.current, at.current), [file]);
   useEffect(() => {
     if (!size.width || !visible.length || fittedGroup.current === group || nav.current) return;
     fittedGroup.current = group;
-    setCamera(initialCamera(visible, resolutions, heightOverrides, size, allMode));
+    setCamera(lastCamera(file, group) ?? clear.at(initialCamera(visible, resolutions, heightOverrides, clear, allMode)));
   }, [group, size.width, size.height, visible, resolutions, heightOverrides, allMode]);
   function fitAll() {
     if (!visible.length || !size.width || !size.height) return;
-    setCamera(fitCamera(visible, resolutions, heightOverrides, size, allMode));
+    setCamera(clear.at(fitCamera(visible, resolutions, heightOverrides, clear, allMode)));
   }
   useEffect(() => {
     const wide = matchMedia(`(min-width: ${dockWidth}px)`),
@@ -485,7 +468,7 @@ export default function CodeEditor({ file }: { file: string }) {
       designTool('hand');
       return true;
     }
-    if (k === 'c' && !shift && !systemOpen && live) {
+    if (k === 'c' && !shift && live) {
       designTool('comment');
       return true;
     }
@@ -554,13 +537,12 @@ export default function CodeEditor({ file }: { file: string }) {
     if (m.type === 'ready') {
       readyFrames.current.set(entry.el, entry.mountId);
       syncCache.current.clear(entry.mountId);
-      setMountReady(entry.mountId, true);
       sync(id);
       if (pendingSteps.current?.id === id) sendSteps();
-      const preview = previews.current.get(id);
-      if (preview) send(id, preview.type, preview.detail);
+      else resend(id);
       return;
     }
+    if (holdFrame(entry.el, e, !!pictureOf(id), receive)) return;
     if (m.type === 'metrics') {
       const board = boards?.find((b) => b.id === id), element = !board && systemElements.some((e) => e.id === id);
       const baseHeight = board ? (viewports(board).find((v) => v.label === resolutions[id]) ?? viewports(board)[0]).height : 900;
@@ -621,13 +603,16 @@ export default function CodeEditor({ file }: { file: string }) {
       return;
     }
     if (m.type === 'positions') {
-      setPositions((v) => (JSON.stringify(v[id]) === JSON.stringify(m.nodes) ? v : { ...v, [id]: m.nodes }));
+      const key = systemOpen ? m.mountId : id; // a split card has two frames
+      setPositions((v) => (JSON.stringify(v[key]) === JSON.stringify(m.nodes) ? v : { ...v, [key]: m.nodes }));
       return;
     }
     if (m.type === 'outline') {
       setOutlines((v) => ({ ...v, [id]: m.nodes }));
+      // A late jump must not fire over something else.
+      if (Date.now() - pendingSince.current > 10_000) pendingSelect.current = null;
       const pending = pendingSelect.current;
-      if (pending?.boardId === id && m.nodes.some((n) => sameAnchor(n, pending))) {
+      if (!draft && pending?.boardId === id && m.nodes.some((n) => sameAnchor(n, pending))) {
         send(id, 'select', pending);
         pendingSelect.current = null;
       }
@@ -655,7 +640,11 @@ export default function CodeEditor({ file }: { file: string }) {
     if (m.type === 'area') {
       setFraming(null);
       const board = boards?.find((b) => b.id === id);
-      if (!board || tool !== 'comment') return;
+      if (tool !== 'comment') return;
+      if (!board) {
+        if (systemOpen) { focusBoard(id); setPick(selection); setThread(null); setDraft({ kind: 'comment', pick: selection, host: entry.el }); }
+        return;
+      }
       const view = viewports(board).find((v) => v.label === resolutions[id]) ?? viewports(board)[0];
       focusBoard(id);
       setHover(null);
@@ -678,16 +667,19 @@ export default function CodeEditor({ file }: { file: string }) {
     }
     setPick(selection);
     setHover(null);
-    if (systemOpen && !manualEditing) return;
+    if (systemOpen && !manualEditing && tool !== 'comment') return;
+    const host = systemOpen ? entry.el : undefined;
     if (m.type === 'dblclick') {
-      setDraft(manualEditing && tool === 'select' ? directEdit(selection, m) : { kind: 'comment', pick: selection });
+      setDraft(manualEditing && tool === 'select' ? directEdit(selection, m) : { kind: 'comment', pick: selection, host });
       setThread(null);
     } else {
-      setForced('rest');
-      send(id, 'state', { state: 'rest' });
+      if (tool !== 'comment') {
+        setForced('rest');
+        send(id, 'state', { state: 'rest' });
+      }
       // A thread jump also selects its anchor, but only pointer picks carry an offset.
       if (tool === 'comment' && m.offset) {
-        setDraft({ kind: 'comment', pick: selection });
+        setDraft({ kind: 'comment', pick: selection, host });
         setThread(null);
       } else setDraft(null);
     }
@@ -697,12 +689,15 @@ export default function CodeEditor({ file }: { file: string }) {
     return () => removeEventListener('message', receive);
   }, []);
 
+  const running = state.status.running;
+  useFollow({ file, running, revision: state.status.revision, off: systemOpen, pick, draft, setPick, setDraft, tell: (from, source) => { for (const { id } of frames.current.values()) send(id, 'moved', { from, source }); } });
+
   const nav = useRef<{ id: string; anchor?: Target } | null>(null);
   const pendingSteps = useRef<{ id: string; steps: Steps } | null>(null);
   function sendSteps() {
     const next = pendingSteps.current;
     if (!next || ![...frames.current.values()].some(f => f.id === next.id && readyFrames.current.get(f.el) === f.mountId)) return;
-    send(next.id, next.steps.length ? 'steps' : 'replay', { steps: next.steps });
+    preview(next.id, next.steps.length ? 'steps' : 'replay', { steps: next.steps });
     pendingSteps.current = null;
   }
   // Opens a compared render: its board, width and declared state.
@@ -714,11 +709,11 @@ export default function CodeEditor({ file }: { file: string }) {
     pendingSteps.current = { id: b.id, steps: (shot.state && b.states?.[shot.state]) || [] };
     jump(b.id);
   }
-  const sysOps = useRef({ focusBoard, jump, sendPreview });
-  sysOps.current = { focusBoard, jump, sendPreview };
+  const sysOps = useRef({ focusBoard, jump, preview });
+  sysOps.current = { focusBoard, jump, preview };
   const onSysSelect = useCallback((id: string) => sysOps.current.focusBoard(id), []);
   const onSysJump = useCallback((id: string) => sysOps.current.jump(id), []);
-  const onSysSend = useCallback((id: string, type: string, detail?: object) => sysOps.current.sendPreview(id, type, detail), []);
+  const onSysSend = useCallback((id: string, type: string, detail?: object) => sysOps.current.preview(id, type, detail), []);
 
   const [navSeq, tickNav] = useState(0);
   function jump(id: string, anchor?: Omit<Target, 'boardId'>) {
@@ -755,6 +750,7 @@ export default function CodeEditor({ file }: { file: string }) {
     fittedGroup.current = group;
     if (next.anchor) {
       pendingSelect.current = next.anchor;
+      pendingSince.current = Date.now();
       send(next.id, 'select', next.anchor);
     }
     // A mounted frame can still be waiting for the preview bridge.
@@ -767,8 +763,16 @@ export default function CodeEditor({ file }: { file: string }) {
       const match = board && viewports(board).find((v) => v.width === t.area!.viewport.width && v.height === t.area!.viewport.height);
       if (match) setResolutions((v) => (v[t.boardId] === match.label ? v : { ...v, [t.boardId]: match.label }));
     }
-    jump(t.boardId, t);
-    if (!manualEditing) setTool(defaultTool);
+    const item = systemItems.find((i) => i.id === t.boardId);
+    if (item) {
+      openSystemItem(item.id, systemElements.includes(item) ? 'element' : 'component');
+      if (t.state) show(item, t.state);
+    } else {
+      const steps = shown[t.boardId] !== t.state && boards?.find((b) => b.id === t.boardId)?.states?.[t.state ?? ''];
+      if (steps) pendingSteps.current = { id: t.boardId, steps };
+      jump(t.boardId, t);
+    }
+    if (!manualEditing || item) setTool(defaultTool);
     setThread(t.id);
     setDraft(null);
     setInteractMode(false);
@@ -785,7 +789,7 @@ export default function CodeEditor({ file }: { file: string }) {
   const status = !state.project
     ? 'Updating'
     : !trusted
-      ? 'Trust required'
+      ? 'Preview only'
       : state.starting || state.editing
         ? 'Updating'
         : state.status.error || state.error
@@ -810,8 +814,13 @@ export default function CodeEditor({ file }: { file: string }) {
     [...state.families.values()].find(f => f.examples.some(e => exampleKey(e) === exampleKey(current)));
   const options = family ? variants(family.examples) : [];
   const example = live ? family?.examples.find(e => exampleKey(e) === chosen) ?? current ?? options[0] : undefined;
-  const chooseExample = (e: Example, id?: string) => {
+  const chooseExample = (e: Example, id?: string, tile?: HTMLElement) => {
     if (id) focusBoard(id);
+    if (tile && tool === 'comment') {
+      setThread(null);
+      setDraft({ kind: 'comment', host: tile, pick: { boardId: e.mount.id, source: e.source, instanceHint: e.instanceHint, rect: { x: 0, y: 0, width: tile.offsetWidth, height: tile.offsetHeight }, styles: {}, tokens: {} } });
+      return;
+    }
     setInspectRequest(v => v + 1);
     if (!systemOpen && selection) {
       send(active, 'state', {state:'rest'});
@@ -828,27 +837,11 @@ export default function CodeEditor({ file }: { file: string }) {
   };
   const canInspect = manualEditing || (systemOpen ? !!example : tool === 'select' && !!selection);
   const impact = useImpact(file, manualEditing ? selection?.source : undefined, state.status.revision, state.fail);
-  const activeSystemItem: ActiveSystemItem | null = useMemo(() => {
-    if (!systemOpen || !selectedElement || selectedElement !== active) return null;
-    const el = systemElements.find((e) => e.id === active);
-    if (el) return { item: el, kind: 'element', usage: systemUsage?.items[el.id] };
-    const cmp = systemComponents.find((c) => c.id === active);
-    if (cmp) return { item: cmp, kind: 'component', usage: systemUsage?.items[cmp.id] };
-    return null;
-  }, [systemOpen, active, selectedElement, systemElements, systemComponents, systemUsage]);
-  const systemBySource = useMemo(() => {
-    const map = new Map<string, ActiveSystemItem>();
-    for (const item of [...systemComponents, ...systemElements]) {
-      const found = state.families.get(item.id);
-      const kind = systemComponents.includes(item) ? 'component' : 'element';
-      const entry: ActiveSystemItem = {item, kind, usage:systemUsage?.items[item.id]};
-      // A field and its containing page can share a file. Only register the field's own anchors.
-      if (found) {
-        for (const e of found.examples) map.set(e.source, entry);
-      } else if (item.source && !map.has(item.source)) map.set(item.source, entry);
-    }
-    return map;
-  }, [systemElements, systemComponents, systemUsage, state.families]);
+  const activeSystemItem = useMemo(
+    () => (systemOpen && selectedElement && selectedElement === active ? systemItem(active, systemElements, systemComponents, systemUsage) : null),
+    [systemOpen, active, selectedElement, systemElements, systemComponents, systemUsage],
+  );
+  const systemBySource = useMemo(() => systemSources(systemElements, systemComponents, systemUsage, state.families), [systemElements, systemComponents, systemUsage, state.families]);
   const matchSource = (source: string) => systemBySource.get(source) ?? systemBySource.get(source.split(':')[0]);
   const pickedSystem = selection ? matchSource(selection.source) ?? null : null;
   const openSystemItem = (id: string, kind: 'element' | 'component') => {
@@ -961,6 +954,7 @@ export default function CodeEditor({ file }: { file: string }) {
           active={active}
           pick={selection}
           outlines={outlines}
+          resolutions={resolutions}
           systemBySource={systemBySource}
           elements={systemElements}
           components={systemComponents}
@@ -978,6 +972,15 @@ export default function CodeEditor({ file }: { file: string }) {
           retry={() => (trusted ? void state.start() : setPreviewOnly(false))}
         />
       )}
+      {errorText && (
+        <div role="alert" className="code-error">
+          {errorText}
+          <IconButton icon={X} label="Dismiss error" onClick={() => {
+            if (!state.error || state.error === state.status.error) setSeenError(state.status.error);
+            state.setError('');
+          }} />
+        </div>
+      )}
       {systemOpen ? (
         <div className="code-system-shell">
           {inspectorPill}
@@ -985,7 +988,7 @@ export default function CodeEditor({ file }: { file: string }) {
             <iframe key={m.mountId} className="sample-scan" aria-hidden tabIndex={-1} title="Reading component examples" src={m.frame} ref={el => registerFrame(m.id,m.mountId,el)} />)}
           <SystemView
             location={locationPill}
-            example={example} forced={forced} onExample={(id, e) => chooseExample(e, id)}
+            example={example} forced={forced} onExample={(id, e, tile) => chooseExample(e, id, tile)}
             file={file}
             state={state}
             work={work}
@@ -1013,18 +1016,24 @@ export default function CodeEditor({ file }: { file: string }) {
               systemBody.current = el;
             }}
             onSoloChange={setSoloElement}
+            comments={() => <SystemComments frames={frames.current} positions={positions} state={state} shown={shown} draft={draft} setDraft={setDraft}
+              hover={tool === 'comment' ? hover : null} thread={state.threads.find((t) => t.id === thread)} openThread={(id) => { setDraft(null); setThread(id); }} onPosted={() => setTool('comment')} />}
           />
           <UpdateCard />
           <div className="code-bottom">
             {resolved}
             {codeLive}
-            <ControlRail label="Code tools" className="code-dock" role="toolbar" onMouseDown={keepFocus}><WorkspaceMode /></ControlRail>
+            <ControlRail label="Code tools" className="code-dock" role="toolbar" onMouseDown={keepFocus}>
+              <Action icon={MessageCircle} label="Comment" keys="C" pressed={tool === 'comment'} disabled={!live} onClick={() => designTool(tool === 'comment' ? defaultTool : 'comment')} />
+              <WorkspaceMode />
+            </ControlRail>
           </div>
         </div>
       ) : (
       <main
         className={'code-canvas' + (space || tool === 'hand' ? ' can-pan' : tool === 'comment' && !interactMode && !peek ? ' is-comment' : '')}
         ref={area}
+        style={{ '--over-left': `${overLeft}px`, '--over-right': `${overRight}px` } as CSSProperties}
         tabIndex={-1}
         aria-label="Code canvas"
         onPointerDown={(e) => {
@@ -1070,7 +1079,7 @@ export default function CodeEditor({ file }: { file: string }) {
             overview={overview}
             onSelectLane={openFlow}
           />
-          {rows.map((r, i) => {
+          {rows.map((r) => {
             const id = r.board.id,
               current = state.mounts.find((m) => m.id === id),
               thumbSize = state.project?.boardThumbSizes?.[id],
@@ -1086,12 +1095,10 @@ export default function CodeEditor({ file }: { file: string }) {
                 origin={{ x: camera.x + r.x, y: camera.y + r.y }}
                 canvas={size}
                 mount={live && warm.includes(id) ? current : undefined}
-                ready={!!current && readyMounts.has(current.mountId)}
+                ready={!!current && isRevealed(readyMounts, current.mountId, !!pictureOf(id) && focusedBoard !== id)}
                 register={registerFrame}
                 tagBadge={canvasTagBadge}
-                cached={
-                  state.project?.boardThumbs?.[id] ?? (i === 0 && boards?.[0].id === id ? (state.project?.thumb ?? null) : null)
-                }
+                cached={pictureOf(id)}
                 canExpand={(metrics[id]?.scrollHeight ?? 0) > r.baseHeight + 4 || thumbTall}
                 fullHeight={!clippedHeights[id]}
                 toggleHeight={() => setClippedHeights((prev) => ({ ...prev, [id]: !prev[id] }))}
@@ -1125,7 +1132,9 @@ export default function CodeEditor({ file }: { file: string }) {
                 pick={(manualEditing || tool === 'select') && pick?.boardId === id ? pick : null}
                 hover={hover?.boardId === id ? hover : null}
                 draft={draft?.pick.boardId === id ? draft : null}
-                positions={positions[id] ?? []}
+                positions={positions[id]}
+                shown={shown[id] ?? ''}
+                show={(name) => { focusBoard(id); show(r.board, name); }}
                 thread={state.threads.find((t) => t.id === thread && t.boardId === id)}
                 openThread={(id) => {
                   if (!manualEditing) setTool(defaultTool);
@@ -1239,12 +1248,6 @@ export default function CodeEditor({ file }: { file: string }) {
           </div>
         </div>
       </main>
-      )}
-      {errorText && (
-        <div role="alert" className="code-error">
-          {errorText}
-          <IconButton icon={X} label="Dismiss error" onClick={() => (state.error ? state.setError('') : setSeenError(state.status.error))} />
-        </div>
       )}
       {right && (
         <RightPanel

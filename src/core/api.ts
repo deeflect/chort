@@ -37,7 +37,7 @@ import { isCodePath } from '../shared/document-path.ts';
 import { stripDocumentSuffix } from '../shared/document-path.ts';
 const humanActor: Actor = { kind: 'human', id: 'local', name: 'You' };
 type Sanitizer = (file: string, items: { id: string; text?: string; svg?: string }[]) => Promise<Record<string, { text?: string; svg?: string }>>;
-type Deps = { workers?: Pick<ReturnType<typeof import('./worker/bridge.ts').createWorkerManager>, 'get'>; code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; telemetry?: Telemetry; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: Pick<ReturnType<typeof import('./fonts.ts').createFonts>, 'list' | 'info'>; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets>; depthModels?: ReturnType<typeof createDepthModels>; turns?: Pick<ReturnType<typeof createTurns>, 'noteCommit'> };
+type Deps = { workers?: Pick<ReturnType<typeof import('./worker/bridge.ts').createWorkerManager>, 'get'>; code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; telemetry?: Telemetry; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: Pick<ReturnType<typeof import('./fonts.ts').createFonts>, 'list' | 'info'>; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { includeOverflow?: boolean; state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets>; depthModels?: ReturnType<typeof createDepthModels>; turns?: Pick<ReturnType<typeof createTurns>, 'noteCommit'> };
 
 export function createApi(deps: Deps) {
   const mcpUrl = `http://127.0.0.1:${deps.port}/mcp`;
@@ -78,7 +78,9 @@ export function createApi(deps: Deps) {
         if (template !== undefined && !TEMPLATE_IDS.includes(template as TemplateId)) throw Error(`Unknown template: ${template}`);
         return { body: await deps.files.create(a.name === undefined ? undefined : str('name'), undefined, null, template as TemplateId | undefined) };
       }
+      case 'folders.list': return { body: await deps.files.listFolders() };
       case 'folders.create': return { body: await deps.files.createFolder(str('name'), parent('parent')) };
+      case 'folders.delete': return { body: await deps.files.removeFolder(str('folder')) };
       case 'files.move': {
         if (!Object.hasOwn(a, 'parent')) throw Error('Expected parent');
         const file = str('file');
@@ -268,7 +270,7 @@ export function createApi(deps: Deps) {
         const format = str('format'); const scale = Number(a.scale ?? 1);
         const seconds = Number(a.seconds ?? (isVideo(format) ? videoSeconds((await deps.open.get(str('file'))).store.snapshot(), str('nodeId')) : 5));
         if (!['png', 'jpg', 'webp', 'pdf', 'svg', 'mp4', 'webm'].includes(format) || !Number.isFinite(scale) || scale <= 0 || scale > 4 || !Number.isFinite(seconds)) throw Error('Invalid export options');
-        const opts = (typeof a.state === 'string' || typeof a.theme === 'string') ? { ...(typeof a.state === 'string' ? { state: a.state } : {}), ...(typeof a.theme === 'string' ? { theme: a.theme } : {}) } : undefined;
+        const opts = { includeOverflow: true, ...(typeof a.state === 'string' ? { state: a.state } : {}), ...(typeof a.theme === 'string' ? { theme: a.theme } : {}) };
         const result = await deps.exporter.render(str('file'), str('nodeId'), format as ExportFormat, scale, seconds, opts);
         return { body: result.bytes, mime: result.mime };
       }

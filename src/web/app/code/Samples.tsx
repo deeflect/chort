@@ -69,7 +69,7 @@ function SampleFrame({ example, forced, onInspect, crop, eager }: {
 
 // globalState: the System bar's preview state. The chosen sample's own state wins over it.
 export const SampleRow = memo(function SampleRow({ family, selected, forced, globalState = 'rest', choose, mark }: {
-  mark?: ReactNode; family: Family; selected?: Example; forced: string; globalState?: string; choose: (example: Example) => void;
+  mark?: ReactNode; family: Family; selected?: Example; forced: string; globalState?: string; choose: (example: Example, tile?: HTMLElement) => void;
 }) {
   const all = family.examples, first = all[0], component = first.kind === 'component';
   const options = variants(all);
@@ -87,7 +87,7 @@ export const SampleRow = memo(function SampleRow({ family, selected, forced, glo
         const example = active && selected ? selected : option;
         return <PlainButton key={option.variant} className="interactive sample-tile" data-kind={first.kind}
           aria-pressed={!!active} aria-label={family.name + ' ' + (option.variant || option.label)}
-          onClick={() => choose(example)}>
+          onClick={(e) => choose(example, e.currentTarget)}>
           <SampleFrame example={example} forced={active && forced !== 'rest' ? forced : globalState} />
         </PlainButton>;
       })}
@@ -160,7 +160,7 @@ export function LayerInspector({pick, mount, forced, force, scope, children}: Pi
       <StatePicker supported={layer?.states ?? []} forced={forced} force={force} />
       {text && <>
         <div className="sample-value"><span>Type</span><span>{family} · {styles['font-weight']} · {styles['font-size']}</span></div>
-        <div className="sample-value"><span>Colour</span><i style={{backgroundColor:styles.color}}/><span title={styles.color}>{colour}</span></div>
+        <div className="sample-value"><span>Color</span><i style={{backgroundColor:styles.color}}/><span title={styles.color}>{colour}</span></div>
       </>}
       {!text && !graphic && <>
         {name === 'Stack' && <div className="sample-value"><span>Direction</span><span>{styles['flex-direction']?.startsWith('column') ? 'Vertical' : 'Horizontal'}</span></div>}

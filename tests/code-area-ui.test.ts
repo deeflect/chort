@@ -38,7 +38,7 @@ async function pinOffset(page: Page, frame: Frame, thread: Thread) {
   const [row] = await cells(frame);
   const corner = await toPage(frame, row.x + thread.offset.x, row.y + thread.offset.y);
   const tip = await page.$eval(`${board} .code-pin:not(.code-draft-pin)`, el => {
-    const art = el.closest('.code-artboard-clip')!.getBoundingClientRect(), s = getComputedStyle(el);
+    const art = el.closest('.code-artboard')!.getBoundingClientRect(), s = getComputedStyle(el);
     return { x: art.x + parseFloat(s.left), y: art.y + parseFloat(s.top) };
   });
   return Math.hypot(tip.x - corner.x, tip.y - corner.y);
@@ -78,6 +78,22 @@ it('frames a Code comment area, adjusts it before posting, keeps the pin aligned
     let frame = await boardFrame(page);
     await new Promise(r => setTimeout(r, 300));
     await page.click('.code-dock [aria-label="Comment"]');
+
+    // A pin on the board's top edge is not cut by the board's clip.
+    const top = await toPage(frame, 400, 4);
+    await page.mouse.click(top.x, top.y);
+    await page.waitForSelector(`${board} .code-draft-pin`);
+    // The pin stands clear of the frame's handles, so every one can be grabbed.
+    expect(await page.evaluate(board => {
+      const pin = document.querySelector(`${board} .code-draft-pin`)!.getBoundingClientRect();
+      return [...document.querySelectorAll(`${board} .code-area-handle`)].filter(el => {
+        const r = el.getBoundingClientRect();
+        return r.right > pin.left && r.left < pin.right && r.bottom > pin.top && r.top < pin.bottom;
+      }).map(el => el.className);
+    }, board)).toEqual([]);
+    expect(await page.$(`${board} .code-artboard-clip .code-pin`)).toBeNull();
+    await page.keyboard.press('Escape');
+    await page.waitForSelector(`${board} .code-compose`, { hidden: true });
 
     // A plain click is still a precise source comment.
     let [row, first, second, third] = await cells(frame);

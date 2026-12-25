@@ -58,7 +58,9 @@ export function SystemView({
   onClearFocusTarget,
   scrollRef,
   onSoloChange,
+  comments,
 }: {
+  comments?: () => ReactNode; // drawn over the cards; called on every render, since a filter moves them
   location?: ReactNode; // the open-panel pill, in place of the title while the panel is closed
   file: string;
   state: ProjectState;
@@ -71,7 +73,7 @@ export function SystemView({
   usage?: SystemUsage;
   metrics: Record<string, { scrollHeight: number }>;
   readyMounts: ReadonlySet<string>;
-  example?: Example; onExample: (id: string, e: Example) => void; forced: string;
+  example?: Example; onExample: (id: string, e: Example, tile?: HTMLElement) => void; forced: string;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onJumpBoard: (boardId: string) => void;
@@ -194,7 +196,8 @@ export function SystemView({
   const showComponents = (filter === 'components' || (filter === 'all' && components.length > 0)) && !soloIsElement;
 
   return (
-    <main className="code-system" aria-label="Design system">
+    <main className="code-system" aria-label="Design system"
+      onKeyDown={(event) => { if (event.key === 'Escape' && soloId && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); setSoloId(null); } }}>
       <header className="code-system-bar">
         {location || <div className="code-system-left">
           <Component size={14} strokeWidth={1.5} className="ins-icon" aria-hidden />
@@ -262,7 +265,7 @@ export function SystemView({
                     <div className={`code-elements-grid${soloId ? ' is-solo' : ''}`}>
                       {items.map((el) => state.families.has(el.id) ? (
                         <SampleRow key={el.id} family={state.families.get(el.id)!} forced={forced} globalState={globalState}
-                          selected={selectedId === el.id ? example : undefined} choose={e => onExample(el.id, e)} mark={<WorkMark work={work} id={el.id} />} />
+                          selected={selectedId === el.id ? example : undefined} choose={(e, tile) => onExample(el.id, e, tile)} mark={<WorkMark work={work} id={el.id} />} />
                       ) : (
                         <SystemElementCard
                           key={el.id}
@@ -319,7 +322,7 @@ export function SystemView({
                     <div className="code-components-stack">
                       {items.map((cmp) => state.families.has(cmp.id) ? (
                         <SampleRow key={cmp.id} family={state.families.get(cmp.id)!} forced={forced} globalState={globalState}
-                          selected={selectedId === cmp.id ? example : undefined} choose={e => onExample(cmp.id, e)} mark={<WorkMark work={work} id={cmp.id} />} />
+                          selected={selectedId === cmp.id ? example : undefined} choose={(e, tile) => onExample(cmp.id, e, tile)} mark={<WorkMark work={work} id={cmp.id} />} />
                       ) : (
                         <SystemComponentCard
                           key={cmp.id}
@@ -353,6 +356,7 @@ export function SystemView({
               ))}
           </section>
         )}
+        {comments?.()}
       </div>
     </main>
   );

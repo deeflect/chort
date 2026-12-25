@@ -162,6 +162,8 @@ describe('one-click connect', () => {
       'opencode mcp add --global --url http://127.0.0.1:4100/mcp/opencode chort',
       'gemini mcp add --scope user --transport http chort http://127.0.0.1:4100/mcp/gemini-cli',
     ]);
+    // Quoted, because zsh reads a bare ? as a file pattern.
+    expect(command(clients[0], url + '?profile=code')).toBe('claude mcp add --scope user --transport http chort-code "http://127.0.0.1:4100/mcp/claude-code?profile=code"');
   });
 
   it('installs skills and checks existing configs for Antigravity, Grok Build, OpenCode, and Gemini CLI', async () => {

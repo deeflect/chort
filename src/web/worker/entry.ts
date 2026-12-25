@@ -3,7 +3,7 @@ import { standaloneHtml } from '../client/standalone.ts';
 import { Renderer } from '../render/apply.ts';
 import { estimateDepth } from '../render/depth-infer.ts';
 import { normalize, safeInline, safeSvg } from './normalize.ts';
-import { measure, measureContent, computed, rect } from './measure.ts';
+import { measure, measureContent, computed, rect, paintBounds } from './measure.ts';
 import { check, previewWidth } from './check.ts';
 
 let restoreWidth: (() => void) | undefined;
@@ -52,6 +52,7 @@ const bridge: WorkerBridge = {
   computed: ids => computed(renderer, ids),
   check: (id, fonts, widths, only) => check(renderer, id, fonts, widths, only),
   rect: id => rect(renderer, id),
+  paintBounds: id => paintBounds(renderer, id),
   measureContent: (id, axes) => measureContent(renderer, id, axes),
   previewWidth: (id, width) => {
     restoreWidth?.();

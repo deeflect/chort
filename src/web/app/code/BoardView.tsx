@@ -9,13 +9,15 @@ import { Dialog, DialogBody, DialogFoot, DialogHead } from '../ui/Dialog.tsx';
 import { Button, IconButton, PlainButton, SelectTrigger, Skeleton, TextArea } from '../ui/controls.tsx';
 import { Menu } from '../ui/Menu.tsx';
 import { Tooltip } from '../ui/Tooltip.tsx';
-import { referenceOverlay, sameAnchor, sourceLabel, startBoardDrag, type Draft, type FlowNode, type Pick, type Position } from './model.ts';
+import { draftKey, referenceOverlay, sameAnchor, sourceLabel, startBoardDrag, type Draft, type FlowNode, type Pick, type Position } from './model.ts';
 import { AreaFrame } from './AreaFrame.tsx';
 import { useOriginMenu } from './OriginPill.tsx';
 import { ThreadCard } from './Panels.tsx';
+import { areaLabel, PIN, ThreadPin } from './ThreadPin.tsx';
 import type { ProjectState } from './useProject.ts';
 import type { CodeWork } from './presence.ts';
 import { WorkMark } from './WorkMark.tsx';
+import './BoardView.css';
 
 type Row = FlowNode;
 type Mount = CodeMethods['code/start']['result']['boards'][number];
@@ -33,7 +35,9 @@ type Props = {
   hover: Pick | null;
   draft: Draft | null;
   thread?: Thread;
-  positions: Position[];
+  positions?: Position[]; // unset until the page has reported
+  shown: string; // the declared state it shows
+  show: (state: string) => void;
   interact: boolean;
   canFocusInteract?: boolean;
   enterInteract?: () => void;
@@ -64,14 +68,16 @@ type Props = {
   canvas: { width: number; height: number };
 };
 
-function Composer({
+export function Composer({
   draft,
   state,
   close,
   onPosted,
   fallback,
   style,
+  shown,
 }: {
+  shown?: string;
   draft: Draft;
   state: ProjectState;
   close: () => void;
@@ -95,7 +101,7 @@ function Composer({
     setBusy(true);
     try {
       if (draft.kind === 'comment') {
-        await state.comment(draft.pick, value, draft.area);
+        await state.comment(draft.pick, value, draft.area, shown);
         close();
         onPosted?.();
       } else {
@@ -183,7 +189,6 @@ function Composer({
   );
 }
 
-const areaLabel = (a: { width: number; height: number }) => `Area · ${Math.round(a.width)} × ${Math.round(a.height)}`;
 // An area only lines up with the board at the viewport it was framed in.
 const fits = (a: { viewport: { width: number; height: number } }, size: { width: number; height: number }) =>
   a.viewport.width === size.width && a.viewport.height === size.height;
@@ -267,7 +272,7 @@ function ExploreDialog({ file, row, close }: { file: string; row: Row; close: ()
 }
 
 export function BoardView(p: Props) {
-  const { row, state, scale, positions, draft, thread, interact, pick, hover, register } = p;
+  const { row, state, scale, positions = [], draft, thread, interact, pick, hover, register } = p;
   const mountId = p.mount?.mountId ?? '';
   const iframeRef = useCallback(
     (el: HTMLIFrameElement | null) => {
@@ -280,9 +285,13 @@ export function BoardView(p: Props) {
   const [exploring, setExploring] = useState(false);
   const [menu, setMenu] = useState<DOMRect | null>(null);
   const portId = row.board.origin?.portId;
+  const shown = state.project?.boardThumbSizes?.[row.board.id];
+  // A picture seeded from a draft can stop short of the board: the rest keeps loading beneath it.
+  const short = !!shown && shown.height * row.size.width < (shown.width - 1) * row.size.height;
+  const loading = p.mount ? !p.ready : state.starting;
   const refUrl = portId ? state.project?.portRefs?.[portId] : undefined;
   const projectFile = state.project?.file ?? '';
-  const pos = (a: Omit<Target, 'boardId'>) => positions.find((n) => sameAnchor(a, n))?.rect;
+  const pos = (a: Omit<Target, 'boardId'> & { id?: string }) => positions.find((n) => a.id ? n.id === a.id : sameAnchor(a, n))?.rect;
   function scaled(rect: FrameRect) {
     return { left: rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale };
   }
@@ -308,7 +317,9 @@ export function BoardView(p: Props) {
   }
   const tag = !!p.mount && !interact && !p.canFocusInteract && !draft && (hover ?? pick);
   const draftRect = draft && (pos(draft.pick) ?? draft.pick.rect);
-  const threadRect = thread && pos(thread);
+  // A comment's element can be missing, such as a closed pop-up. The thread then opens at the board's corner.
+  const anchored = thread && pos(thread);
+  const threadRect = anchored ?? (thread && p.ready && p.positions ? { x: 0, y: 0, width: 0, height: 0 } : undefined);
   const inline = draft?.kind === 'text';
   const draftPin = draft?.kind === 'comment' && draftRect ? pinPoint(draftRect, draft.pick.offset) : null;
   const textStyle =
@@ -324,6 +335,7 @@ export function BoardView(p: Props) {
           fontWeight: draft.pick.styles['font-weight'],
         }
       : {};
+  const states = Object.keys(row.board.states ?? {});
   const reference = referenceOverlay(refWidth, row.size.width, scale);
   const expanded = row.size.height > row.baseHeight + 4;
   const origin = useOriginMenu({ file: projectFile, item: row.board, state, refUrl, overlay, onToggleOverlay: () => setOverlay((v) => !v) });
@@ -349,6 +361,7 @@ export function BoardView(p: Props) {
             ...((p.canExpand || expanded) && p.toggleHeight
               ? [{ label: p.fullHeight ? 'Clip to viewport height' : 'Show full page height', icon: p.fullHeight ? FoldVertical : UnfoldVertical, onSelect: p.toggleHeight }]
               : []),
+            ...(p.mount && states.length ? [menuSection('State'), ...['', ...states].map((key) => ({ label: key || 'Default', checked: key === p.shown, onSelect: () => p.show(key) }))] : []),
             ...(p.mount && projectFile ? ['separator' as const, { label: 'Explore as draft…', icon: Layers, onSelect: () => setExploring(true) }] : []),
             ...(origin.items.length && projectFile ? [menuSection(row.board.origin?.seeded ? 'Starter code' : 'Draft'), ...origin.items] : []),
             ...(overlay && reference.note ? [menuSection(reference.note)] : []),
@@ -374,46 +387,43 @@ export function BoardView(p: Props) {
       </header>
       <div className={'code-artboard' + (interact ? ' is-interactive' : '')} style={{ height: row.height }}>
         <div className="code-artboard-clip">
-          {p.mount ? (
+          {loading && !p.cached && (
             <>
-              {!p.ready && (
-                p.cached ? (
-                  <div className="code-cached" style={{ left: 0, width: row.width, height: row.height }}>
-                    <img src={p.cached} alt="" />
-                  </div>
-                ) : (
-                  <Skeleton fill />
-                )
-              )}
-              <iframe
-                key={p.mount.mountId}
-                ref={iframeRef}
-                className={p.ready ? 'skeleton-frame is-ready' : 'skeleton-frame'}
-                title={row.board.name + ' preview'}
-                src={p.mount.frame}
-                style={{
-                  left: 0,
-                  width: row.size.width,
-                  height: row.size.height,
-                  transform: 'scale(' + scale + ')',
-                  pointerEvents: p.disabled ? 'none' : undefined,
-                }}
-              />
+              <Skeleton fill />
+              <span className="code-loading">Loading preview…</span>
             </>
-          ) : p.cached ? (
+          )}
+          {/* The picture stays under the live page, so neither coming up nor going away shows a gap. */}
+          {p.cached && (
             <div
               className="code-cached"
               style={{ left: 0, width: row.width, height: row.height }}
-              onClick={p.overview && !p.disabled ? p.onZoomFocus : undefined}
+              onClick={p.overview && !p.mount && !p.disabled ? p.onZoomFocus : undefined}
             >
-              <img src={p.cached} alt={row.board.name + ' cached preview'} />
+              {short && loading && <Skeleton fill />}
+              <img src={p.cached} alt={p.mount ? '' : row.board.name + ' cached preview'} />
             </div>
-          ) : state.starting ? (
-            <Skeleton fill />
-          ) : (
+          )}
+          {p.mount ? (
+            <iframe
+              key={p.mount.mountId}
+              ref={iframeRef}
+              className={p.ready ? 'skeleton-frame is-ready' : 'skeleton-frame'}
+              title={row.board.name + ' preview'}
+              src={p.mount.frame}
+              style={{
+                left: 0,
+                width: row.size.width,
+                height: row.size.height,
+                transform: 'scale(' + scale + ')',
+                pointerEvents: p.disabled ? 'none' : undefined,
+              }}
+            />
+          ) : !p.cached && !loading && (
             <div className="code-frozen" onClick={p.overview && !p.disabled ? p.onZoomFocus : undefined}>
               <Snowflake size={14} />
-              <span>{row.board.name}</span>
+              <span>{state.project?.trusted === false ? 'No preview yet' : row.board.name}</span>
+              {state.project?.trusted === false && !p.overview && <small>Trust this project to run it</small>}
             </div>
           )}
           {overlay && refUrl && (
@@ -440,36 +450,30 @@ export function BoardView(p: Props) {
               {(state.manualEditing || pick) && <span>{p.tagBadge ? p.tagBadge(tag) : sourceLabel(tag.source)}</span>}
             </div>
           )}
-          {!interact &&
-            state.threads
-              .filter((t) => t.boardId === row.board.id && t.status === 'open')
-              .map((t) => {
-                const rect = pos(t);
-                if (!rect || (t.area && !fits(t.area, { width: row.size.width, height: row.baseHeight }))) return null;
-                return (
-                  <PlainButton
-                    className="code-pin"
-                    key={t.id}
-                    title={t.messages[0].text}
-                    aria-label={t.area ? 'Comment on ' + areaLabel(t.area) : 'Comment on ' + sourceLabel(t.source)}
-                    style={{ left: (rect.x + t.offset.x) * scale, top: (rect.y + t.offset.y) * scale }}
-                    onClick={() => p.openThread(thread?.id === t.id ? null : t.id)}
-                  >
-                    <CircleUserRound size={14} />
-                  </PlainButton>
-                );
-              })}
           {p.framing && <AreaFrame rect={p.framing} scale={scale} />}
           {draft?.kind === 'comment' && draft.area && draftRect && (
             <AreaFrame rect={within(draftRect, draft.area)} scale={scale} onAdjust={p.reframe} />
           )}
-          {!draft && thread?.area && threadRect && fits(thread.area, { width: row.size.width, height: row.baseHeight }) && <AreaFrame rect={within(threadRect, thread.area)} scale={scale} />}
-          {draftPin && (
-            <span className="code-pin code-draft-pin" style={draftPin}>
-              <CircleUserRound size={14} />
-            </span>
-          )}
+          {!draft && thread?.area && anchored && fits(thread.area, { width: row.size.width, height: row.baseHeight }) && <AreaFrame rect={within(anchored, thread.area)} scale={scale} />}
         </div>
+        {/* Outside the clip, so a pin near the board's edge is never cut. */}
+        {!interact &&
+          state.threads
+            .filter((t) => t.boardId === row.board.id && t.status === 'open')
+            .map((t) => {
+              const rect = pos(t);
+              if (!rect || (t.area && !fits(t.area, { width: row.size.width, height: row.baseHeight }))) return null;
+              const left = (rect.x + t.offset.x) * scale, top = (rect.y + t.offset.y) * scale;
+              if (left < 0 || top < 0 || left > row.width || top > row.height) return null;
+              return (
+                <ThreadPin key={t.id} thread={t} at={{ left, top }} below={top < PIN} open={() => p.openThread(thread?.id === t.id ? null : t.id)} />
+              );
+            })}
+        {draftPin && (
+          <span className={'code-pin code-draft-pin' + (draft?.kind === 'comment' && draft.area ? ' is-area' : '') + (draftPin.top < PIN ? ' is-below' : '')} style={draftPin}>
+            <CircleUserRound size={14} />
+          </span>
+        )}
         <WorkMark work={p.work} id={row.board.id} />
         {expanded && !p.overview && (
           <span className="code-fold-mark" style={{ top: row.baseHeight * scale }} aria-hidden>
@@ -478,9 +482,10 @@ export function BoardView(p: Props) {
         )}
         {draft && draftRect && (
           <Composer
-            key={draft.kind === 'comment' && draft.area ? 'area' : draft.kind + draft.pick.source + draft.pick.instanceHint + (draft.pick.offset ? `:${draft.pick.offset.x},${draft.pick.offset.y}` : '')}
+            key={draftKey(draft)}
             draft={draft}
             state={state}
+            shown={p.shown}
             style={inline ? textStyle : bubble(draftRect, draft.pick.offset)}
             close={() => p.setDraft(null)}
             onPosted={p.onCommentPosted}
@@ -490,7 +495,7 @@ export function BoardView(p: Props) {
         {thread && threadRect && (
           <div
             className="code-thread-pop"
-            style={bubble(threadRect, thread.offset)}
+            style={bubble(threadRect, anchored && thread.offset)}
             role="dialog"
             aria-label="Comment thread"
             onKeyDown={(e) => {

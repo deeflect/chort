@@ -3,7 +3,7 @@
   "productName": "chort",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "type": "module",
   "main": "electron/main.mjs",
   "engines": {
@@ -22,7 +22,7 @@
     "check:fidelity": "node --experimental-strip-types tools/fidelity.ts",
     "check:tailwind": "node --experimental-strip-types tools/check-tailwind.ts",
     "bench:canvas": "npm run build && node --experimental-strip-types bench/canvas.ts",
-    "build:core": "rolldown src/core/main.ts -p node -f esm -e typescript -e vite -e puppeteer-core -e jsonc-parser -e ws -e oxfmt --no-codeSplitting -o dist-core/core.mjs && rolldown src/core/code/runner.ts -p node -f esm -e typescript --no-codeSplitting -o dist-core/code-runner.mjs && node -e \"const fs = require('node:fs'), p = JSON.parse(fs.readFileSync('package.json', 'utf8')); fs.cpSync('src/core/data/icons-index.json.gz', 'dist-core/data/icons-index.json.gz'); try { p.commit = require('node:child_process').execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(); } catch {} fs.writeFileSync('dist-core/package.json', JSON.stringify(p, null, 2))\"",
+    "build:core": "rolldown src/core/main.ts -p node -f esm -e typescript -e vite -e puppeteer-core -e jsonc-parser -e ws -e oxfmt --no-codeSplitting -o dist-core/core.mjs && rolldown src/core/code/runner.ts -p node -f esm -e typescript --no-codeSplitting -o dist-core/code-runner.mjs && node -e \"const fs = require('node:fs'), p = JSON.parse(fs.readFileSync('package.json', 'utf8')); fs.copyFileSync('node_modules/@vitejs/plugin-react/dist/refresh-runtime.js', 'dist-core/refresh-runtime.js'); fs.cpSync('src/core/data/icons-index.json.gz', 'dist-core/data/icons-index.json.gz'); try { p.commit = require('node:child_process').execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(); } catch {} fs.writeFileSync('dist-core/package.json', JSON.stringify(p, null, 2))\"",
     "app:dev": "npm run build && npm run build:core && electron .",
     "app:build": "npm run build && npm run build:core && node tools/prepare-renderer.mjs && electron-builder --mac",
     "app:release:mac": "bash tools/release-mac.sh",
@@ -61,6 +61,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.4.0",
     "astro": "^7.4.12",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
@@ -90,7 +91,8 @@
       "dist-core/core.mjs",
       "dist-core/data/icons-index.json.gz",
       "!node_modules/{lucide-react,react,react-dom,dompurify,@fontsource-variable,@types}/**",
-      "dist-core/code-runner.mjs"
+      "dist-core/code-runner.mjs",
+      "dist-core/refresh-runtime.js"
     ],
     "extraResources": [
       {

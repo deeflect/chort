@@ -241,6 +241,7 @@ it('retains port evidence after completion, scopes acceptance to both images, an
     manifest.boards = [];
     manifest.system = { elements: [{ ...item, id: 'cta' }], components: [{ ...item, id: 'bar', widths: [640, 390] }] };
     await writeFile(join(dir, 'chort.json'), JSON.stringify(manifest));
+    await mkdir(join(dir, 'ui'), { recursive: true }); await writeFile(join(dir, 'ui/cta.tsx'), 'export const Cta = () => null;');
     await writeFile(ref, png(140, 44));
     const system = await check({ final: true });
     expect(system).toMatchObject({

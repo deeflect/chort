@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { Check, File as FileIcon, FileCode2, FolderInput, Pencil, Plus, RotateCcw, Trash2, TriangleAlert } from 'lucide-react';
 import type { ApiMethods } from '../../../shared/api.ts';
 import type { Doc } from '../../../shared/types.ts';
@@ -8,8 +8,9 @@ import { Button, Checkbox, Disclosure, PlainButton, SearchField, SelectTrigger, 
 import { Dialog, DialogBody, DialogFoot, DialogHead } from '../ui/Dialog.tsx';
 import { Menu } from '../ui/Menu.tsx';
 import { newTokenName, TOKEN_TYPES, tokenGroups, tokenPrefix, tokenType } from './logic.ts';
+import { editLayers } from './editLayers.ts';
 import { run, useEditor } from './state.ts';
-import { Section } from './right/styles/Section.tsx';
+import { Locked, Section } from './right/styles/Section.tsx';
 import { TokenEditor, TokenPreview, type Edit } from './TokenEditor.tsx';
 import './Theme.css';
 
@@ -114,14 +115,15 @@ function commonTheme(doc: Doc, frames: string[]) {
 }
 
 export function ThemeSelect({ doc, frames, selected }: { doc: Doc; frames: string[]; selected?: boolean }) {
+  const locked = useContext(Locked);
   const names = Object.keys(doc.themes ?? {}).sort();
   if (!names.length || !frames.length) return null;
   const active = commonTheme(doc, frames);
-  const control = <SelectTrigger label={selected ? 'Theme' : 'Theme for all boards on this page'} className="field-flat theme-select"
+  const control = <SelectTrigger label={selected ? 'Theme' : 'Theme for all boards on this page'} className="field-flat theme-select" disabled={locked}
     lead={<span className="theme-select-label">{selected ? 'Theme' : 'All boards'}</span>} value={active === undefined ? 'Mixed' : active ?? 'Default'}
     items={() => [null, ...names].map(theme => ({
       label: theme ?? 'Default', checked: active === theme,
-      onSelect: () => void run({ name: 'setTheme', args: { ids: frames, theme } }),
+      onSelect: () => void editLayers({ name: 'setTheme', args: { ids: frames, theme } }),
     }))} />;
   return selected ? <div className="frame-theme">{control}</div> : control;
 }

@@ -1,0 +1,5 @@
+/* A locked selection: the fields keep their values and take no input. A dimmed field dims once, not again for each control in it. */
+fieldset.is-locked { min-width: 0; margin: 0; border: 0; padding-block: 0; pointer-events: none; }
+.ins-tools.is-locked { display: contents; }
+.is-locked .field :disabled { opacity: 1; }
+.is-locked .slider { opacity: var(--opacity-disabled); }

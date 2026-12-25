@@ -1,30 +1,32 @@
 {
-  "version": "0.2.5",
+  "version": "0.2.6",
   "date": "2026-12-24",
-  "title": "Anonymous usage and crash counts",
-  "summary": "chort now counts anonymous usage and crashes by default so we can see where it breaks, with opt-out controls on first run, on update, and in Settings.",
-  "headline": "Anonymous usage and crash counts, with opt-out",
+  "title": "Calmer boards and comments anywhere",
+  "summary": "Code boards no longer flash when you zoom, pan or when an agent saves. You can also comment on System pieces, hovers, pop-ups and saved states.",
+  "headline": "Calmer boards and comments anywhere",
   "highlights": [
     {
       "icon": "light",
-      "title": "Opt out on first run",
-      "text": "Switch and What’s shared on welcome"
+      "title": "Steady boards",
+      "text": "No flash on zoom, pan or save"
     },
     {
       "icon": "code",
-      "title": "Counts only",
-      "text": "Closed categories, never files or paths"
+      "title": "Comments in System",
+      "text": "Press C and click any piece"
     },
     {
       "icon": "light",
-      "title": "Quiet update notice",
-      "text": "Nothing leaves until you decide"
+      "title": "Hovers and pop-ups",
+      "text": "They stay open while you comment"
     }
   ],
   "items": [
-    "Anonymous usage and crash counts are on by default so we can see what gets used and where chort breaks. The welcome screen includes an opt-out switch and a What’s shared popover with a Read the code link. Turning it off sends nothing.",
-    "Existing installs updating from 0.2.4 see a quiet corner notice with Opt out, What’s shared, and Got it. Nothing is sent until you decide.",
-    "Settings → General adds a Privacy toggle with What’s shared. chort also honors DO_NOT_TRACK=1 and CHORT_TELEMETRY=0.",
-    "Only counts, closed error categories, app and OS versions, and a random install ID are sent. Never sent: files, designs, prompts, paths, error messages, stack traces, emails, or stored IP addresses."
+    "Code boards stay on screen while you zoom and pan, and keep their height. When an agent saves, the board updates without going blank.",
+    "Comments work in System. Press C, click any element or component and type.",
+    "Comment on things that only show on hover or click. Open them in Interact, press C, and they stay open while you write.",
+    "Each board’s menu lists its saved states. A comment made in one remembers it, so opening the comment brings that state back for you, and your agent’s capture shows it too.",
+    "A comment you are typing stays open while an agent edits the board, and stays with its element when the code moves.",
+    "Smaller fixes: quick changes across color sliders are all kept, you can replace an image or video in place, and you can delete empty folders from Home."
   ]
 }

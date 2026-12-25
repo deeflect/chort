@@ -73,6 +73,6 @@ export function replaceColour(doc: Doc, nodes: Node[], key: string, next: string
     // setStyles appends, so every declaration from the first change on is written again in order: the cascade stays as authored.
     updates.push({ id: node.id, set: node.styles.slice(from).map(([property], index): Style => [property, values[from + index]]), ...(node.off ? { off: node.off } : {}) });
   }
-  if (!updates.length && !svg.length) throw new Error('Colour not found');
+  if (!updates.length && !svg.length) throw new Error('Color not found');
   return { updates, svg };
 }

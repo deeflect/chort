@@ -102,6 +102,7 @@
 .overlay .ruler-guide.is-picked { box-shadow: 0 0 0 var(--line-width) var(--color-mark); }
 .overlay .ruler-guide.is-removing { opacity: 0.4; }
 .overlay .layout-grid { overflow: hidden; }
+.overlay .layout-grid > * { position: absolute; }
 .overlay .layout-band { background: var(--color-mark-subtle); }
 .overlay .layout-cells { inset: 0; background-image: linear-gradient(to right, var(--color-mark-soft) 1px, transparent 1px), linear-gradient(to bottom, var(--color-mark-soft) 1px, transparent 1px); } /* 1px cell lines */
 .overlay .pixel-grid { inset: 0;

@@ -1,6 +1,6 @@
 import type { Doc, Node } from './types.ts';
 import { mapShaderColors, serializeShader, shaderFallback } from './shader.ts';
-import { isBoundary, mainOf, shownState, stateStyles } from './states.ts';
+import { isBoundary, mainOf, shorthandsOverlap, shownState, stateStyles, supersedesProperty } from './states.ts';
 import { TAILWIND_TOKEN_NAMESPACE, isSelfAlias, tailwindTokenMap, tailwindTokenName, themeDeclarations } from './tokens.ts';
 export { TAILWIND_TOKEN_NAMESPACE, tailwindTokenName };
 
@@ -31,6 +31,7 @@ const VARIANTS: Record<string, [string[], string[], string[]]> = {
 };
 export const variants = (name: string) => Object.hasOwn(VARIANTS, name) ? VARIANTS[name] : [[`data-[state=${name}]`], [`group-data-[state=${name}]`], [`[data-state="${name}"]`]];
 const styleName = (name: string) => name.startsWith('--') || !/^[-a-zA-Z0-9]+$/.test(name) ? name : name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+const cssKey = (name: string) => name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`);
 function style(node: Node, tokens: [string, string][] = [], reset = false, includePositioning = true, format: 'inline-styles' | 'tailwind' = 'inline-styles', extra: string[] = []) {
   const values = new Map<string, { value: string; important: boolean }>();
   if (reset) { values.set('all', { value: 'unset', important: false }); values.set('display', { value: 'block', important: false }); }
@@ -39,13 +40,16 @@ function style(node: Node, tokens: [string, string][] = [], reset = false, inclu
     const name = styleName(key);
     const important = /!important\s*$/i.test(value);
     if (values.get(name)?.important && !important) continue;
+    for (const [existingName, existing] of [...values]) {
+      if ((!existing.important || important) && supersedesProperty(cssKey(existingName), existing.value, key)) values.delete(existingName);
+    }
     values.delete(name);
     values.set(name, { value: important ? value.replace(/\s*!important\s*$/i, '') : value, important });
   }
   const important: [string, string][] = [];
   for (const [name, entry] of values) {
     if (entry.important) {
-      important.push([name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`), entry.value]);
+      important.push([cssKey(name), entry.value]);
       values.delete(name);
     }
   }
@@ -53,27 +57,12 @@ function style(node: Node, tokens: [string, string][] = [], reset = false, inclu
   const classes: string[] = [];
   if (format === 'tailwind' && !node.styles.some(([name]) => name === 'all')) {
     inline.clear();
-    const cssNames = [...values.keys()].map(name => name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`));
-    const family = (name: string) => {
-      if (name.startsWith('border')) return 'border';
-      if (name.startsWith('background')) return 'background';
-      if (name === 'gap' || name.endsWith('-gap')) return 'gap';
-      if (name === 'font' || name.startsWith('font-') || name === 'line-height') return 'font';
-      if (name.startsWith('flex')) return 'flex';
-      if (name.startsWith('grid')) return 'grid';
-      if (name.startsWith('margin')) return 'margin';
-      if (name.startsWith('padding')) return 'padding';
-      if (name.startsWith('outline')) return 'outline';
-      if (name.startsWith('animation')) return 'animation';
-      if (name.startsWith('transition')) return 'transition';
-      if (name.startsWith('text-decoration')) return 'text-decoration';
-      return null;
-    };
+    const cssNames = [...values.keys()].map(cssKey);
     for (const [name, entry] of values) {
-      const cssName = name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`);
+      const cssName = cssKey(name);
       const encoded = encode(entry.value);
       if (name === 'all') { classes.push(`[all:${encoded}]`); continue; }
-      const overlaps = cssNames.some(other => other !== cssName && (other.startsWith(`${cssName}-`) || cssName.startsWith(`${other}-`) || !!family(cssName) && family(cssName) === family(other) || cssName === 'inset' && ['top', 'right', 'bottom', 'left'].includes(other) || other === 'inset' && ['top', 'right', 'bottom', 'left'].includes(cssName)));
+      const overlaps = cssNames.some(other => shorthandsOverlap(cssName, other));
       if (!safeDeclaration(cssName, entry.value) || overlaps) { inline.set(name, entry); continue; }
       const compact = cssName === 'display' ? ({ block: 'block', flex: 'flex', grid: 'grid', 'inline-flex': 'inline-flex', inline: 'inline', 'inline-block': 'inline-block', none: 'hidden' } as Record<string, string>)[entry.value] : cssName === 'position' ? ({ absolute: 'absolute', relative: 'relative', fixed: 'fixed', sticky: 'sticky' } as Record<string, string>)[entry.value] : undefined;
       classes.push(`${compact ?? `[${cssName}:${encoded}]`}${reset ? '!' : ''}`);
@@ -140,8 +129,8 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
     const scope = up(item), picked = shownState(doc.nodes, item.id); // the canvas pick, also from a boundary above the exported node
     const own = scope && !options.styleClass ? states(item, scope, picked) : { classes: [], data: false };
     // A property a state rule sets drops a base !important: on the canvas the state replaces the base pair, and an inline !important would beat the rule.
-    const ruled = new Set(scope ? Object.values(item.states ?? {}).flatMap(pairs => pairs.map(([property]) => property)) : []);
-    const base = { ...item, styles: stateStyles(item.styles, item.states, picked).map(([property, value]) => [property, rewriteTokens(ruled.has(property) ? value.replace(/\s*!important\s*$/i, '') : value)] as [string, string]) };
+    const ruled = scope ? Object.values(item.states ?? {}).flatMap(pairs => pairs.map(([property]) => property)) : [];
+    const base = { ...item, styles: stateStyles(item.styles, item.states, picked).map(([property, value]) => [property, rewriteTokens(ruled.some(p => p === property || shorthandsOverlap(p, property)) ? value.replace(/\s*!important\s*$/i, '') : value)] as [string, string]) };
     const inner = item.type === 'frame' ? list(item, children, 0, depth + 1) : '';
     const group = scope === item.id && rules.has(item.id), css = group && !tailwind ? rules.get(item.id)!.join('') : '', notes = scope === item.id ? skipped.get(item.id)?.join('') ?? '' : '';
     // A shader frame exports a static gradient fallback (when it has no fill of its own) and its params as data-shader; media nodes keep their source and export data-shader.

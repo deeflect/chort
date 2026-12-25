@@ -1,0 +1,9 @@
+/* The Draft editor's message pill (board 35), in the place Home shows errors. */
+.home-message-slot { position: fixed; bottom: var(--spacing-4); left: 50%; z-index: var(--z-overlay); transform: translateX(-50%); }
+.home-message { display: flex; align-items: center; gap: var(--spacing-3); height: var(--container-float); padding: 0 var(--spacing-4); border-radius: var(--radius-pill); background: var(--color-raised); box-shadow: var(--shadow-panel); white-space: nowrap; transition: opacity var(--duration-fade) var(--ease); }
+@starting-style { .home-message { opacity: 0; } }
+.home-message:has(.home-message-action) { padding-right: var(--spacing-1); }
+.home-message-text { max-width: 50vw; overflow: hidden; text-overflow: ellipsis; color: var(--color-fg); }
+.home-message .home-message-action { height: var(--container-control); padding: 0 var(--spacing-3); border-radius: var(--radius-pill); background: none; box-shadow: none; --hover: var(--color-chip); --pressed: var(--color-chip); }
+
+.icon-button.sidebar-search-clear { width: var(--container-tile); height: var(--container-tile); border-radius: var(--radius-sm); color: var(--color-fg-2); }

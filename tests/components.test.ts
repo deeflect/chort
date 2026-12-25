@@ -648,6 +648,40 @@ describe('component states', () => {
     expect(tailwind).toContain(`(${t.label}): content is not exported */}`); // both quote kinds: no className can hold it
     expect(tailwind).toContain(`(${t.label}): color is not exported */}`);
   });
+
+  it('resolves shorthand/longhand background conflicts on state instances and keeps non-overlapping longhands in Tailwind classes', async () => {
+    const t = await setup();
+    await t.commit({ name: 'setStyles', args: { ids: [t.main], set: [['background', '#e94560'], ['border-radius', '12px'], ['border-color', '#111']] } });
+    await t.commit({ name: 'setStyles', args: { ids: [t.label], set: [['font-family', 'Inter'], ['font-size', '18px'], ['font-weight', '600'], ['color', '#ffffff']] } });
+    await t.commit({ name: 'setStyles', args: { ids: [t.main], set: [['background-color', '#3B82F6']], state: 'hover' } });
+    await t.commit({ name: 'pickState', args: { ids: [t.roots[0]], state: 'hover' } });
+
+    const inline = getJsx(t.doc(), t.roots[0], text(t.doc()), { format: 'inline-styles' });
+    expect(inline).toContain('"backgroundColor": "#3B82F6"');
+    expect(inline).not.toContain('"background":');
+
+    const tailwind = getJsx(t.doc(), t.roots[0], text(t.doc()), { format: 'tailwind' });
+    expect(tailwind).toContain('[background-color:#3B82F6]');
+    expect(tailwind).toContain('[font-family:Inter]');
+    expect(tailwind).toContain('[font-size:18px]');
+    expect(tailwind).toContain('[font-weight:600]');
+    expect(tailwind).not.toContain('style={{');
+    expect(tailwind).not.toContain('#e94560');
+
+    // A multi-part gradient background is NOT dropped by a background-color override; functional colors are; true shorthand/longhand overlap keeps inline order.
+    expect(stateStyles([['background', 'rgba(233, 69, 96, 0.9)']], { hover: [['background-color', '#3B82F6']] }, 'hover')).toEqual([['background-color', '#3B82F6']]);
+    expect(stateStyles([['background', 'oklch(0.6 0.2 250 / 0.5)']], { hover: [['background-color', '#3B82F6']] }, 'hover')).toEqual([['background-color', '#3B82F6']]);
+    expect(stateStyles([['background', 'linear-gradient(red, blue)']], { hover: [['background-color', '#3B82F6']] }, 'hover')).toEqual([
+      ['background', 'linear-gradient(red, blue)'],
+      ['background-color', '#3B82F6'],
+    ]);
+    // A token may hold a gradient, which a hover color does not replace; a color token cannot.
+    expect(stateStyles([['background', 'var(--hero)']], { hover: [['background-color', '#3B82F6']] }, 'hover')).toHaveLength(2);
+    expect(stateStyles([['background', 'var(--color-ink)']], { hover: [['background-color', '#3B82F6']] }, 'hover')).toHaveLength(1);
+    await t.commit({ name: 'setStyles', args: { ids: [t.main], set: [['padding', '16px'], ['padding-top', '24px']] } });
+    const overlap = getJsx(t.doc(), t.main, text(t.doc()), { format: 'tailwind' });
+    expect(overlap).toContain('style={{"padding": "16px", "paddingTop": "24px"}}');
+  });
 });
 
 it('keeps exposed properties on the main and preserves overridden values through rename and reset', async () => {

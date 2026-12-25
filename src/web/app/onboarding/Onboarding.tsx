@@ -3,7 +3,7 @@ import { ArrowRight, Check, CircleAlert, Copy, Plug } from 'lucide-react';
 import { setUi, useClient, useUi } from '../store.ts';
 import { decideTelemetry, getTelemetryState, refreshTelemetryState, subscribeTelemetry, track } from '../telemetry.tsx';
 import { openRepoSetup } from '../setup/RepoSetup.tsx';
-import { createFile } from '../NewFile.tsx';
+import { beta, createFile } from '../NewFile.tsx';
 import { shownClients, useCopy, useInfo, type Info } from '../ui/Agents.tsx';
 import { Button, Switch } from '../ui/controls.tsx';
 import { Glyph } from '../ui/glyph/Glyph.tsx';
@@ -30,7 +30,7 @@ export function OnboardingRowView({ row, seen, busy, ok, note, onConnect }: {
     {failed && <Tooltip label={note}><span className="onb-row-alert" role="img" aria-label={note} tabIndex={0}><CircleAlert size={14} strokeWidth={1.5} aria-hidden /></span></Tooltip>}
     {ok
       ? <span className="onb-status"><Check size={14} strokeWidth={1.5} aria-hidden />Added. Start a new session</span>
-      : <Button className={`button-chip onb-connect${seen && !failed ? ' is-wide' : ''}`} disabled={busy} aria-busy={busy} onClick={onConnect}>{busy ? 'Adding' : failed ? 'Retry' : seen ? 'Install skill' : 'Connect'}</Button>}
+      : <Button className={`button-chip onb-connect${seen && !failed ? ' is-wide' : ''}`} disabled={busy} aria-busy={busy} aria-label={`${busy ? 'Adding' : failed ? 'Retry' : seen ? 'Install skill for' : 'Connect'} ${row.name}`} onClick={onConnect}>{busy ? 'Adding' : failed ? 'Retry' : seen ? 'Install skill' : 'Connect'}</Button>}
   </div>;
 }
 
@@ -46,7 +46,7 @@ function OtherRow({ url }: { url: string }) {
   return <div className="onb-row">
     <span className="onb-row-icon"><Plug size={14} strokeWidth={1.5} aria-hidden /></span>
     <span className="onb-row-name">Other agents</span>
-    <Button className="button-chip" icon={copied ? Check : Copy} onClick={() => copy()}>Copy config</Button>
+    <Button className="button-chip onb-copy-config" icon={copied ? Check : Copy} onClick={() => copy()}>{copied ? 'Copied' : 'Copy config'}</Button>
   </div>;
 }
 
@@ -73,6 +73,11 @@ export function Onboarding() {
     behind.forEach(el => el.setAttribute('inert', ''));
     return () => behind.forEach(el => el.removeAttribute('inert'));
   }, [onboarded]);
+  const stage = useRef<HTMLDivElement>(null);
+  const moved = useRef(false);
+  // Each step replaces the last, and the button that had focus with it.
+  useEffect(() => { if (moved.current) stage.current?.querySelector('button')?.focus(); }, [step]);
+  const go = (next: number) => { moved.current = true; setStep(next); };
   if (onboarded) return null;
   const commitChoice = async () => {
     if (telemetry.lockedByEnv) return true;
@@ -91,12 +96,15 @@ export function Onboarding() {
     if (telemetry.saving) return;
     const saved = await commitChoice();
     if (!saved && !shareData) return;
-    setStep(1);
+    go(1);
   };
   const open = async () => { await createFile(); await finish('draft'); };
   return <div ref={root} className="onboarding">
-    <div className="onb-titlebar"><Button className="onb-skip" disabled={telemetry.saving} onClick={() => void finish('skipped')}>Skip setup</Button></div>
-    <div className="onb-stage" key={step}>
+    <div className="onb-titlebar">
+      {step > 0 && <Button className="onb-skip onb-back" disabled={telemetry.saving} onClick={() => go(step - 1)}>Back</Button>}
+      <Button className="onb-skip" disabled={telemetry.saving} onClick={() => void finish('skipped')}>Skip setup</Button>
+    </div>
+    <div ref={stage} className="onb-stage" key={step}>
       {step === 0 && <>
         <span className="onb-glyph"><Glyph state="idle" size={120} /></span>
         <div className="onb-copy"><h1>Your agents can design now</h1><p>You still get the final say</p></div>
@@ -109,14 +117,14 @@ export function Onboarding() {
           {info && shownClients(info, client.agents).map(row => <OnboardingClientRow key={row.id} row={row} />)}
           {info && <OtherRow url={info.mcpUrl} />}
         </div>
-        <Next label="Continue" onClick={() => setStep(2)} />
+        <Next label="Continue" onClick={() => go(2)} />
       </>}
       {step === 2 && <>
         <span className="onb-glyph"><Glyph state="drawing" size={80} /></span>
         <div className="onb-copy"><h1>Where do you want to start?</h1><p>In Review you comment while agents design. In Edit you change layers yourself</p></div>
         <Next label="New draft" onClick={() => void open()} />
-        <Button onClick={() => void finish('open_repo').then(openRepoSetup)}>Open Astro or React project…</Button>
-        <Button onClick={() => void createFile(() => void finish('new_code'), 'code')}>New React project</Button>
+        <Button onClick={() => void finish('open_repo').then(openRepoSetup)}>Open Astro or React project… {beta}</Button>
+        <Button onClick={() => void createFile(() => void finish('new_code'), 'code')}>New React project {beta}</Button>
       </>}
     </div>
     {step === 0 && <div className="onb-privacy">

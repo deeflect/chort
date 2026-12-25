@@ -4,8 +4,10 @@ import { SNAP_DISTANCE, snapMove, type Line, type Rect, type SpacingGuide } from
 export type { Line, SpacingGuide };
 
 export type Pick = FramePick & { boardId: string };
-export type Draft = { pick: Pick; kind: 'comment'; text?: string; area?: CodeArea } | { pick: Pick; kind: 'text'; text: string; hash: string };
-export type Position = Required<Omit<Target, 'boardId'>> & { rect: FrameRect };
+export type Draft = { pick: Pick; kind: 'comment'; text?: string; area?: CodeArea; key?: string; host?: HTMLElement } | { pick: Pick; kind: 'text'; text: string; hash: string };
+export type Position = Required<Omit<Target, 'boardId'>> & { id?: string; rect: FrameRect };
+// One composer per draft: one whose element moved keeps its key, and its typed text.
+export const draftKey = (d: Draft): string => d.kind === 'comment' && d.key || (d.kind === 'comment' && d.area ? 'area' : d.kind + d.pick.source + d.pick.instanceHint + (d.pick.offset ? `:${d.pick.offset.x},${d.pick.offset.y}` : ''));
 export { ALL_FLOWS } from '../../../shared/project-nav.ts';
 export const BOARD_HEADER_H = 36;
 export const LANE_HEADER_H = 44;
@@ -571,14 +573,18 @@ export function startBoardDrag(
   window.addEventListener('pointercancel', end);
 }
 
-// Pause and speed apply only in Interact, so Canvas never runs paused or slowed where no control shows it.
+// Pause and speed apply only in Interact, where their controls show.
 export const livePlayback = (interact: boolean, paused: boolean, speed: number) => interact ? { paused, speed } : { paused: false, speed: 1 };
-// Speeds the playback pill cycles through, normal first.
+// The playback pill's speeds, normal first.
 export const SPEEDS = [1, 0.5, 0.25, 0.1] as const;
 export const nextSpeed = (speed: number) => SPEEDS[(SPEEDS.indexOf(speed as (typeof SPEEDS)[number]) + 1) % SPEEDS.length];
 
-export function warmBoards(rows: FlowNode[], camera: Camera, width: number, height: number, active: string | null) {
-  if (camera.scale < 0.35) return [];
+// Zoomed far out, pictures stand in; a board without one stays live.
+export function warmBoards(rows: FlowNode[], camera: Camera, width: number, height: number, active: string | null, pictured: (id: string) => boolean = () => true) {
+  if (camera.scale < 0.35) {
+    rows = rows.filter((r) => !pictured(r.board.id));
+    active = null;
+  }
   const visible = rows
     .filter((r) => r.y + camera.y + BOARD_HEADER_H + r.height > 0 && r.y + camera.y < height && r.x + camera.x + r.width > 0 && r.x + camera.x < width)
     .map((r) => r.board.id);

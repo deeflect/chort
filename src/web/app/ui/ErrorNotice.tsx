@@ -1,11 +1,17 @@
+import { useEffect, useRef } from 'react';
 import { api } from '../../client/api.ts';
-import { client, useClient } from '../store.ts';
+import { client, useClient, useUi } from '../store.ts';
 import { Button } from './controls.tsx';
 import { leaveFade } from './motion.ts';
 import './ErrorNotice.css';
 
 export function ErrorNotice() {
   const { error, connected, saveErrors } = useClient();
+  const { active } = useUi();
+  // An error belongs to the view it was shown in; one raised by the move itself has not been shown yet, so it stays.
+  const shown = useRef('');
+  useEffect(() => { shown.current = error; }, [error]);
+  useEffect(() => () => { if (shown.current && client.error === shown.current) client.dismissError(); }, [active]);
   async function download(file: string) {
     try {
       const doc = await api('files.unsaved', { file });

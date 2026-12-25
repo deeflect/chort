@@ -11,6 +11,7 @@ import { Tooltip } from '../ui/Tooltip.tsx';
 import { AlternativesSection } from './Alternatives.tsx';
 import { BoardCheck } from './BoardCheck.tsx';
 import { agentTargetInfo, useTimer } from './LeftPanel.tsx';
+import { MoreAgents } from './MoreAgents.tsx';
 import { END_SHOWN, endSeenAt, useWake } from './live.ts';
 import { targetLabel } from './turns.ts';
 import { childrenOf, footerState } from './logic.ts';
@@ -62,9 +63,11 @@ export function LiveStatusView({ file, doc, page, turn, turns = [] }: { file: st
   useEffect(() => { setAgentHover([]); }, [!running, !shown]);
   if (!shown) return null;
   const { glyph, word } = footerState({ turn: shown, status, endSeenAt: endSeen, noAgent: false, now: Date.now() });
+  const others = running ? turns.filter(item => item.id !== running.id) : [];
   const jump = running ? heldId && (() => followAgent(heldId)) : target.jumpId && (() => jumpToNode(target.jumpId!, false));
-  return <LivePill label={`${shown.actor.name} activity`} className="live-pill float-pill" state={running?.status ?? glyph} agent={shown.actor.name} word={word}
-    target={running && targetLabel(doc, heldId, page)} others={turns.length - 1} onJump={jump || undefined} onHover={over => setAgentHover(over ? target.ids : [])}>
+  return <LivePill label={`${shown.actor.name} activity`} className="live-pill float-pill" state={running?.status ?? glyph} agent={shown.actor.name} word={others.length ? `${shown.actor.name} · ${word}` : word}
+    target={running && targetLabel(doc, heldId, page)} onJump={jump || undefined} onHover={over => setAgentHover(over ? target.ids : [])}>
+    <MoreAgents file={file} doc={doc} page={page} turns={others} className="live-more" />
     {running && status !== 'waiting' && <span className="mono live-timer">{timer}</span>}
     {running && <Tooltip label="Stop"><StopButton label={`Stop ${running.actor.name}`} onClick={() => client.stop(file, running.actor.id, running.id)} /></Tooltip>}
   </LivePill>;

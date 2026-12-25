@@ -10,22 +10,29 @@ import './NewFile.css';
 
 // Home's open folder, where new files go; null everywhere else.
 export const newFiles: { folder: string | null } = { folder: null };
-// Files are created at the top level, then moved, so in a folder the name has to be free in both places.
+// Files are created at the top level, then moved, so in a folder the name has to be free in both places. An untitled file's name is free across drafts and Code.
 export async function createHere<T extends { file: string }>(create: (name?: string) => Promise<T>, base = 'Untitled'): Promise<string> {
   const parent = newFiles.folder;
-  if (!parent) return (await create()).file;
+  if (!parent && base !== 'Untitled') return (await create()).file;
   const taken = new Set(client.files.map(info => info.name.toLowerCase()));
   let name = base;
   for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
   const { file } = await create(name);
+  if (!parent) return file;
   try { return (await api('files.move', { file, parent })).file; }
   catch (error) { client.setError(error); return file; }
 }
 
-export async function createFile(beforeOpening?: () => void, kind: 'canvas' | 'code' = 'canvas'): Promise<void> {
-  try { const file = await createHere(name => kind === 'code' ? api('code/create', { name: name ?? 'Untitled' }) : api('files.create', { name })); await client.refreshFiles(); beforeOpening?.(); openTab(file); }
+let creating = false; // a second click while the first is under way does nothing
+async function createAndOpen(create: Parameters<typeof createHere>[0], beforeOpening?: () => void): Promise<void> {
+  if (creating) return;
+  creating = true;
+  try { const file = await createHere(create); await client.refreshFiles(); beforeOpening?.(); openTab(file); }
   catch (error) { client.setError(error); }
+  finally { creating = false; }
 }
+export const createFile = (beforeOpening?: () => void, kind: 'canvas' | 'code' = 'canvas') =>
+  createAndOpen(name => kind === 'code' ? api('code/create', { name: name ?? 'Untitled' }) : api('files.create', { name }), beforeOpening);
 
 type FileTemplate = 'landing' | 'dashboard' | 'mobile';
 export const TEMPLATES: { value: FileTemplate; label: string; icon: LucideIcon }[] = [
@@ -34,13 +41,7 @@ export const TEMPLATES: { value: FileTemplate; label: string; icon: LucideIcon }
   { value: 'mobile', label: 'Mobile app', icon: Smartphone },
 ];
 
-async function createFromTemplate(template: FileTemplate): Promise<void> {
-  try {
-    const file = await createHere(name => api('files.create', { name, template }));
-    await client.refreshFiles();
-    openTab(file);
-  } catch (error) { client.setError(error); }
-}
+const createFromTemplate = (template: FileTemplate) => createAndOpen(name => api('files.create', { name, template }));
 
 // The New file menu's middle group: templates, then Import from Paper.
 export function templateMenuItems(create = createFromTemplate, onImport?: () => void): MenuItem[] {
@@ -123,7 +124,7 @@ function ImportPaperDialog({ onClose }: { onClose: () => void }) {
 }
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-const beta = <span className="mono">Beta</span>;
+export const beta = <span className="mono">Beta</span>;
 // The one New file menu, on Home and at the end of the tab bar. It stays mounted: the Paper import outlives the menu that opened it.
 export function NewFileMenu({ anchor, close }: { anchor: DOMRect | null; close: () => void }) {
   const [importing, setImporting] = useState(false);

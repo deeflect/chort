@@ -7,7 +7,7 @@ import { useFrameSlot } from './frameQueue.ts';
 import { OriginPill } from './OriginPill.tsx';
 import { STATES } from './SystemElementCard.tsx';
 import { UsageBadge } from './SystemUsagePopover.tsx';
-import type { ProjectState } from './useProject.ts';
+import { idleHint, type ProjectState } from './useProject.ts';
 
 type Mount = CodeMethods['code/start']['result']['boards'][number];
 
@@ -23,6 +23,7 @@ function ScaledPane({
   ready,
   register,
   label,
+  idle,
 }: {
   width: number;
   height: number;
@@ -31,6 +32,7 @@ function ScaledPane({
   ready: boolean;
   register: (el: HTMLIFrameElement | null) => void;
   label?: string;
+  idle: string;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [avail, setAvail] = useState(width);
@@ -82,7 +84,7 @@ function ScaledPane({
           </>
         ) : (
           <div className="code-frozen">
-            <span>Start preview to inspect</span>
+            <span>{idle}</span>
           </div>
         )}
       </div>
@@ -242,6 +244,7 @@ export const SystemComponentCard = memo(function SystemComponentCard({
           viewMode === 'split' ? (
             <>
               <ScaledPane
+                idle={idleHint(state)}
                 width={widths[0]}
                 height={stageHeight}
                 title={`${component.name} (${widths[0]}px)`}
@@ -251,6 +254,7 @@ export const SystemComponentCard = memo(function SystemComponentCard({
                 label={String(widths[0])}
               />
               <ScaledPane
+                idle={idleHint(state)}
                 width={widths[1]}
                 height={stageHeight}
                 title={`${component.name} (${widths[1]}px)`}
@@ -262,6 +266,7 @@ export const SystemComponentCard = memo(function SystemComponentCard({
             </>
           ) : (
             <ScaledPane
+              idle={idleHint(state)}
               width={viewMode}
               height={stageHeight}
               title={`${component.name} (${viewMode}px)`}
@@ -274,7 +279,7 @@ export const SystemComponentCard = memo(function SystemComponentCard({
           <Skeleton className="skeleton-tile" style={{ minHeight: stageHeight, width: '100%' }} />
         ) : (
           <div className="code-frozen" style={{ minHeight: stageHeight }}>
-            <span>Start preview to inspect</span>
+            <span>{idleHint(state)}</span>
           </div>
         )}
       </div>

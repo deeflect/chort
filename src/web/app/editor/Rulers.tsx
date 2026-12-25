@@ -19,13 +19,15 @@ export const clearGuidePick = () => { cancelDrag?.(); setPick(null); };
 // The canvas a float may cover, in window space: the overlay less the ruler rails when they show, the top pills and the
 // bottom control row, so an open thread never hides the file chip, inspector, review pills or the dock.
 export function canvasBounds(): DOMRect | null {
-  const host = document.querySelector('.overlay')?.getBoundingClientRect();
-  if (!host) return null;
+  const overlay = document.querySelector('.overlay'), host = overlay?.getBoundingClientRect();
+  if (!overlay || !host) return null;
+  // Panels floating over the canvas (Editor.tsx); read from the variables because the panel itself may still be sliding in.
+  const style = getComputedStyle(overlay), over = (side: string) => parseFloat(style.getPropertyValue(`--over-${side}`)) || 0;
   const rail = document.querySelector('.overlay .ruler.is-top') ? SIZE : 0;
   const shown = (selector: string) => [...document.querySelectorAll(selector)].filter(el => !el.closest('[inert]')).map(el => el.getBoundingClientRect()).filter(box => box.height);
   const top = Math.max(host.top + rail, ...shown('.file-chip, .review-nav, .right-pill, .review-comments').map(box => box.bottom));
   const bottom = shown('.canvas-tools')[0]?.top ?? host.bottom;
-  return new DOMRect(host.left + rail, top, host.width - rail, bottom - top);
+  return new DOMRect(host.left + rail + over('left'), top, host.width - rail - over('left') - over('right'), bottom - top);
 }
 export function removePickedGuide(): boolean {
   const pick = picked, doc = pick && activeDoc(pick.file, pick.page);

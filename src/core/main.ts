@@ -77,7 +77,7 @@ export async function createApplication(options: { workspace: string; port: numb
     const rules = await Promise.all([...families].sort(([a], [b]) => a < b ? -1 : 1).map(async ([family, weights]) => fonts.ensure(family, [...weights].sort()).catch(() => '')));
     return rules.filter(Boolean).join('\n');
   } });
-  const capture = async (file: string, nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale: number, options?: { maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string; theme?: string }) => {
+  const capture = async (file: string, nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale: number, options?: { transparent?: boolean; maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string; theme?: string }) => {
     const entry = await open.get(file);
     return entry.store.run(() => workers.capture(file, nodeId, format, scale, options));
   };

@@ -15,13 +15,13 @@ import { endComment, keepDraft, openThread, run, startArea, useEditor, usePrefs 
 
 const CORNERS = ['nw', 'ne', 'sw', 'se'] as const;
 
-// Posting collapses the draft to its new pin and keeps the comment tool; a failed post keeps the composer and its text.
+// Posting collapses the draft to its new pin and keeps the comment tool; a failed post keeps the composer (ReplyField keeps the text).
 function Composer({ anchor }: { anchor: Rect }) {
   const { file, draft } = useEditor();
   const post = async (text: string, attachments: Attachment[]) => {
     if (!draft) return false;
     const created = await run({ name: 'addComment', args: { nodeId: draft.nodeId, offset: draft.offset, ...(draft.region && { region: draft.region }), text, ...(attachments.length && { attachments }) } } as unknown as Operation);
-    if (!created) { keepDraft(draft, text, attachments); return false; }
+    if (!created) return false;
     endComment(draft);
     return true;
   };

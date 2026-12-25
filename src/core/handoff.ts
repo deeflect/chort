@@ -30,28 +30,32 @@ export type BatchHandoffInput = {
   fontSource?: (family: string) => Promise<string | undefined>;
 };
 type Font = { family: string; weights: string[]; styles: string[]; source?: string };
-export type DocCapturer = (file: string, doc: Doc, nodeId: string, scale?: number, options?: { withThumb?: boolean }) => Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; thumbnail?: Uint8Array }>;
+export type DocCapturer = (file: string, doc: Doc, nodeId: string, scale?: number, options?: { withThumb?: boolean }) => Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; thumbnail?: Uint8Array; boardThumbnail?: Uint8Array }>;
 
 export async function captureReference(
   deps: { captureDoc?: DocCapturer; exporter?: { render: (file: string, nodeId: string, format: 'png' | 'webp', scale: number, seconds?: number, options?: Parameters<Capture>[4]) => Promise<{ bytes: Uint8Array; mime?: string }> } },
   file: string, doc: Doc, nodeId: string, current: () => Doc | undefined, withThumb = false,
-): Promise<Pick<HandoffInput, 'screenshot' | 'measured'> & { thumbnail?: Uint8Array }> {
+): Promise<Pick<HandoffInput, 'screenshot' | 'measured'> & { thumbnail?: Uint8Array; boardThumbnail?: Uint8Array }> {
   try {
     if (deps.captureDoc) {
-      const { bytes, width, height, thumbnail } = await deps.captureDoc(file, doc, nodeId, 1, withThumb ? { withThumb: true } : undefined);
-      return { screenshot: bytes, measured: { width, height }, ...(thumbnail ? { thumbnail } : {}) };
+      const { bytes, width, height, thumbnail, boardThumbnail } = await deps.captureDoc(file, doc, nodeId, 1, withThumb ? { withThumb: true } : undefined);
+      return { screenshot: bytes, measured: { width, height }, ...(thumbnail ? { thumbnail } : {}), ...(boardThumbnail ? { boardThumbnail } : {}) };
     }
     if (!deps.exporter) return { screenshot: 'no renderer was available' };
     const { bytes } = await deps.exporter.render(file, nodeId, 'png', 1);
     if (current() !== doc) return { screenshot: 'Canvas changed during capture' };
-    let thumbnail: Uint8Array | undefined;
+    let thumbnail: Uint8Array | undefined, boardThumbnail: Uint8Array | undefined;
     if (withThumb) {
       try {
         const shot = await deps.exporter.render(file, nodeId, 'webp', 1, 5, { maxLongEdge: 480, maxAspect: 10 / 16 });
         if (current() === doc && shot.mime === 'image/webp') thumbnail = shot.bytes;
       } catch { /* Best-effort thumbnail preview. */ }
+      try {
+        const boardShot = await deps.exporter.render(file, nodeId, 'webp', 1, 5, { maxLongEdge: 2400 });
+        if (current() === doc && boardShot.mime === 'image/webp') boardThumbnail = boardShot.bytes;
+      } catch { /* Best-effort board preview. */ }
     }
-    return { screenshot: bytes, ...(thumbnail ? { thumbnail } : {}) };
+    return { screenshot: bytes, ...(thumbnail ? { thumbnail } : {}), ...(boardThumbnail ? { boardThumbnail } : {}) };
   } catch (error) { return { screenshot: `capture failed (${(error as Error).message})` }; }
 }
 
@@ -275,12 +279,12 @@ export async function buildHandoff(input: HandoffInput) {
     ...(fonts.size ? [...fonts.values()].map(font => `- ${font.family}: weights ${font.weights.join(', ')}; styles ${font.styles.join(', ')}${font.source ? ` (source: ${font.source})` : ' (source unknown)'}`) : ['- None declared.']),
     '',
     '## Port rules',
-    `- Build from \`board.jsx\`${files['tokens.css'] ? ' and `tokens.css`' : ''}. Take every size, colour, spacing and type value from ${files['tokens.css'] ? 'them' : 'it'}, never from the screenshot.`,
+    `- Build from \`board.jsx\`${files['tokens.css'] ? ' and `tokens.css`' : ''}. Take every size, color, spacing and type value from ${files['tokens.css'] ? 'them' : 'it'}, never from the screenshot.`,
     ...(shadcn ? SHADCN_PORT_RULES : []),
     ...(shaderBundle ? ['- Mount live shaders by importing `{ mountShaders }` from `./chort-shaders.js` and calling `mountShaders()` on mount (e.g. `useEffect(() => mountShaders(), [])` in React). Tokens (`var(--…)`) and `prefers-reduced-motion` update automatically.'] : []),
     ...(assets.length ? ['- Use the files in `assets/` as they are; do not swap, crop or regenerate them.'] : []),
     '- Add no content, control or state that is not in this bundle or in the notes. When something is missing, ask.',
-    `- When done, screenshot the build at ${width && height ? `${width} × ${height} px` : 'the root size'} (or run \`compare_url({nodeId: "${root.id}", url})\`), save it next to \`screenshot.png\`, and list every difference in spacing, type, colour and assets before reporting done.`,
+    `- When done, screenshot the build at ${width && height ? `${width} × ${height} px` : 'the root size'} (or run \`compare_url({nodeId: "${root.id}", url})\`), save it next to \`screenshot.png\`, and list every difference in spacing, type, color and assets before reporting done.`,
     ...(warnings.length ? ['', '## Warnings', ...warnings.map(item => `- ${item}`)] : []),
     '',
   ].join('\n');
@@ -409,12 +413,12 @@ export async function buildBatchHandoff(input: BatchHandoffInput) {
     ...(sharedFonts.size ? [...sharedFonts.values()].map(font => `- ${font.family}: weights ${font.weights.join(', ')}; styles ${font.styles.join(', ')}${font.source ? ` (source: ${font.source})` : ' (source unknown)'}`) : ['- None declared.']),
     '',
     '## Port rules',
-    `- Build from each \`boards/<slug>/board.jsx\`${files['tokens.css'] ? ' and the shared `tokens.css`' : ''}. Take every size, colour, spacing and type value from them, never from the screenshots.`,
+    `- Build from each \`boards/<slug>/board.jsx\`${files['tokens.css'] ? ' and the shared `tokens.css`' : ''}. Take every size, color, spacing and type value from them, never from the screenshots.`,
     ...(shadcn ? SHADCN_PORT_RULES : []),
     ...(batchShaderBundle ? ['- Mount live shaders by importing `{ mountShaders }` from `../../chort-shaders.js` (at the bundle root) and calling `mountShaders()` on mount (e.g. `useEffect(() => mountShaders(), [])` in React). Tokens (`var(--…)`) and `prefers-reduced-motion` update automatically.'] : []),
     ...(sharedAssets.size ? ['- Use the files in `assets/` as they are; do not swap, crop or regenerate them.'] : []),
     '- Add no content, control or state that is not in this bundle or in the notes. When something is missing, ask.',
-    '- When done with each board, screenshot the build at the board’s root size (or run `compare_url({nodeId, url})`), compare against `boards/<slug>/screenshot.png`, and list every difference in spacing, type, colour and assets before reporting done.',
+    '- When done with each board, screenshot the build at the board’s root size (or run `compare_url({nodeId, url})`), compare against `boards/<slug>/screenshot.png`, and list every difference in spacing, type, color and assets before reporting done.',
     ...(allWarnings.length ? ['', '## Warnings', ...allWarnings.map(item => `- ${item}`)] : []),
     '',
   ].join('\n');

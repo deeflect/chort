@@ -72,7 +72,7 @@ export const KNOWN_ARCH = ['arm64', 'x64', 'other'] as const;
 export const KNOWN_API_METHODS = [
   'info.get', 'report.logs', 'report.send',
   'files.list', 'files.create', 'files.importFrom', 'files.importPaper', 'files.move', 'files.rename', 'files.duplicate', 'files.archive', 'files.reveal', 'files.unsaved', 'files.export',
-  'folders.create', 'agents.list', 'agents.connect', 'history.list', 'history.diff',
+  'folders.list', 'folders.create', 'folders.delete', 'agents.list', 'agents.connect', 'history.list', 'history.diff',
   'tokens.importCss', 'tokens.get', 'icons.list', 'fonts.list', 'fonts.info',
   'nodes.check', 'nodes.import', 'nodes.snapshot', 'export', 'export.handoff',
   'comments.list', 'depth.status', 'depth.prepare', 'depth.save',

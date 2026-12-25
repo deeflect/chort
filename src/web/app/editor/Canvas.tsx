@@ -21,12 +21,13 @@ import { WorkspaceMode } from '../ui/WorkspaceMode.tsx';
 import { Menu } from '../ui/Menu.tsx';
 import { readSize, writeSize } from '../../inspect/size.ts';
 import { place as placePins, readPins, type Pins as PinModes } from '../../inspect/position.ts';
-import { areaBetween, blocked, childrenOf, classifyPaste, coveredLabels, createdRoots, deleteKey, dropSlot, worldLines, type Lines, fit, hitPath, inLayerOrder, isHidden, isLocked, landCamera, nudgeStep, measure, opacityDigit, opacityKey, pageStep, resize, scaleRect, shouldFollow, sizeStep, single, SNAP_DISTANCE, snapMove, stepZoom, union, wheelZooms, zKey, zoomAt, type Camera, type Digit, type Flow, type Handle, type Line, type Rect, type SpacingGuide, pasteTarget, type ImportWhere } from './logic.ts';
+import { areaBetween, blocked, childrenOf, classifyPaste, coveredLabels, createdRoots, deleteKey, dropSlot, worldLines, type Lines, fit, hitPath, inLayerOrder, isHidden, isLocked, landCamera, nudgeStep, measure, opacityDigit, opacityKey, pageStep, resize, scaleRect, shouldFollow, sizeStep, single, SNAP_DISTANCE, snapMove, stepZoom, union, wheelZooms, zKey, zoomAt, type Camera, type Digit, type Flow, type Handle, type Line, type Rect, type SpacingGuide } from './logic.ts';
 import { arrange, canArrange, canGroup, canPaste, canUngroup, copy, copyAsJsx, copyAsStyle, copyStyles, cut, duplicate, frameSelection, group, hideUpdate, NodeMenu, paste, pasteOnTop, pasteReplace, pasteStyles, removeFlex, requestRename, selectChildren, selectParent, toggleHidden, toggleLocked, ungroup } from './NodeMenu.tsx';
 import { isLight, useTurnMarks } from './live.ts';
 import { Pins } from './Pins.tsx';
 import { ImportUrl, importData, writeClipboard } from './Import.tsx';
 import { apply, merge, toggleText } from './right/styles/context.ts';
+import { commentAt, drawParent, pasteWhere } from './place.ts';
 import { Shortcuts } from './Shortcuts.tsx';
 import { exportNode } from './right/styles/Css.tsx';
 import { openSettings } from '../ui/Settings.tsx';
@@ -34,8 +35,9 @@ import { constrain, penBack, penDown, penMove, penNode, PenMarks, PointMarks, ty
 import { fit as fitPath, toD, type Path, type Pt } from '../../inspect/path.ts';
 import { editablePath, hitSegment, insertPoint, mapPath, moveAnchor, moveHandle, removePoint, replacePath, toggleSmooth, viewBoxOf } from '../../inspect/pathedit.ts';
 import { readRuns, selectionOffsets, selectOffsets } from './richdom.ts';
-import { applyCamera, easeCamera, getAppliedCamera, getCamera, getTargetCamera, setCamera, setMotionSink, syncCamera, useHasCamera } from './camera.ts';
-import { durationMs, useModeMotion, useScreenAnchor } from '../ui/motion.ts';
+import { applyCamera, easeCamera, getAppliedCamera, getCamera, getTargetCamera, setCamera, setMotionSink, useHasCamera } from './camera.ts';
+import { durationMs, useModeMotion } from '../ui/motion.ts';
+import { useViewport, type Inset } from './viewport.ts';
 import { PanFollow, PixelGrid, ZoomFollow } from './Follow.tsx';
 import { clearGuidePick, removePickedGuide, Rulers } from './Rulers.tsx';
 import { isMotionPlaying, MotionPlay } from './Motion.tsx';
@@ -45,7 +47,12 @@ import { componentIndex, isInstance, stateLabel } from './components.ts';
 import { boardRects, boxExtra, closeMessage, editState, fail, getPrefs, getTextEdit, lastTextStyle, pageOf, removeLayers, run, select, setTextEdit, setTextRange, setOverlayHost, setPage, setPrefs, setTool, endComment, flash, startArea, startComment, toggleUi, useAgentHover, useBare, useEditor, usePrefs, type Draft, type Tool } from './state.ts';
 import './canvas-overlay.css';
 
-export type Inset = { top: number; right: number; bottom: number; left: number };
+// The selection box marks the text being edited; an outline the layer has itself still shows.
+let noRing: CSSStyleSheet | undefined;
+function hideRing(root: ShadowRoot) {
+  if (!noRing) { noRing = new CSSStyleSheet(); noRing.replaceSync('[contenteditable="true"] { outline: none; }'); }
+  if (!root.adoptedStyleSheets.includes(noRing)) root.adoptedStyleSheets.push(noRing);
+}
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = MAC ? '⌘' : 'Ctrl ';
 const renderer = client.mirror.renderer;
@@ -122,8 +129,6 @@ const REVIEW_TOOLS = TOOLS.filter(item => item.tool === 'select' || item.tool ==
 // Deep select (Settings) or ⌘-click picks the deepest layer under the cursor.
 const deep = (event: { metaKey: boolean; ctrlKey: boolean }) => getPrefs().deep || (MAC ? event.metaKey : event.ctrlKey);
 const isArtboard = (doc: Doc, id: string) => !!doc.pages[doc.nodes[id]?.parent];
-// Where a drawn node goes: the deepest artboard or positioned frame under the point.
-const drawParent = (doc: Doc, ids: string[]) => ids.find(id => doc.nodes[id].type === 'frame' && (isArtboard(doc, id) || getComputedStyle(renderer.element(id)!).position !== 'static')) ?? null;
 // ⌘ arrows: which size and which way.
 const SIZES: Record<string, ['width' | 'height', number]> = { ArrowRight: ['width', 1], ArrowLeft: ['width', -1], ArrowDown: ['height', 1], ArrowUp: ['height', -1] };
 
@@ -262,6 +267,7 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
   // Selection marks hide while a nudge key is held and for 300 ms after undo / redo.
   const [quiet, setQuiet] = useState(false);
   const quietTimer = useRef(0);
+  const commentHere = () => { const box = viewport.current!.getBoundingClientRect(); commentAt(latest.current, toCanvas(box.left + box.width / 2, box.top + box.height / 2)); };
   const history = (redo: boolean) => { const file = latest.current.file; clearGuidePick(); closeMessage(); if (redo) client.redo(file); else client.undo(file); setQuiet(true); clearTimeout(quietTimer.current); quietTimer.current = window.setTimeout(() => setQuiet(false), 300); };
   const selectAll = () => {
     const { doc, page, selection } = latest.current;
@@ -397,45 +403,11 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
     if (rects.length) setCamera(fit(union(rects), { width: box.clientWidth, height: box.clientHeight }, inset));
   }, [inset]);
 
-  // Keep close-ups anchored. Only reframe a fitted page when docking would clip it.
-  const viewSize = useRef({ width: 0, height: 0 });
-  const viewRect = useRef<DOMRect | null>(null);
+  const viewRect = useViewport(viewport, panels, inset, () => { const { doc, page } = latest.current; return doc && page ? boardRects(doc, page) : []; }, fitPage);
   useEffect(() => {
     setMotionSink((zoom, moving) => renderer.setCamera(zoom, moving));
     return () => setMotionSink(null);
   }, []);
-  useEffect(() => {
-    const box = viewport.current!;
-    const refreshRect = () => { viewRect.current = box.getBoundingClientRect(); };
-    viewSize.current = { width: box.clientWidth, height: box.clientHeight };
-    refreshRect();
-    const observer = new ResizeObserver(() => {
-      refreshRect();
-      const next = { width: box.clientWidth, height: box.clientHeight }, size = viewSize.current;
-      const cam = getCamera();
-      if (cam && (next.width !== size.width || next.height !== size.height)) setCamera({ ...cam, x: cam.x + (next.width - size.width) / 2, y: cam.y + (next.height - size.height) / 2 });
-      viewSize.current = next;
-    });
-    observer.observe(box);
-    window.addEventListener('resize', refreshRect);
-    return () => { observer.disconnect(); window.removeEventListener('resize', refreshRect); };
-  }, []);
-  useScreenAnchor(viewport, panels, (dx, dy) => {
-    const cam = getCamera(), box = viewport.current!;
-    const previous = viewSize.current;
-    viewSize.current = { width: box.clientWidth, height: box.clientHeight };
-    viewRect.current = box.getBoundingClientRect();
-    if (!cam) return;
-    const anchored = { ...cam, x: cam.x + dx, y: cam.y + dy };
-    const bounds = box.clientWidth < previous.width ? boardsRect() : null;
-    const fitted = fit(bounds, previous, inset);
-    const target = getTargetCamera();
-    if (bounds && target && target.zoom === fitted.zoom && target.x === fitted.x && target.y === fitted.y &&
-        (anchored.x + bounds.x * cam.zoom < inset.left ||
-         anchored.x + (bounds.x + bounds.width) * cam.zoom > box.clientWidth - inset.right)) fitPage();
-    else setCamera(anchored);
-    syncCamera();
-  });
   const toolsRow = useRef<HTMLDivElement>(null), dock = useRef<HTMLDivElement>(null);
   useModeMotion(toolsRow, manualEditing, { move: false, leave: '.history-pill' });
   useModeMotion(dock, manualEditing, { size: true });
@@ -826,7 +798,8 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
     // Rich editing: inline formatting survives; Chrome's leftovers (div, font, nbsp) are normalised by readRuns.
     el.contentEditable = 'true';
     el.focus();
-    const root = el.getRootNode();
+    const root = el.getRootNode() as ShadowRoot;
+    hideRing(root);
     const sel = (root as ShadowRoot & { getSelection?: () => Selection | null }).getSelection?.() ?? getSelection();
     // Entering edit mode selects all the text. The artboard stylesheet re-enables user-select on [contenteditable="true"].
     const range = document.createRange();
@@ -871,6 +844,7 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
       el.removeEventListener('keydown', key);
       el.removeEventListener('blur', blur);
       el.removeEventListener('paste', paste);
+      el.removeEventListener('input', redraw);
       document.removeEventListener('selectionchange', track);
       document.removeEventListener('pointerdown', down, true);
       const runs = readRuns(el).runs, text = textOf(runs), html = toHtml(runs), before = getTextEdit()?.html;
@@ -899,6 +873,7 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
     el.addEventListener('keydown', key);
     el.addEventListener('blur', blur);
     el.addEventListener('paste', paste);
+    el.addEventListener('input', redraw);
     document.addEventListener('selectionchange', track);
     document.addEventListener('pointerdown', down, true);
   }
@@ -1119,13 +1094,6 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
     begin({ kind: 'gap', x: event.clientX, y: event.clientY, id, el, row, start: parseFloat(row ? style.columnGap : style.rowGap) || 0, saved: el.style.cssText });
   }
 
-  // Where a paste from outside lands: after the selection (pasteTarget), else a new artboard centred in the view.
-  function pasteWhere(): ImportWhere & { room?: { width: number; height: number } } {
-    const { doc, selection, page } = latest.current, cam = getCamera(), target = doc && pasteTarget(doc, selection), el = target && renderer.element(target.parent);
-    if (target) return { ...target, page: false, room: el ? { width: el.clientWidth, height: el.clientHeight } : undefined };
-    const rect = viewport.current!.getBoundingClientRect(), zoom = cam?.zoom ?? 1;
-    return { parent: page!, page: true, point: toCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2), center: true, room: { width: rect.width / zoom, height: rect.height / zoom } };
-  }
   // Image and SVG files dropped on the canvas: into the deepest frame under the pointer at that point, else on the page.
   function drop(event: React.DragEvent) {
     if (!manualEditing) { event.preventDefault(); return; }
@@ -1165,7 +1133,7 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
       if (!getUi().manualEditing || event.defaultPrevented || skip(event) || !event.clipboardData || !latest.current.page) return;
       event.preventDefault();
       const data = event.clipboardData;
-      void importData({ html: data.getData('text/html'), text: data.getData('text/plain'), files: [...data.files] }, pasteWhere());
+      void importData({ html: data.getData('text/html'), text: data.getData('text/plain'), files: [...data.files] }, pasteWhere(latest.current, viewport.current!.getBoundingClientRect(), toCanvas));
     };
     document.addEventListener('copy', onCopy); document.addEventListener('cut', onCut); document.addEventListener('paste', onPaste);
     return () => { document.removeEventListener('copy', onCopy); document.removeEventListener('cut', onCut); document.removeEventListener('paste', onPaste); };
@@ -1245,6 +1213,7 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
       }
       if (event.key === '?') { event.preventDefault(); setShortcuts(true); return; }
       if (!manualEditing) {
+        if (event.key === 'Enter' && onCanvas && doc && latest.current.tool === 'comment') { event.preventDefault(); commentHere(); return; }
         const edits = mod ? key === 'd' || key === 'g'
           : event.key === 'Delete' || event.key === 'Backspace' || event.key === 'F2' ? !!selection.length
           : !event.altKey && !event.shiftKey && (key === 'f' || TOOLS.some(item => item.key === key));
@@ -1299,6 +1268,8 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
       if (event.shiftKey && !mod && !event.altKey && event.code === 'KeyI') { event.preventDefault(); window.dispatchEvent(new Event('chort:components')); return; }
       if (mod || event.altKey) return;
       if (event.key === 'F2' && onCanvas && selection.length === 1) { event.preventDefault(); requestRename(selection[0]); return; }
+      // With the comment tool, Enter comments on the selected layer, or on the board or page when nothing is selected.
+      if (event.key === 'Enter' && onCanvas && doc && latest.current.tool === 'comment') { event.preventDefault(); commentHere(); return; }
       // Enter goes into the node (text editing, or the first visible unlocked child); ⇧Enter up to the parent; Tab across siblings.
       if (event.key === 'Enter' && doc && selection.length && !target.closest?.('button, a, [role]')) {
         event.preventDefault();
@@ -1380,9 +1351,9 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
     if (!getUi().manualEditing) { setUi({ manualEditing: true }); flash('Switched to Edit'); }
     await createPreset(doc, page, preset);
   }, setAdding), []);
-  // Review with an agent connected stays quiet (click to comment); otherwise an empty draft offers board sizes. Never while an agent draws or on Archive.
+  // An empty page offers board sizes, also in Review. The Comment tool gets a hint instead, so the click lands on the page. Never while an agent works in the file or on Archive.
   const connected = empty && client.agents.some(agent => agentStatus(agent.id, [agent], !!agent.turn).kind !== 'stale');
-  const startBoard = empty && !turns.length && !doc.pages[page].archive && (manualEditing ? tool === 'select' : !connected && tool !== 'hand');
+  const startBoard = empty && !turns.length && !doc.pages[page].archive && tool === 'select';
   const tidyPage = useCallback(() => {
     const { doc, page } = latest.current;
     if (!doc || !page) return;

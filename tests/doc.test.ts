@@ -1011,12 +1011,15 @@ describe('in-place media replace, setImage, granular patches and caps', () => {
     validate(store.snapshot());
   });
 
-  it('updates image src and alt via setImage on image nodes only, undoably', async () => {
+  it('updates image src/alt and video src via setImage, undoably', async () => {
     const store = createStore({ file: 'test.chort', doc: emptyDoc() });
     await store.commit(human, 'p', { name: 'addPage', args: { name: 'Page' } });
     const page = Object.keys(store.snapshot().pages)[0];
-    const [board, img] = (await store.commit(human, 'n', { name: 'insertNodes', args: { parent: page, nodes: [{
-      type: 'frame', name: 'Board', styles: [], children: [{ type: 'image', name: 'Photo', styles: [], src: 'assets/a.png', alt: 'A' }],
+    const [board, img, vid] = (await store.commit(human, 'n', { name: 'insertNodes', args: { parent: page, nodes: [{
+      type: 'frame', name: 'Board', styles: [], children: [
+        { type: 'image', name: 'Photo', styles: [], src: 'assets/a.png', alt: 'A' },
+        { type: 'video', name: 'Clip', styles: [['width', '160px']], src: 'assets/a.mp4', video: { loop: true, muted: true } },
+      ],
     }] } })).created;
     const commit = await store.commit(human, 's', parseOperation('setImage', { updates: [{ id: img, src: 'assets/b.png', alt: 'B' }] }, human));
     expect(commit.label).toBe('Edited image');
@@ -1025,7 +1028,12 @@ describe('in-place media replace, setImage, granular patches and caps', () => {
     expect(store.snapshot().nodes[img]).toMatchObject({ src: 'assets/a.png', alt: 'A' });
     await store.redo();
     expect(store.snapshot().nodes[img]).toMatchObject({ src: 'assets/b.png', alt: 'B' });
-    await expect(store.commit(human, 'x', parseOperation('setImage', { updates: [{ id: board, src: 'assets/c.png' }] }, human))).rejects.toThrow('Not an image node');
+    await store.commit(human, 'v', parseOperation('setImage', { updates: [{ id: vid, src: 'assets/b.mp4' }] }, human));
+    expect(store.snapshot().nodes[vid]).toMatchObject({ id: vid, type: 'video', src: 'assets/b.mp4', video: { loop: true, muted: true } });
+    await store.undo();
+    expect(store.snapshot().nodes[vid]).toMatchObject({ src: 'assets/a.mp4', video: { loop: true, muted: true } });
+    await expect(store.commit(human, 'va', parseOperation('setImage', { updates: [{ id: vid, src: 'assets/b.mp4', alt: 'No' }] }, human))).rejects.toThrow('Video nodes do not accept alt text');
+    await expect(store.commit(human, 'x', parseOperation('setImage', { updates: [{ id: board, src: 'assets/c.png' }] }, human))).rejects.toThrow('Not an image or video node');
     await expect(store.commit(human, 'dup', { name: 'setImage', args: { updates: [{ id: img, src: 'assets/c.png' }, { id: img, src: 'assets/d.png' }] } })).rejects.toThrow('Invalid image targets');
     expect(() => parseOperation('setImage', { updates: [] }, human)).toThrow();
     expect(() => parseOperation('setImage', { updates: [{ id: img, src: '' }] }, human)).toThrow();

@@ -295,6 +295,8 @@ export class ShaderPainter {
       this.drop(id);
       const canvas = document.createElement('canvas');
       canvas.setAttribute('aria-hidden', 'true');
+      // Not the 300×150 default, which would show for the frame before the first draw.
+      if (el.clientWidth && el.clientHeight) { canvas.width = el.clientWidth; canvas.height = el.clientHeight; }
       canvas.style.cssText = media
         ? 'position:absolute;inset:0;width:100%;height:100%;z-index:0;border-radius:inherit;pointer-events:none;display:block'
         : 'position:absolute;inset:0;width:100%;height:100%;z-index:-1;border-radius:inherit;pointer-events:none;display:block';

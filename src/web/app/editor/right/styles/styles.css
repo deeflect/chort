@@ -28,7 +28,6 @@
 
 /* Field */
 .ins-field { width: 100%; min-width: 0; } /* fills its inspector column; the shell is .field.field-row */
-.ins-field.is-wide { width: 100%; }
 .ins-field input::placeholder { color: var(--color-fg-2); font-family: var(--font-ui); font-size: var(--text-ui); } /* only "Mixed" */
 .ins-lead { display: flex; align-items: center; justify-content: center; flex: none; min-width: 10px; height: 100%; color: var(--color-fg-3); cursor: ew-resize; } /* scrub handle minimum width */
 .ins-letter { width: var(--glyph-tool); text-align: center; color: var(--color-fg-3); font-size: var(--text-meta); }
@@ -69,6 +68,7 @@ body.is-scrubbing, body.is-scrubbing * { cursor: ew-resize !important; }
 .ins-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-ui); }
 .ins-row-value { flex: none; color: var(--color-fg-3); font-size: var(--text-meta); }
 .ins-row.is-off .ins-field > :not(.mark-dot) { opacity: 0.5; }
+.ins-color-name { text-overflow: ellipsis; }
 .ins-color-alpha { flex: none !important; width: 4.5ch; text-align: right; color: var(--color-fg-3) !important; }
 .ins-color-alpha:focus { color: var(--color-fg) !important; }
 .ins-mask-swatch { background: linear-gradient(180deg, var(--color-fg), transparent); }
@@ -100,7 +100,7 @@ input.ins-css-prop { height: var(--container-row); padding: 0; border: 0; outlin
 .ins-export-button { width: 100%; justify-content: center; }
 .ins-export-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ins-slot { display: contents; }
-.ins-field.has-chevron { gap: var(--spacing-1); padding-right: var(--space-compact); } /* the chevron inset; the tight gap leaves a thirds size field room for 4 digits */
+.ins-field.has-chevron { gap: var(--spacing-1); padding: 0 var(--spacing-1) 0 var(--space-compact); } /* the chevron inset; the tight gap leaves a thirds size field room for 4 digits */
 .has-chevron .ins-chevron-button { width: var(--glyph-small); } /* chevron slot, the small glyph */
 .ins-chevron-button { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-icon); height: var(--container-tile); border-radius: var(--radius-xs); }
 .ins-chevron-button:hover .ins-chevron { color: var(--color-fg-2); }
@@ -137,7 +137,8 @@ input.ins-css-prop { height: var(--container-row); padding: 0; border: 0; outlin
 /* Tokens is as tall as Custom (three 28 rows, the square, the 32 sliders, four gaps, 4 below), so the popover holds still between the two. */
 .colour .picker.is-inline { height: calc(3 * var(--container-row) + var(--colour-square) + var(--container-control) + 4 * var(--spacing-2) + var(--spacing-1)); }
 .colour .picker.is-inline .picker-list { flex: 1; min-height: 0; max-height: none; }
-.colour-square { position: relative; flex: none; height: var(--colour-square); border-radius: var(--radius-md); box-shadow: var(--shadow-swatch); touch-action: none; cursor: crosshair; } /* colour square height */
+.colour-square { position: relative; flex: none; height: var(--colour-square); border-radius: var(--radius-md); box-shadow: var(--shadow-swatch); touch-action: none; cursor: crosshair; }
+.colour-square, .colour-sliders { margin-inline: var(--spacing-1); }
 .colour-knob { pointer-events: none; }
 .colour-sliders { display: flex; align-items: center; gap: var(--spacing-2); }
 .colour-dropper { flex: none; width: var(--container-row); height: var(--container-row); border-radius: var(--radius-md); }

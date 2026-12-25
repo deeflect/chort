@@ -1,3 +1,4 @@
+import { PNG } from 'pngjs';
 import type { Doc, Patch, Shader } from '../../shared/types.ts';
 import type { Box, ShaderPointer, WorkerBridge } from '../../shared/worker.ts';
 import { gotoWorker, launchBrowser } from './browser.ts';
@@ -8,7 +9,7 @@ import { isBoundary, mainAt, mainOf, statesOf } from '../../shared/states.ts';
 import { checkVideo, encodeVideo, VIDEO_FPS, type VideoFormat } from '../export.ts';
 
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>['newPage']>>;
-type CaptureOptions = { width?: number; maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string; stateNodeId?: string; theme?: string; time?: number; pointer?: ShaderPointer };
+type CaptureOptions = { transparent?: boolean; includeOverflow?: boolean; width?: number; maxLongEdge?: number; maxAspect?: number; region?: { x: number; y: number; width: number; height: number }; state?: string; stateNodeId?: string; theme?: string; time?: number; pointer?: ShaderPointer };
 // The fonts a page needs change only with added nodes, tokens, or a node's fontKey fields; a resize, reorder or colour change keeps them.
 export const fontsMayChange = (previous: Doc, next: Doc, patches: Patch[]) => patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'themes' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : fontKey(previous.nodes[path[1]]) !== fontKey(next.nodes[path[1]])));
 
@@ -94,21 +95,72 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     return updated;
   }
   async function preparePage(target: Page, nodeId: string, scale: number) {
-    const missingMedia = await target.evaluate(async id => {
+    const { missingImages, hasVideos } = await target.evaluate(async id => {
       await document.fonts.ready;
       const root = [...document.querySelectorAll('[data-artboard-id]')].map(host => host.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(id)}"]`)).find(Boolean);
-      if (!root) return [];
+      if (!root) return { missingImages: [] as string[], hasVideos: false };
       const media = [root, ...root.querySelectorAll('img,video')];
       const images = media.filter(el => el instanceof HTMLImageElement);
       await Promise.all(images.map(image => image.decode().catch(() => {})));
-      // A video paints nothing until it has a frame (readyState 2); capped so a broken file cannot hang an export.
-      const videos = media.filter(el => el instanceof HTMLVideoElement);
-      const deadline = Date.now() + 5_000;
-      while (Date.now() < deadline && videos.some(video => video.getAttribute('src') && !video.error && (video.readyState < 2 || video.seeking))) await new Promise(done => setTimeout(done, 50));
-      if (videos.length) await new Promise<void>(done => { const t = setTimeout(done, 100); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); done(); })); });
-      return [...images.filter(image => !image.naturalWidth), ...videos.filter(video => video.error || video.readyState < 2)]
-        .filter(el => el.checkVisibility({ visibilityProperty: true })).map(el => el.dataset.nodeId ?? (el.closest('[data-node-id]') as HTMLElement | null)?.dataset.nodeId ?? '');
+      const idOf = (el: HTMLElement) => el.dataset.nodeId ?? (el.closest('[data-node-id]') as HTMLElement | null)?.dataset.nodeId ?? '';
+      return {
+        missingImages: images.filter(image => !image.naturalWidth && image.checkVisibility({ visibilityProperty: true })).map(idOf),
+        hasVideos: media.some(el => el instanceof HTMLVideoElement && el.checkVisibility({ visibilityProperty: true })),
+      };
     }, nodeId);
+    // Headless Chrome skips decoding/compositing paused <video> frames that stay offscreen or backgrounded even at readyState 4.
+    const missingVideos = hasVideos ? await inForeground(async () => {
+      await target.bringToFront();
+      return target.evaluate(async id => {
+        const root = [...document.querySelectorAll('[data-artboard-id]')].map(host => host.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(id)}"]`)).find(Boolean);
+        if (!root) return [] as string[];
+        const videos = [root, ...root.querySelectorAll('video')].filter((el): el is HTMLVideoElement => el instanceof HTMLVideoElement && el.checkVisibility({ visibilityProperty: true }));
+        const hasFrame = async (video: HTMLVideoElement) => {
+          if (!video.getAttribute('src') || video.error || video.readyState < 2 || !video.videoWidth || !video.videoHeight || video.seeking) return false;
+          try {
+            const bitmap = await createImageBitmap(video);
+            const ok = bitmap.width > 0 && bitmap.height > 0;
+            bitmap.close();
+            return ok;
+          } catch { return false; }
+        };
+        const twoFrames = () => new Promise<void>(done => {
+          const timer = setTimeout(done, 150);
+          requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); done(); }));
+        });
+        const deadline = Date.now() + 5_000;
+        const world = document.getElementById('world');
+        const previous = world?.style.cssText ?? '';
+        const missing: HTMLVideoElement[] = [];
+        try {
+          for (const video of videos) {
+            if (!video.getAttribute('src') || video.error) { missing.push(video); continue; }
+            if (video.readyState < 2 && video.preload !== 'auto') video.preload = 'auto';
+            if (world) {
+              world.style.cssText = previous;
+              const rect = video.getBoundingClientRect();
+              if (rect.right <= 0 || rect.left >= window.innerWidth || rect.bottom <= 0 || rect.top >= window.innerHeight) {
+                world.style.cssText = `position: absolute; left: 0; top: 0; transform: translate(${-Math.floor(rect.left)}px, ${-Math.floor(rect.top)}px)`;
+              }
+            }
+            let ready = false;
+            while (Date.now() < deadline && !video.error) {
+              if (video.readyState >= 1 && (!video.videoWidth || !video.videoHeight)) break;
+              if (video.readyState >= 2 && !video.seeking) {
+                await twoFrames();
+                if (await hasFrame(video)) { ready = true; break; }
+              }
+              await new Promise(done => setTimeout(done, 50));
+            }
+            if (!ready) missing.push(video);
+          }
+        } finally {
+          if (world) world.style.cssText = previous;
+        }
+        return missing.map(el => el.dataset.nodeId ?? (el.closest('[data-node-id]') as HTMLElement | null)?.dataset.nodeId ?? '');
+      }, nodeId);
+    }) : [];
+    const missingMedia = [...missingImages, ...missingVideos];
     // Shaders draw at the export scale (time 0 unless setTime froze another) before the screenshot.
     const fallback = await target.evaluate((ratio, id) => window.chortWorker.drawShaders(ratio, id), scale, nodeId);
     const box = await target.evaluate(id => window.chortWorker.rect(id), nodeId);
@@ -149,8 +201,47 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     const ratio = options.maxLongEdge ? Math.min(scale, options.maxLongEdge / Math.max(clip.width, clip.height)) : scale;
     return inForeground(async () => {
       await target.bringToFront();
-      return new Uint8Array(await target.screenshot({ type: format === 'jpg' ? 'jpeg' : format, quality, clip: { ...clip, scale: ratio }, captureBeyondViewport: true }));
+      // Chrome paints nothing left of or above the page origin, so a board placed there moves into the page for its picture.
+      const x = Math.ceil(Math.max(0, -clip.x)), y = Math.ceil(Math.max(0, -clip.y));
+      const shift = (css: string) => target.evaluate(css => { document.getElementById('world')!.style.cssText = css; }, css);
+      if (x || y) await shift(`position: absolute; left: 0; top: 0; transform: translate(${x}px, ${y}px)`);
+      try {
+        return new Uint8Array(await target.screenshot({ type: format === 'jpg' ? 'jpeg' : format, quality, omitBackground: !!options.transparent && format !== 'jpg', clip: { ...clip, x: clip.x + x, y: clip.y + y, scale: ratio }, captureBeyondViewport: true }));
+      } finally { if (x || y) await shift(''); }
     });
+  }
+  // Probes candidate overflow on a transparent 1x surface and trims to the exact painted pixels unioned with the board box.
+  async function trimOverflowBox(target: Page, nodeId: string, box: Box): Promise<Box> {
+    const cand = await target.evaluate(id => window.chortWorker.paintBounds(id), nodeId);
+    if (!cand) return box;
+    const padL = Math.max(0, Math.round(box.x - cand.x));
+    const padT = Math.max(0, Math.round(box.y - cand.y));
+    const padR = Math.max(0, Math.round((cand.x + cand.width) - (box.x + box.width)));
+    const padB = Math.max(0, Math.round((cand.y + cand.height) - (box.y + box.height)));
+    if (!padL && !padT && !padR && !padB) return box;
+    const probe = await shootBox(target, cand, 'png', 1, { transparent: true });
+    const png = PNG.sync.read(Buffer.from(probe));
+    const boardL = Math.min(png.width, padL);
+    const boardT = Math.min(png.height, padT);
+    const boardR = Math.max(boardL, png.width - padR);
+    const boardB = Math.max(boardT, png.height - padB);
+    const rowHasAlpha = (y: number, x0: number, x1: number) => {
+      const base = y * png.width;
+      for (let x = x0; x < x1; x++) if (png.data[(base + x) * 4 + 3] > 0) return true;
+      return false;
+    };
+    const colHasAlpha = (x: number, y0: number, y1: number) => {
+      for (let y = y0; y < y1; y++) if (png.data[(y * png.width + x) * 4 + 3] > 0) return true;
+      return false;
+    };
+    let top = boardT, bottom = boardB, left = boardL, right = boardR;
+    for (let y = 0; y < boardT; y++) if (rowHasAlpha(y, 0, png.width)) { top = y; break; }
+    for (let y = png.height - 1; y >= boardB; y--) if (rowHasAlpha(y, 0, png.width)) { bottom = y + 1; break; }
+    for (let x = 0; x < boardL; x++) if (colHasAlpha(x, top, bottom)) { left = x; break; }
+    for (let x = png.width - 1; x >= boardR; x--) if (colHasAlpha(x, top, bottom)) { right = x + 1; break; }
+    const spillL = boardL - left, spillT = boardT - top, spillR = right - boardR, spillB = bottom - boardB;
+    if (!spillL && !spillT && !spillR && !spillB) return box;
+    return { x: box.x - spillL, y: box.y - spillT, width: box.width + spillL + spillR, height: box.height + spillT + spillB };
   }
   function open(file: string, initial: Doc) {
     let currentFile = file;
@@ -404,15 +495,16 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         return withOp(async () => {
           const images = [];
           for (const id of nodeIds) {
-            const box = await stage.rect(id);
+            const shot = await stage.capture(id, 'png', 1, { transparent: true, includeOverflow: true });
+            const box = shot.box;
             if (!box || box.width <= 0 || box.height <= 0) throw Error(`Node has no rendered box: ${id}`);
-            images.push({ box, data: Buffer.from((await stage.capture(id, 'png')).bytes).toString('base64') });
+            images.push({ box, data: Buffer.from(shot.bytes).toString('base64') });
           }
           const printable = await newPage();
           try {
             const pages = images.map(({ box }, i) => `@page board${i}{size:${box.width}px ${box.height}px;margin:0}`).join('');
             const boards = images.map(({ data }, i) => `<section style="page:board${i}"><img src="data:image/png;base64,${data}"></section>`).join('');
-            await printable.setContent(`<!doctype html><style>${pages}body{margin:0}img{display:block;width:100%;height:auto}</style>${boards}`, { waitUntil: 'load' });
+            await printable.setContent(`<!doctype html><style>${pages}body{margin:0;background:#fff}img{display:block;width:100%;height:auto}</style>${boards}`, { waitUntil: 'load' });
             return new Uint8Array(await printable.pdf({ preferCSSPageSize: true, printBackground: true }));
           } finally { await printable.close(); }
         });
@@ -461,29 +553,34 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
               captureCount++;
               return { bytes: new TextEncoder().encode(svg), mime: 'image/svg+xml', box };
             }
+            const captureBox = options.includeOverflow && !options.region && !options.maxAspect && Boolean(doc.pages[doc.nodes[nodeId]?.parent])
+              ? await trimOverflowBox(target, nodeId, box)
+              : box;
             if (format === 'pdf') {
               const previous = await target.evaluate(({ x, y, width, height, scale }) => {
                 const world = document.getElementById('world')!;
-                const old = { transform: world.style.transform, transformOrigin: world.style.transformOrigin, position: world.style.position, width: document.body.style.width, height: document.body.style.height, overflow: document.body.style.overflow, margin: document.body.style.margin, htmlOverflow: document.documentElement.style.overflow };
+                const old = { transform: world.style.transform, transformOrigin: world.style.transformOrigin, position: world.style.position, left: world.style.left, top: world.style.top, width: document.body.style.width, height: document.body.style.height, overflow: document.body.style.overflow, margin: document.body.style.margin, htmlOverflow: document.documentElement.style.overflow };
                 world.style.transform = `translate(${-x * scale}px, ${-y * scale}px) scale(${scale})`;
                 world.style.transformOrigin = '0 0';
                 world.style.position = 'fixed';
+                world.style.left = '0';
+                world.style.top = '0';
                 document.body.style.width = `${width * scale}px`;
                 document.body.style.height = `${height * scale}px`;
                 document.body.style.overflow = 'hidden';
                 document.body.style.margin = '0';
                 document.documentElement.style.overflow = 'hidden';
                 return old;
-              }, { ...box, scale });
+              }, { ...captureBox, scale });
               try {
-                const bytes = await target.pdf({ width: `${box.width * scale}px`, height: `${box.height * scale}px`, printBackground: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } });
+                const bytes = await target.pdf({ width: `${captureBox.width * scale}px`, height: `${captureBox.height * scale}px`, printBackground: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } });
                 captureCount++;
-                return { bytes, mime: 'application/pdf', box };
-              } finally { await target.evaluate(old => { const world = document.getElementById('world')!; world.style.transform = old.transform; world.style.transformOrigin = old.transformOrigin; world.style.position = old.position; document.body.style.width = old.width; document.body.style.height = old.height; document.body.style.overflow = old.overflow; document.body.style.margin = old.margin; document.documentElement.style.overflow = old.htmlOverflow; }, previous); }
+                return { bytes, mime: 'application/pdf', box: captureBox, ...(fallback.length ? { fallback } : {}), ...(missingMedia.length ? { missingMedia } : {}) };
+              } finally { await target.evaluate(old => { const world = document.getElementById('world')!; world.style.transform = old.transform; world.style.transformOrigin = old.transformOrigin; world.style.position = old.position; world.style.left = old.left; world.style.top = old.top; document.body.style.width = old.width; document.body.style.height = old.height; document.body.style.overflow = old.overflow; document.body.style.margin = old.margin; document.documentElement.style.overflow = old.htmlOverflow; }, previous); }
             }
-            const bytes = await shoot(target, box, format, scale, options);
+            const bytes = await shoot(target, captureBox, format, scale, options);
             captureCount++;
-            return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, box, ...(fallback.length ? { fallback } : {}), ...(missingMedia.length ? { missingMedia } : {}) };
+            return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, box: captureBox, ...(fallback.length ? { fallback } : {}), ...(missingMedia.length ? { missingMedia } : {}) };
           } finally {
             if (pointed) await target.evaluate(() => window.chortWorker.setPointer(null)).catch(() => { /* page closed or crashed */ });
             if (timed) await target.evaluate(id => window.chortWorker.setTime(null, id), nodeId).catch(() => { /* page closed or crashed */ });
@@ -543,7 +640,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     snapshot: async (url: string, width: number, board?: BoardSnapshot) => withOp(async () => snapshotPage(await browser(), url, width, board)),
     digest: async (url: string, width: number) => withOp(async () => digestPage(await browser(), url, width)),
     captureUrl: async (url: string, width: number, height?: number) => withOp(async () => captureUrl(await browser(), url, width, height)),
-    async captureDoc(file: string, doc: Doc, nodeId: string, scale = 1, options?: { withThumb?: boolean }): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; thumbnail?: Uint8Array }> {
+    async captureDoc(file: string, doc: Doc, nodeId: string, scale = 1, options?: { withThumb?: boolean }): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; thumbnail?: Uint8Array; boardThumbnail?: Uint8Array }> {
       if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
       return withOp(async () => {
         const target = await newPage();
@@ -556,9 +653,11 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           await isolatePage(target, doc, nodeId);
           const { box } = await preparePage(target, nodeId, scale);
           const bytes = await shootBox(target, box, 'png', scale, {});
-          const thumbnail = options?.withThumb ? await shootBox(target, box, 'webp', 1, { maxLongEdge: 480, maxAspect: 10 / 16 }).catch(() => undefined) : undefined;
+          const thumbnail = options?.withThumb ? await shootBox(target, box, 'webp', 1, { maxLongEdge: 480, maxAspect: 10 / 16 }, 80).catch(() => undefined) : undefined;
+          const boardBox = box.height > 8000 ? { ...box, height: 8000 } : box;
+          const boardThumbnail = options?.withThumb ? await shootBox(target, boardBox, 'webp', 1, { maxLongEdge: 2400 }, 80).catch(() => undefined) : undefined;
           captureCount++;
-          return { bytes, mime: 'image/png', width: Math.round(box.width * scale), height: Math.round(box.height * scale), ...(thumbnail ? { thumbnail } : {}) };
+          return { bytes, mime: 'image/png', width: Math.round(box.width * scale), height: Math.round(box.height * scale), ...(thumbnail ? { thumbnail } : {}), ...(boardThumbnail ? { boardThumbnail } : {}) };
         } finally {
           await target.close().catch(() => {});
         }

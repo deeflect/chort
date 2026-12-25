@@ -52,13 +52,13 @@ it('hands off from Home: nothing is sent until one draft is picked, only that dr
     await page.keyboard.press('Escape');
     await manual(true);
     await handoff('Create from draft');
-    await page.waitForSelector('.send-code-dialog ::-p-text(Choose a draft)');
+    await page.waitForSelector('.send-code-dialog ::-p-text(Choose a board)');
     // Three drafts and none picked: no preview is requested and the write stays disabled.
     await new Promise(r => setTimeout(r, 500));
     expect(await page.$eval(submit, el => (el as HTMLButtonElement).disabled)).toBe(true);
     expect(requests.filter(api => api.startsWith('code/promote'))).toEqual([]);
 
-    await page.click('.send-code-dialog [aria-label="Draft"]');
+    await page.click('.send-code-dialog [aria-label="Board"]');
     await pick('.menu', 'SinglePage');
     await page.waitForSelector('.send-code-preview');
     await page.setViewport({ width: 420, height: 540 });
@@ -66,7 +66,7 @@ it('hands off from Home: nothing is sent until one draft is picked, only that dr
       els.filter(el => el.scrollWidth > el.clientWidth + 1 || (el.matches('.segment') && el.scrollHeight > el.clientHeight + 1)).map(el => el.className)
     )).toEqual([]);
     await page.setViewport({ width: 1280, height: 860 });
-    await page.click('.send-code-dialog [aria-label="Draft"]');
+    await page.click('.send-code-dialog [aria-label="Board"]');
     await pick('.menu', 'Grouped sections');
     await page.waitForSelector('.send-code-preview ::-p-text(src/pages/index.astro)');
     // Every Astro draft writes src/pages/index.astro; its reference folder names which draft the preview is for.

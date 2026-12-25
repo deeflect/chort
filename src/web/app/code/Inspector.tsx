@@ -132,7 +132,7 @@ export function RightPanel({
             { value: 'check', label: 'Check', icon: SearchCheck, count: checkCount },
           ]}
         />
-        <IconButton className="code-narrow-close" icon={X} label={canInspect ? 'Close inspector' : 'Close comments and checks'} onClick={collapse} />
+        <IconButton icon={X} label={canInspect ? 'Close inspector' : 'Close comments and checks'} onClick={collapse} />
       </header>
       <div className="code-scroll" key={tab === 'inspect' && pick ? [pick.boardId, pick.source, pick.instanceHint, pick.hash].join(':') : tab}>
         {((tab === 'inspect' && !pick && !example) || (!manualEditing && tab === 'comments')) && starter?.origin?.seeded && state.project && (

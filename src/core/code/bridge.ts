@@ -23,6 +23,17 @@ export function boardBridge(parentOrigin: string, mountId: string) {
   const notifyReducedMotion = () => {
     for (const notify of [...rmProxies]) notify();
   };
+  // Taking the Comment tool mid-hover keeps what the pointer opened, so it can be commented on.
+  let frozen: Element[] = [];
+  const freeze = (on: boolean) => {
+    if (on && !design) {
+      frozen = [...document.querySelectorAll(':hover')].filter(el => !el.hasAttribute('data-chort-state'));
+      for (const el of frozen) el.setAttribute('data-chort-state', 'hover');
+    }
+    if (on) return;
+    for (const el of frozen) el.removeAttribute('data-chort-state');
+    frozen = [];
+  };
   const setMode = (next: boolean) => {
     const prevRm = effectiveReducedMotion();
     const enteringDesign = next && !design;
@@ -44,6 +55,15 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       'html[data-chort-mode="design"][data-chort-cursor="crosshair"],html[data-chort-mode="design"][data-chort-cursor="crosshair"] *{cursor:crosshair!important}' +
       'html[data-chort-mode="design"]:not([data-chort-playing="true"]) *,html[data-chort-mode="design"]:not([data-chort-playing="true"]) *::before,html[data-chort-mode="design"]:not([data-chort-playing="true"]) *::after{transition-duration:0s!important;transition-delay:0s!important;animation-duration:0s!important;animation-delay:0s!important}';
     (document.head || document.documentElement).append(styleEl);
+  }
+  if (embedded) {
+    // A board that focuses a field when it mounts would take the keyboard from a comment being typed over it.
+    for (const proto of [HTMLElement.prototype, SVGElement.prototype]) {
+      const focus = proto.focus;
+      proto.focus = function (this: HTMLElement & SVGElement, options?: FocusOptions) {
+        if (!design || stepping || document.hasFocus()) focus.call(this, options);
+      };
+    }
   }
   const rawNow = performance.now.bind(performance);
   const rawRaf = window.requestAnimationFrame.bind(window);
@@ -139,20 +159,28 @@ export function boardBridge(parentOrigin: string, mountId: string) {
   };
   // React keeps the fiber on the node and, in development, the component that authored it. The preview transform
   // tags each project component call, so that owner's props name the call site this element was rendered from.
+  type Fiber = { alternate?: Fiber | null; return?: Fiber | null; child?: Fiber | null; sibling?: Fiber | null; stateNode?: { current?: Fiber } | null; memoizedProps?: Record<string, unknown>; _debugOwner?: Fiber };
+  // React swaps between two copies of a fiber on every update, and a node may point at the old one. The live copy is the one its live parent lists.
+  const live = (fiber: Fiber): Fiber => {
+    if (!fiber.alternate) return fiber;
+    if (!fiber.return) return fiber.stateNode?.current ?? fiber;
+    for (let child = live(fiber.return).child; child; child = child.sibling) if (child === fiber || child === fiber.alternate) return child;
+    return fiber;
+  };
   const ownerOf = (node: Element) => {
     const key = Object.keys(node).find(k => k.startsWith('__reactFiber$'));
-    const owner = key ? (node as unknown as Record<string, { _debugOwner?: { alternate?: unknown; memoizedProps?: Record<string, unknown> } }>)[key]?._debugOwner : undefined;
+    const made = key ? (node as unknown as Record<string, Fiber | undefined>)[key]?._debugOwner : undefined, owner = made && live(made);
     const mark = owner?.memoizedProps?.['data-chort-call'];
     return owner && typeof mark === 'string' ? { owner, mark } : null;
   };
   const callOf = (node: Element, source: string) => {
     const own = ownerOf(node), parts = own && /^(.+)#([a-f0-9]{64})$/.exec(own.mark);
     if (!own || !parts) return undefined;
-    // Count live component instances sharing the call. A fiber and its alternate are one instance.
+    // Count live component instances sharing the call.
     const owners = new Set<unknown>();
     for (const peer of instances(source)) {
       const other = ownerOf(peer);
-      if (other?.mark === own.mark && !owners.has(other.owner.alternate)) owners.add(other.owner);
+      if (other?.mark === own.mark) owners.add(other.owner);
     }
     return { source: parts[1], hash: parts[2], count: owners.size };
   };
@@ -279,12 +307,24 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     if (framing) send('area', { phase: 'cancel' });
     press = null; framing = false;
   }, true);
-  let anchors: {source:string;instanceHint:number}[] = [];
+  let anchors: {id?:string;source:string;instanceHint:number;hash?:string}[] = [];
   let lastPositions = '', lastInspect = '';
+  // A save can put another element on an anchor's line. The anchor stays put until the host sends its new line, or this long.
+  const HOLD = 4000;
+  const seen = new Map<string, { source: string; node: Element; rect: object; lost: number }>();
+  const hashOf = (node: Element) => node.getAttribute('data-chort-literal') ?? node.getAttribute('data-chort-hash');
+  const waiting = (lost: number) => { if (rawNow() - lost >= HOLD) return false; setTimeout(schedule, HOLD); return true; };
   const positions = () => {
     const nodes = anchors.flatMap(a => {
-      const node = instances(a.source)[a.instanceHint];
-      return node ? [{ ...a, rect: box(node) }] : [];
+      const key = a.id ?? a.source + '#' + a.instanceHint, was = seen.get(key), node = instances(a.source)[a.instanceHint];
+      if (was && was.source === a.source && a.hash && node !== was.node && (!node || hashOf(node) !== a.hash)) {
+        was.lost ||= rawNow();
+        if (waiting(was.lost)) return [{ ...a, rect: was.rect }];
+      }
+      if (!node) return [];
+      const rect = box(node);
+      seen.set(key, { source: a.source, node, rect, lost: 0 });
+      return [{ ...a, rect }];
     });
     const key = JSON.stringify(nodes);
     if (key !== lastPositions) { lastPositions = key; send('positions', { nodes }); }
@@ -293,12 +333,16 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     const detail = inspect(node), key = JSON.stringify(detail);
     if (always || key !== lastInspect) { lastInspect = key; send('inspect', detail); }
   };
-  let selectionAnchor: { source:string; instanceHint:number } | null = null;
-  let lastOutline = '', lastMetrics = '';
+  let selectionAnchor: { source:string; instanceHint:number; hash?:string | null } | null = null, selectionLost = 0;
+  let lastOutline = '', lastMetrics = '', painted = !embedded;
   let stage = { frame: 0, height: 0, follows: false };
   const reportMetrics = () => {
+    if (!painted) return; // a page still loading has the wrong height
     const doc = document.documentElement, root = document.getElementById('root');
-    const contentHeight = Math.max(document.body?.scrollHeight ?? 0, root ? Math.ceil(root.scrollHeight) : 0);
+    const body = document.body;
+    // The page's margins count at every frame height, or its board changes size when it reports again.
+    const margins = body ? Math.max(0, body.getBoundingClientRect().top - doc.getBoundingClientRect().top) + (parseFloat(getComputedStyle(body).marginBottom) || 0) : 0;
+    const contentHeight = Math.max(body ? Math.ceil(body.scrollHeight + margins) : 0, root ? Math.ceil(root.scrollHeight) : 0);
     // An element stands centred in a full-height stage: its own box plus the stage padding is what its card has to fit.
     const first = location.pathname.startsWith('/__element/') ? root?.firstElementChild : null;
     let own = 0;
@@ -380,8 +424,13 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     const key = JSON.stringify(nodes);
     if (key !== lastOutline) { lastOutline = key; send('outline',{nodes}); }
     if (selectionAnchor) {
-      selected = instances(selectionAnchor.source)[selectionAnchor.instanceHint] ?? null;
-      if (selected) report(selected,false); else { selectionAnchor = null; send('deselect'); }
+      const next = instances(selectionAnchor.source)[selectionAnchor.instanceHint] ?? null;
+      const moved = !!selectionAnchor.hash && next !== selected && (!next || hashOf(next) !== selectionAnchor.hash);
+      if (moved) selectionLost ||= rawNow();
+      if (!moved || !waiting(selectionLost)) {
+        selected = next; selectionLost = 0;
+        if (selected) { selectionAnchor.hash = hashOf(selected); report(selected,false); } else { selectionAnchor = null; send('deselect'); }
+      }
     }
     positions();
     reportMetrics();
@@ -431,8 +480,10 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     observer.observe(document.body,{ childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['data-chort-src','data-chort-hash','data-chort-literal','aria-label','class','style','open'] });
     new MutationObserver(schedule).observe(document.head,{subtree:true,childList:true,characterData:true});
     new ResizeObserver(schedule).observe(document.body);
+    addEventListener('chort:updated',schedule); // a changed prop can leave every watched attribute as it was
     addEventListener('scroll',schedule,true);
     addEventListener('resize',schedule);
+    document.addEventListener('DOMContentLoaded',schedule);
     addEventListener('wheel',event => {
       if (!design && wheelPolicy !== 'forward' && !event.ctrlKey && !event.metaKey && hasScrollable(event.target instanceof Element ? event.target : document.scrollingElement)) return;
       event.preventDefault();
@@ -447,9 +498,11 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       if (design || (e.code === 'Space' && key === 'keydown')) e.preventDefault();
     },true);
     addEventListener('keydown',e => {
-      if (design || e.key !== 'Escape' || e.defaultPrevented) return;
+      const comment = e.key.toLowerCase() === 'c' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+      if (design || (e.key !== 'Escape' && !comment) || e.defaultPrevented) return;
       if (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable=true]')) return;
-      send('escape');
+      if (comment) send('shortcut', { key: e.key, meta: false, ctrl: false, shift: false, alt: false });
+      else send('escape');
     });
   }
   addEventListener('pointermove', event => {
@@ -463,7 +516,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     target = next;
     if (target) send('hover', inspect(target,false)); else send('leave');
   }, true);
-  for (const event of ['pointerover','pointerenter','pointerout','pointerleave','mouseover','mouseenter','mouseout','mouseleave','focusin','focus']) {
+  for (const event of ['pointerover','pointerenter','pointerout','pointerleave','mouseover','mouseenter','mouseout','mouseleave','focusin','focus','focusout','blur']) {
     addEventListener(event, e => {
       if (!design || stepping) return;
       if (event === 'pointerleave' && (e.target === document || e.target === document.documentElement)) { target = null; send('leave'); }
@@ -500,7 +553,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
         const detail = inspect(target);
         const offset = e instanceof MouseEvent ? {x:e.clientX-detail.rect.x, y:e.clientY-detail.rect.y} : undefined;
         const pick = {...detail, offset};
-        selectionAnchor = {source:pick.source,instanceHint:pick.instanceHint};
+        selectionAnchor = {source:pick.source,instanceHint:pick.instanceHint,hash:hashOf(target)}; selectionLost = 0;
         if (event === 'click') send('selection',pick);
         else {
           const hash = target.getAttribute('data-chort-literal'), text = target.textContent ?? '';
@@ -588,6 +641,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       else void show();
     }
     if (m.type === 'mode' && ['design','interact'].includes(m.mode)) {
+      freeze(m.mode === 'design' && m.cursor === 'crosshair');
       setMode(m.mode === 'design');
       wheelPolicy = m.wheel === 'forward' ? 'forward' : 'auto';
       cursor = m.cursor === 'crosshair' ? 'crosshair' : 'default';
@@ -598,7 +652,11 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     if (m.type === 'area' && m.rect && ['x','y','width','height'].every(k => Number.isFinite(m.rect[k]))) frameArea(span(m.rect.x, m.rect.y, m.rect.x + m.rect.width, m.rect.y + m.rect.height));
     if (m.type === 'select' && typeof m.source === 'string') {
       selected = instances(m.source)[m.instanceHint] ?? null;
-      if (selected) { selectionAnchor = {source:m.source,instanceHint:m.instanceHint}; selected.scrollIntoView({block:'nearest',inline:'nearest'}); send('selection',inspect(selected)); }
+      if (selected) { selectionAnchor = {source:m.source,instanceHint:m.instanceHint,hash:hashOf(selected)}; selectionLost = 0; selected.scrollIntoView({block:'nearest',inline:'nearest'}); send('selection',inspect(selected)); }
+    }
+    if (m.type === 'moved' && selectionAnchor?.source === m.from && typeof m.source === 'string') {
+      selectionAnchor = { source: m.source, instanceHint: selectionAnchor!.instanceHint };
+      schedule();
     }
     if (m.type === 'anchors' && Array.isArray(m.nodes)) { anchors = m.nodes; lastPositions = ''; positions(); }
     if (m.type === 'replay') {
@@ -703,5 +761,31 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     }
   });
   send('ready');
-  if (embedded) outline();
+  if (!embedded) return;
+  outline();
+  // The editor keeps the board's picture up until the page is drawn: rendered, with its fonts and first images in.
+  const wait = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+  const rendered = () => document.documentElement.dataset.chortReady === 'true';
+  void (async () => {
+    for (let i = 0; i < 200 && !rendered(); i++) await wait(50);
+    await Promise.race([wait(3000), (async () => {
+      if (document.readyState !== 'complete') await new Promise(done => addEventListener('load', done, { once: true }));
+      document.body.getBoundingClientRect(); // layout is what asks for the fonts
+      await document.fonts.ready;
+      await Promise.all([...document.images].filter(image => !image.complete && image.getBoundingClientRect().top < innerHeight).map(image => image.decode().catch(() => {})));
+      await new Promise(done => rawRaf(() => rawRaf(done)));
+    })()]);
+    painted = true;
+    reportMetrics();
+    send('painted');
+    // Parts that load late (a lazy editor, a 3D view) have arrived once nothing was added or fetched for a while.
+    let last = rawNow();
+    const start = last, touch = () => { last = rawNow(); };
+    const dom = new MutationObserver(touch), net = new PerformanceObserver(touch);
+    dom.observe(document.body, { childList: true, subtree: true });
+    net.observe({ type: 'resource' });
+    while (rawNow() - last < 500 && rawNow() - start < 6000) await wait(100);
+    dom.disconnect(); net.disconnect();
+    send('settled');
+  })();
 }

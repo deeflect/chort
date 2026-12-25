@@ -39,7 +39,7 @@ export function CodeTokens({ state }: { state: ProjectState }) {
       const items = rows.filter(t => t.group === group);
       if (!items.length) return null;
       const open = !!q || opened.has(group); // a search shows its matches
-      const label = group === 'Colors' ? 'Colour' : group;
+      const label = group === 'Colors' ? 'Color' : group;
       return <div key={group} className="code-token-group" role="group" aria-label={label}>
         <Disclosure open={open} label={label} count={items.length} onToggle={() => {
           const next = new Set(opened);

@@ -34,6 +34,23 @@ function projectBoot(bridge: (parent: string, mount: string) => void, parents: s
       else document.documentElement.dataset.chortReady = 'true';
     };
     if (document.readyState === 'complete') settle(100); else addEventListener('load', () => settle(100));
+    if (window.parent === window || !query.has('mountId')) return;
+    // The frame around this page swaps in a fresh copy, so Vite must not reload this one: the unsettled promise holds it.
+    const key = 'chort-scroll:' + mount;
+    const watch = async () => {
+      const [x, y] = JSON.parse(sessionStorage.getItem(key) ?? '[0,0]');
+      sessionStorage.removeItem(key);
+      if (x || y) scrollTo(x, y);
+      const client = document.querySelector<HTMLScriptElement>('script[src*="@vite/client"]')?.src;
+      if (!client) return;
+      const { createHotContext } = await import(/* @vite-ignore */ client);
+      createHotContext('/chort-reload').on('vite:beforeFullReload', () => {
+        sessionStorage.setItem(key, JSON.stringify([scrollX, scrollY]));
+        window.parent.postMessage({ type: 'reload', mountId: mount }, parent);
+        return new Promise(() => {});
+      });
+    };
+    if (document.readyState === 'loading') addEventListener('DOMContentLoaded', () => void watch()); else void watch();
   };
   // The bridge observes the body, and has to be in place before deferred page scripts run.
   if (document.body) start();

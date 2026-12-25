@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { PNG } from 'pngjs';
 import { createApplication } from '../src/core/main.ts';
 import { identity } from '../src/core/code/manifest.ts';
 import { createRuntimes } from '../src/core/code/runtime.ts';
@@ -481,7 +482,8 @@ ${shared.map(({name,path}) => "import "+name+" from '../"+path.slice(4)+"';").jo
     await page.click(`${panel} ::-p-text(Hover)`);
     await frame.waitForSelector('button[data-chort-state="hover"]');
     await page.click('.code-dock [aria-label="Comment"]');
-    await frame.waitForSelector('button[data-chort-state]',{hidden:true});
+    await frame.waitForSelector('html[data-chort-cursor="crosshair"]');
+    expect(await frame.$('button[data-chort-state="hover"]')).not.toBeNull(); // the comment can be about the hover
     expect(await page.$('.code-right .sample-inspector, .code-compose')).toBeNull();
     await page.click('.code-dock [data-value="edit"]');
     await frame.waitForSelector('html[data-chort-cursor="default"]');
@@ -544,6 +546,14 @@ ${shared.map(({name,path}) => "import "+name+" from '../"+path.slice(4)+"';").jo
     await page.click('.sample-tile[aria-label="Button Outline"]');
     expect(await page.$eval('.sample-properties',el=>el.textContent)).toContain('Filter');
     expect(await labels()).toEqual([]);
+    // System's examples take the Comment tool too: the comment goes to the example's own source line.
+    await page.click('.code-system-shell .code-dock [aria-label="Comment"]');
+    await page.click('.sample-tile[aria-label="Button Outline"]');
+    await page.waitForSelector('.code-system-comments .code-compose');
+    await page.keyboard.type('Lighter outline');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.code-system-comments .code-compose',{hidden:true});
+    expect(JSON.parse(await readFile(join(dir,'comments.json'),'utf8')).at(-1)).toMatchObject({ source:expect.stringContaining('.astro:'), messages:[{ text:'Lighter outline' }] });
     expect(await readFile(join(dir,shared[0].path),'utf8')).toBe(modules.Create);
   } finally { await browser.close(); }
 }, 120_000);
@@ -617,4 +627,54 @@ it('applies forceStates, blocks /@fs/ escapes, and clears projectOrigin when dow
   } finally {
     await runtime.close();
   }
+}, 120_000);
+
+it('holds the page on screen while a save reloads it in project mode', async () => {
+  await makeSite();
+  // Slow to paint, on a ground unlike the app or an empty frame.
+  const slow = (title: string) => `<html><head><title>Slow</title><style>html{background:#c04020;color:#fff}</style></head><body><script is:inline>for (const end = performance.now() + 300; performance.now() < end;);</script><h1>${title}</h1><div style="height:1200px"></div></body></html>`;
+  await writeFile(join(repo, 'src/pages/plain.astro'), slow('one'));
+  const setup = await call('setup-inspect', { root: repo }) as RepoSetup;
+  const plain = setup.candidates.find(c => c.module === 'src/pages/plain.astro')!;
+  const { file } = await call('setup-open', { root: repo, identity: setup.identity, plan: plain.plan, module: plain.module, export: plain.export, trust: true, astro: true, project: true }) as { file: string };
+  const browser = await launchBrowser();
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1200, height: 800 });
+    await page.evaluateOnNewDocument(file => { localStorage.setItem('chort.ui', JSON.stringify({ tabs: [file], active: file, onboarded: true })); }, file);
+    await gotoWorker(page, `http://127.0.0.1:${port}/`);
+    await page.waitForSelector('.code-board iframe.is-ready', { timeout: 40_000 });
+    const text = () => page.frames().find(frame => frame.url().includes('/plain'))?.$eval('h1', el => el.textContent).catch(() => null);
+    await expect.poll(text, { timeout: 10_000 }).toBe('one');
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    const box = await page.$eval('.code-artboard', el => { const r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + 200) }; });
+    const cdp = await page.createCDPSession(), shades: number[] = [];
+    cdp.on('Page.screencastFrame', ({ data, sessionId }) => {
+      const png = PNG.sync.read(Buffer.from(data, 'base64'));
+      shades.push(png.data[(Math.round(box.y * png.height / 800) * png.width + Math.round(box.x * png.width / 1200)) * 4]);
+      void cdp.send('Page.screencastFrameAck', { sessionId });
+    });
+    await page.evaluate(() => {
+      const seen = new Set<string>(); Object.assign(window, { seen });
+      const tick = () => { seen.add(document.querySelector<HTMLElement>('.code-artboard')!.style.height + ' ' + document.querySelector('.code-board iframe')!.className); requestAnimationFrame(tick); };
+      tick();
+    });
+    // The browser empties a frame that reloads in place, so each save has to arrive in a second frame.
+    const wrapper = page.frames().find(frame => frame.url().includes('/code-frame?'))!;
+    await wrapper.evaluate(() => {
+      const most = { frames: 1 }; Object.assign(window, { most });
+      new MutationObserver(() => { most.frames = Math.max(most.frames, document.querySelectorAll('iframe').length); }).observe(document.body, { childList: true });
+    });
+    await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
+    for (const title of ['two', 'three']) {
+      await writeFile(join(repo, 'src/pages/plain.astro'), slow(title));
+      await expect.poll(text, { timeout: 10_000 }).toBe(title);
+      await new Promise(resolve => setTimeout(resolve, 700));
+    }
+    await cdp.send('Page.stopScreencast');
+    expect(await wrapper.evaluate(() => [(window as unknown as { most: { frames: number } }).most.frames, document.querySelectorAll('iframe').length])).toEqual([2, 1]);
+    expect(shades.length).toBeGreaterThan(1);
+    expect(await page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen].join(' | '))).not.toContain(' | '); // no jump in height, no return to the loading state
+    expect(shades.filter(shade => Math.abs(shade - 0xc0) > 8)).toEqual([]);
+  } finally { await browser.close(); }
 }, 120_000);

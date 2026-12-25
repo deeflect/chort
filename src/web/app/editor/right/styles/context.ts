@@ -6,7 +6,8 @@ import { overRing } from '../../Components.tsx';
 import { setRange, toggleRange, toHtml, type Mark, type Run } from '../../../../inspect/richtext.ts';
 import { client, getUi } from '../../../store.ts';
 import { readRuns } from '../../richdom.ts';
-import { editingIn, getTextEdit, run, type TextEdit } from '../../state.ts';
+import { editLayers } from '../../editLayers.ts';
+import { editingIn, getTextEdit, type TextEdit } from '../../state.ts';
 
 // What every section gets: the doc, the selected nodes, their measured facts, and the single parent.
 // `range`: while a text range is selected in an edit, one virtual node per run in it (node styles plus the run's) with facts from its element.
@@ -37,7 +38,7 @@ async function commit(edit: TextEdit, transform: (runs: Run[], el: HTMLElement) 
   if (!ops.length) return false;
   if (token) ops.unshift(token);
   const submitted = edit.html;
-  const ok = await run(ops.length > 1 ? { name: 'batch', args: { operations: ops } } : ops[0]);
+  const ok = await editLayers(ops.length > 1 ? { name: 'batch', args: { operations: ops } } : ops[0]);
   if (!ok && edit.html === submitted) edit.html = before;
   requestAnimationFrame(() => { if (getTextEdit()?.id === edit.id) getTextEdit()!.after(); });
   return ok !== null;
@@ -64,7 +65,7 @@ async function applyStyles(build: () => SetStylesArgs, token?: Operation): Promi
   const edit = getTextEdit();
   if (!edit) {
     const styles: Operation = { name: 'setStyles', args };
-    return await run(token ? { name: 'batch', args: { operations: [token, styles] } } : styles) !== null;
+    return await editLayers(token ? { name: 'batch', args: { operations: [token, styles] } } : styles) !== null;
   }
   if (edit.start === edit.end) return commit(edit, runs => runs, args, token);
   const picked: [string, string][] = [];

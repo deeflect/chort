@@ -125,7 +125,7 @@ it('names the page of work elsewhere, and its jump glides there without selectin
 it('keeps a call in Code on show after it ends, glides to its board, and reports a source changed on disk', async () => {
   const page = await open(code, true);
   try {
-    await page.waitForSelector('.code-board iframe');
+    await page.waitForSelector('.code-board iframe', { timeout: 30_000 }); // a cold preview process on a busy Mac
     const id = JSON.parse(await readFile(join(root, code, 'chort.json'), 'utf8')).boards[0].id as string;
     await new Promise(resolve => setTimeout(resolve, 2000)); // past the first status poll
     const check = () => app.turns.end(codex, code, app.turns.begin({ actor: codex, file: code, kind: 'check', targets: [id] }).callId, undefined, { settle: true });

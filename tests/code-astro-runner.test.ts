@@ -103,13 +103,19 @@ it('renders only approved static Astro boards with TS, source pins, CSS, screens
         expect(await page.evaluate(() => [getComputedStyle(document.body).margin, getComputedStyle(document.querySelector('h1')!).color]))
           .toEqual(['17px', 'rgb(102, 51, 153)']);
         held = new Promise(resolve => { release = resolve; });
+        void page.reload().catch(() => {});
+        await page.waitForSelector('html[data-chort-ready=true]');
         await writeFile(join(pages, 'index.astro'), index.replace('{title}', '{title}!'));
-        await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'HELLO!', { timeout: 8000 });
         await writeFile(join(root, 'src/copy.ts'), 'export const greeting: string = "Bye"');
         // The server has seen the change once a fresh render shows it. Only then may the held page subscribe.
         await vi.waitFor(async () => expect(await (await fetch(home)).text()).toContain('>BYE!</h1>'), { timeout: 8000, interval: 50 });
         held = undefined; release();
         await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'BYE!', { timeout: 8000 });
+        // From here every save patches the page on screen: same elements, no navigation, and a broken save keeps the last good page.
+        await page.evaluate(() => { Object.assign(window, { kept: document.querySelector('h1') }); });
+        await writeFile(join(pages, 'index.astro'), index.replace('<h1', '<h1 {{'));
+        await vi.waitFor(async () => expect((await fetch(home)).status).toBe(400), { timeout: 8000, interval: 50 });
+        const loaded = loads;
         // Quick repeated edits to the page and its TS import settle on the current source, without a reload loop.
         let source = index;
         for (const [mark, word] of [['?', 'Ciao'], ['.', 'Hola'], ['!?', 'Salut']]) {
@@ -120,10 +126,10 @@ it('renders only approved static Astro boards with TS, source pins, CSS, screens
         await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'SALUT!?', { timeout: 8000 });
         await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 });
         expect(await page.evaluate(() => document.querySelector('h1')!.dataset.chortHash)).toBe(digest(source));
-        expect(loads).toBeLessThan(12);
-        const settled = loads;
-        await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 });
-        expect(loads).toBe(settled);
+        expect(await page.evaluate(() => (window as unknown as { kept: Element }).kept === document.querySelector('h1'))).toBe(true);
+        expect(await page.evaluate(() => [getComputedStyle(document.body).margin, getComputedStyle(document.querySelector('h1')!).color]))
+          .toEqual(['17px', 'rgb(102, 51, 153)']);
+        expect(loads).toBe(loaded);
         // Renders that race a change still answer with a page that can subscribe. Each render opens a fresh graph
         // after the previous change, and the next change lands while it compiles.
         for (let i = 0; i < 12; i++) {

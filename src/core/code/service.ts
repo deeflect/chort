@@ -17,6 +17,7 @@ import { comparePort, diffBoardPng, driftFingerprint, readPortReference } from '
 import { buildStarter, checkFormat } from './quality.ts';
 import { createRuntimes } from './runtime.ts';
 import { identity, id as boardIdSchema, localFile, readManifest, stepsSchema, viewport, type Manifest } from './manifest.ts';
+import { moveNodes, remember } from './anchors.ts';
 import { comments, privateDir, selection } from './comments.ts';
 import { digest, editStyle, editText, editToken, parseAnchor, readTokens, replaceFile } from './source.ts';
 import { lintManifest, lintProjectArchitecture, lintSystemGraph, projectChecks, projectRevision, sortLintIssues, splitLint } from './check.ts';
@@ -77,6 +78,12 @@ const cliPath = async (template: string) => {
 // An agent needs the targets with something to act on; a clean one is only a name.
 const needsWork = (item: CheckedTarget) => item.errors.length > 0 || item.findings.length > 0 || !!item.portDrift?.worstRegion;
 
+function untrustedError(native: boolean, linkFile?: string) {
+  if (native) return 'Trust this Code project first. Open it in Chort and approve Astro execution.';
+  if (linkFile) return `Trust this Code project first. Run \`chort code trust ${JSON.stringify(linkFile)}\` (or click Trust in the Chort window), then retry.`;
+  return 'Ask the user to click Trust in the Chort window, then retry.';
+}
+
 type Grant = NonNullable<WorkspaceState['codeTrust']>[string];
 // What a bundle may run for Astro pages: nothing, page frontmatter in the static preview, or the project's own dev server.
 function astroMode(manifest: Manifest, grant: Grant | undefined) {
@@ -110,7 +117,7 @@ export function createCode(deps: Deps) {
     const grant = deps.state.get().codeTrust?.[stamp];
     const trusted = grant?.identity === stamp && (!native || grant.astro === true);
     if (!trusted) {
-      throw Error(native ? 'Trust this Code project first. Open it in Chort and approve Astro execution.' : 'Ask the user to click Trust in the Chort window, then retry.');
+      throw Error(untrustedError(native));
     }
     if (manifest.linkedRoot) {
       const link = grant.link;
@@ -377,7 +384,7 @@ export function createCode(deps: Deps) {
       const cli = compact ? await cliPath(deps.template) : undefined;
       return { file, trusted, ...(cli && { cli }), ...(!manifest.linkedRoot && { root: dir }), boards: manifest.boards.map((b,row) => compact ? { ...b, row } : { ...b, row, columns: b.viewports }), ...(action === 'layout' && manifest.shared && { shared: manifest.shared }), ...(manifest.system && { system: manifest.system }), ...(systemUsage && { systemUsage }), ...(portRefs && Object.keys(portRefs).length ? { portRefs } : {}), ...(!compact && await boardThumbs(dir, file, manifest.boards)) };
     }
-    if (!trusted) throw Error(native ? 'Trust this Code project first. Open it in Chort and approve Astro execution.' : 'Ask the user to click Trust in the Chort window, then retry.');
+    if (!trusted) throw Error(untrustedError(native, action === 'link' ? file : undefined));
     if (action === 'link') {
       const root = await realpath(str('root'));
       const active = activeRoots.get(file);
@@ -385,7 +392,7 @@ export function createCode(deps: Deps) {
       return enqueue(roots.flatMap(r => [`root:${r}`, `root:${r}:review`]), async () => {
         const currentGrant = deps.state.get().codeTrust?.[stamp];
         if (currentGrant?.identity !== stamp || (native && currentGrant.astro !== true)) {
-          throw Error(native ? 'Trust this Code project first. Open it in Chort and approve Astro execution.' : 'Ask the user to click Trust in the Chort window, then retry.');
+          throw Error(untrustedError(native, file));
         }
         const rootIdentity = await identity(root);
         const linked = { alias: manifest.linkedRoot ?? 'repo', root, identity: rootIdentity };
@@ -397,7 +404,14 @@ export function createCode(deps: Deps) {
         let rollback: { raw: string; updated: string } | undefined;
         if (!manifest.linkedRoot) {
           const raw = await readFile(docPath,'utf8');
-          const updated = JSON.stringify({ ...JSON.parse(raw), linkedRoot: linked.alias },null,2)+'\n';
+          const next = { ...JSON.parse(raw), linkedRoot: linked.alias };
+          // Drop the untouched starter welcome board when the linked repo does not have it.
+          if (Array.isArray(next.boards) && next.boards.length === 1
+            && next.boards[0]?.id === 'welcome' && next.boards[0]?.module === 'boards/welcome.board.tsx' && !next.boards[0]?.origin
+            && !await localFile(root, 'boards/welcome.board.tsx').then(() => true, () => false)) {
+            next.boards = [];
+          }
+          const updated = JSON.stringify(next, null, 2) + '\n';
           if (!await replaceFile(docPath, updated, raw)) throw Error('Manifest changed');
           rollback = { raw, updated };
         }
@@ -414,6 +428,7 @@ export function createCode(deps: Deps) {
           if (rollback) await replaceFile(docPath, rollback.raw, rollback.updated).catch(() => {});
           throw err;
         }
+        if (rollback) deps.emitFiles?.();
         // A running preview still serves the folders it started with.
         if (changed) await runtime.stop(root);
         return { linkedRoot: linked.alias, root, ...(packages?.length && { packages: packages.map(p => p.root) }) };
@@ -478,13 +493,18 @@ export function createCode(deps: Deps) {
       deps.emitEdit?.({ file, kind, at: new Date().toISOString() });
       return res;
     };
+    const readSource = async (path: string) => readFile(await localFile(root,path), 'utf8');
+    if (action === 'anchors') return moveNodes(z.array(z.object({ source: z.string(), hash: z.string().optional() })).max(10).parse(a.nodes), readSource);
     if (['comments','comment','reply','delete-comment','resolve'].includes(action)) {
-      if (action === 'comment' && a.sourceHash === undefined) {
-        const path = parseAnchor(str('source'), true).file;
-        const sourceHash = await localFile(root,path).then(readFile).then(digest, () => undefined);
-        if (sourceHash) a = { ...a, sourceHash };
+      if (action === 'comment') {
+        const source = str('source'), [at] = await moveNodes([{ source, hash: a.sourceHash as string | undefined }], readSource);
+        if (at) a = { ...a, source: at.source, sourceHash: at.hash };
+        else if (a.sourceHash === undefined) {
+          const sourceHash = await readSource(parseAnchor(source, true).file).then(remember, () => undefined);
+          if (sourceHash) a = { ...a, sourceHash };
+        }
       }
-      const result = await comments(dir,action,a);
+      const result = await comments(dir,action,a,readSource);
       if ((action === 'comment' || action === 'reply') && result && !Array.isArray(result)) {
         const last = result.messages.at(-1);
         const fileHash = await localFile(root,parseAnchor(result.source, true).file).then(readFile).then(digest, () => undefined);
@@ -494,9 +514,11 @@ export function createCode(deps: Deps) {
     }
     if (action === 'capture' && a.threadId !== undefined) {
       const threadId = z.uuid().parse(a.threadId);
-      const item = (await comments(dir, 'comments', {}) as Thread[]).find(t => t.id === threadId);
+      const item = (await comments(dir, 'comments', {}, readSource) as Thread[]).find(t => t.id === threadId);
       if (!item) throw Error('Unknown comment thread');
       if (item.boardId !== a.boardId) throw Error(`Comment ${threadId} is on board "${item.boardId}"`);
+      const states = (board ?? systemComponent)?.states;
+      if (item.state && a.state === undefined && a.steps === undefined && states && Object.hasOwn(states, item.state)) a = { ...a, state: item.state };
       // An area crops to its own viewport and document position, whatever size was asked for.
       if (item.area) {
         const pad = 24, { page, width, height, viewport: view } = item.area;
@@ -553,7 +575,7 @@ export function createCode(deps: Deps) {
       }
       const threadId = z.uuid().optional().parse(a.threadId);
       const fromThread = async () => {
-        const list = await comments(dir, 'comments', {});
+        const list = await comments(dir, 'comments', {}, readSource);
         const item = Array.isArray(list) && list.find(t => t.id === threadId);
         if (!item) throw Error('Unknown comment thread');
         if (a.boardId && item.boardId !== a.boardId) throw Error('Comment belongs to another board');
@@ -897,6 +919,11 @@ export function createCode(deps: Deps) {
     const results = jobs.length ? await withBrowser(browser => pool(jobs, 3, async ({ item, kind, views }) => {
       const result: CheckedTarget = { errors: [], findings: [], runs: [], skippedStates: [] };
       const { errors, findings } = result;
+      const missingModule = await localFile(root, item.module).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT' ? true : Promise.reject(e));
+      if (missingModule) {
+        errors.push(`Missing ${kind} module "${item.module}". Add the file or update chort.json.`);
+        return result;
+      }
       const origin = item.origin;
       const reference = origin && !custom ? await readPortReference(dir, origin).catch(e => {
         errors.push('Canvas reference unavailable — ' + e.message);

@@ -130,13 +130,13 @@ it('restores the active legacy tab and view preferences after a workspace upgrad
   } finally { await upgrade.close(); }
 });
 
-it('folds Brief & notes into General, saves notes across page switches and moves between three tabs by arrow key', async () => {
+it('folds Brief & notes into Inspect, saves notes across page switches and moves between three tabs by arrow key', async () => {
   const content = Object.values(alpha.store.snapshot().nodes).find(node => node.parent === alpha.board)!;
   await alpha.commit({ name: 'setNote', args: { id: alpha.board, note: 'Board note.' } });
   await alpha.commit({ name: 'setNote', args: { id: content.id, note: 'Layer note.' } });
   try {
     expect(await page.$$eval('.right-header [role="tab"]', tabs => tabs.map(tab => [tab.getAttribute('data-value'), tab.getAttribute('aria-label')])))
-      .toEqual([['styles', 'General'], ['comments', 'Comments'], ['history', 'History']]);
+      .toEqual([['styles', 'Inspect'], ['comments', 'Comments'], ['history', 'History']]);
     await page.focus('[role="tab"][data-value="styles"]');
     await page.keyboard.press('ArrowRight');
     await page.waitForSelector('[role="tab"][data-value="comments"][aria-selected="true"]:focus');
@@ -178,7 +178,7 @@ it('folds Brief & notes into General, saves notes across page switches and moves
     await page.click('[role="tab"][title="Alpha"]');
     await page.waitForSelector('.artboard-label[title="Alpha"]');
 
-    // A noted layer row jumps to the layer, whose note then sits at the top of General.
+    // A noted layer row jumps to the layer, whose note then sits at the top of Inspect.
     await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('.ins-note-row')].find(row => row.textContent?.includes('Layer note.'))!.click());
     const layer = 'textarea[aria-label="Layer note"]';
     await page.waitForSelector(layer);
@@ -208,7 +208,7 @@ it('folds Brief & notes into General, saves notes across page switches and moves
 it('moves between the collapsed inspector pill buttons by arrow key', async () => {
   await page.setViewport({ width: 900, height: 900 });
   await page.waitForSelector('.right-pill');
-  expect(await page.$$eval('.right-pill button', buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual(['General', 'Comments', 'History']);
+  expect(await page.$$eval('.right-pill button', buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual(['Inspect', 'Comments', 'History']);
   await page.focus('.right-pill button');
   await page.keyboard.press('ArrowRight');
   await page.waitForSelector('.right-pill button[aria-label="Comments"]:focus');
@@ -787,7 +787,7 @@ it('reports unsupported standalone HTML layers by name', async () => {
   await page.waitForSelector('.ins-export-error', { timeout: 5000 });
   const error = await page.$eval('.ins-export-error', el => el.textContent);
   expect(error).toContain('Demo clip (video)');
-  expect(error).toContain('Mesh (mesh shader)');
+  expect(error).not.toContain('Mesh (mesh shader)');
   expect(error).toContain('Missing photo (unreadable image)');
   expect(error).toContain('Bad key (unsupported image)');
   expect(error).toContain('External photo');
@@ -958,7 +958,7 @@ it('keeps one aligned token list, edits a value on click and saves theme overrid
   await page.type('.theme-search input', 'abc');
   expect(await page.$$('.token-row')).toHaveLength(1);
   await page.click(edit('ink'));
-  await page.click('[aria-label="Choose colour"]');
+  await page.click('[aria-label="Choose color"]');
   await page.waitForSelector('.colour');
   await page.click(field);
   await type('#fedcba');
@@ -1062,10 +1062,10 @@ it('steps through findings and returns to the same 390px results until an edit m
   await page.evaluate(`import('/app/store.ts').then(s => s.openTab(${JSON.stringify(file)}))`);
   await page.waitForSelector('.layer-name[title="Responsive"]');
   await page.click('.layer-name[title="Responsive"]');
-  const check = 'section[aria-label="Check board"]';
+  const check = 'section[aria-label="Check"]';
   const rows = check + ' [data-rule="overflow"]';
   const checkbox = check + ' [role="checkbox"]';
-  const run = check + ' button[aria-label="Run board checks"]';
+  const run = check + ' .check-controls button:not([role="checkbox"])';
   await page.click(checkbox);
   await page.click(run);
   await page.waitForSelector(rows);
@@ -1183,7 +1183,7 @@ it('finds a token in a closed group and restores the fold when search clears', a
   const { file, commit } = await addFile('Colours');
   await commit({ name: 'setTokens', args: { set: { '--color-action': '#3377aa', '--spacing-small': '6px' } } });
   await page.evaluate(`import('/app/store.ts').then(s => s.openTab(${JSON.stringify(file)}))`);
-  const group = '[role="group"][aria-label="Colour"] .token-fold', row = '.token-row[aria-label="Edit action"]';
+  const group = '[role="group"][aria-label="Color"] .token-fold', row = '.token-row[aria-label="Edit action"]';
   await openTokens();
   await page.waitForSelector(row);
   await page.click(group);
@@ -1229,7 +1229,7 @@ it('moves the colour sliders by key, and still drags after a key press', async (
   await page.evaluate(`import('/app/store.ts').then(s => s.openTab(${JSON.stringify(file)}))`);
   await page.waitForSelector('.layer-name[title="Colour keys"]');
   await page.click('.layer-name[title="Colour keys"]');
-  await page.click('section[aria-label="Fill"] [aria-label="Fill colour"]');
+  await page.click('section[aria-label="Fill"] [aria-label="Fill color"]');
   await page.waitForSelector('.colour-square');
   const fill = () => store.snapshot().nodes[board].styles.find(([name]) => name === 'background-color')?.[1].toLowerCase();
   const press = async (label: string, key: 'Home' | 'End' | 'ArrowLeft' | 'ArrowDown' | 'ArrowRight', shift = false) => {
@@ -1245,6 +1245,26 @@ it('moves the colour sliders by key, and still drags after a key press', async (
   expect((await press('Hue', 'ArrowRight', true))[1]).toBe('10°');
   expect((await press('Opacity', 'Home'))[1]).toBe('0%');
   await expect.poll(fill).toMatch(/^#[0-9a-f]{6}00$/);
+  expect((await press('Opacity', 'End'))[1]).toBe('100%');
+  await expect.poll(fill).toMatch(/^#[0-9a-f]{6}$/);
+  // Two sliders in a row, faster than the first change can come back from the server: both count.
+  const before = fill()!, save = store.commit;
+  store.commit = async (...args) => { await new Promise(resolve => setTimeout(resolve, 150)); return save(...args); };
+  await page.evaluate(async () => {
+    for (const [label, key] of [['Hue', 'End'], ['Hue', 'ArrowLeft'], ['Saturation and brightness', 'ArrowDown'], ['Opacity', 'Home']]) {
+      const el = document.querySelector<HTMLElement>(`.colour [aria-label="${label}"]`)!;
+      el.focus();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      await new Promise(resolve => setTimeout(resolve, 60));
+    }
+  });
+  await expect.poll(fill).toMatch(/^#[0-9a-f]{6}00$/);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  store.commit = save;
+  expect(fill()).toMatch(/00$/);
+  expect(fill()!.slice(0, 7)).not.toBe(before.slice(0, 7));
+  expect(await page.$eval('.colour [aria-label="Hue"]', el => el.getAttribute('aria-valuenow'))).toBe('359');
+  expect(await page.$eval('.colour [aria-label="Opacity"]', el => el.getAttribute('aria-valuenow'))).toBe('0');
   expect((await press('Opacity', 'End'))[1]).toBe('100%');
   await expect.poll(fill).toMatch(/^#[0-9a-f]{6}$/);
   const box = (await (await page.$('.colour [aria-label="Opacity"]'))!.boundingBox())!;
@@ -1272,7 +1292,7 @@ it('opens Import from URL as a shared dialog that keeps Tab inside and closes on
 });
 
 async function openFillTokenEditor() {
-  await page.click('section[aria-label="Fill"] [aria-label="Fill colour"]');
+  await page.click('section[aria-label="Fill"] [aria-label="Fill color"]');
   await page.click('.colour [data-value="tokens"]');
   await page.click('.colour [aria-label="Create token"]');
   await page.waitForSelector('.token-editor [aria-label="Token name"]');

@@ -31,7 +31,7 @@ function ShadowDetail({ node, row, anchor, onClose, tokens }: { node: Node; row:
     <div className="ins-pop-head"><h3 className="ins-title">{label}</h3>
       <Tooltip label="Remove"><IconButton icon={Trash2} label={`Remove ${label.toLowerCase()}`} onClick={() => { onClose(); apply(() => removeEffect(node, row.key)); }} /></Tooltip>
     </div>
-    <ColorField label="Shadow colour" value={shadow.color} tokens={tokens} className="is-wide"
+    <ColorField label="Shadow color" value={shadow.color} tokens={tokens} className="is-wide"
       onCommit={css => edit({ ...shadow, color: css })} onBind={token => edit({ ...shadow, color: `var(${token})` })} />
     <div className="ins-grid">
       {(row.type === 'text-shadow' ? ['x', 'y', 'blur'] as const : ['x', 'y', 'blur', 'spread'] as const).map(key => <NumberField key={key}

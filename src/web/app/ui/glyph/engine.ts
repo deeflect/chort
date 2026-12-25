@@ -294,7 +294,7 @@ G.wake = () => {
   if (frame || (typeof document !== "undefined" && document.hidden) || !hasActive()) return;
   frame = requestAnimationFrame(tick);
 };
-if (typeof document !== "undefined") {
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (frame) { cancelAnimationFrame(frame); frame = 0; }

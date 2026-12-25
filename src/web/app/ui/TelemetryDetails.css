@@ -2,7 +2,7 @@
 .button-ghost.tel-trigger > span { display: inline-flex; align-items: center; gap: var(--spacing-1); }
 .button-ghost.tel-trigger[aria-expanded="true"] { color: var(--color-fg); }
 
-.ins-pop.tel-pop { width: min(calc(var(--container-panel) * 2), calc(100vw - var(--spacing-8))); padding: 0; border-radius: var(--radius-lg); overflow: hidden; }
+.ins-pop.tel-pop { z-index: var(--z-dialog); /* opens from inside Settings */ width: min(calc(var(--container-panel) * 2), calc(100vw - var(--spacing-8))); padding: 0; border-radius: var(--radius-lg); overflow: hidden; }
 .tel-cols { display: flex; gap: var(--spacing-6); padding: var(--spacing-4) var(--spacing-5); }
 .tel-col { display: flex; flex-direction: column; gap: var(--spacing-2); flex: 1; min-width: 0; }
 .tel-col-title { font-weight: var(--font-weight-medium); color: var(--color-fg); }

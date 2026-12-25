@@ -1,3 +1,4 @@
+import { plainError } from '../shared/plain-error.ts';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { z } from 'zod';
 import type { Server } from 'node:http';
@@ -135,7 +136,7 @@ export function createSocket(deps: Deps) {
             case 'retrySave': await deps.open.retrySave(message.file); break;
           }
         // A failed undo / redo / undoTurn (a refusal) answers with its type as id, so the editor footer shows it.
-        } catch (error) { send({ type: 'result', id: message.type === 'op' ? message.id : ['undo', 'redo', 'undoTurn'].includes(message.type) ? message.type : '', ok: false, error: (error as Error).message }); }
+        } catch (error) { send({ type: 'result', id: message.type === 'op' ? message.id : ['undo', 'redo', 'undoTurn'].includes(message.type) ? message.type : '', ok: false, error: plainError(error) }); }
       })();
     });
     ws.on('close', () => { clients.delete(ws); deps.focus.clearSelection(ws); for (const file of watched) deps.open.release(file); });

@@ -107,9 +107,10 @@ function Row({ entry, url, open, onToggle, onClose }: { entry?: Entry; url: stri
       <Reveal open={panel === 'code'} className="set-conn-panel">
         {canRegister
           ? <><Button className="set-pill" disabled={code.result === 'busy' || code.ok} aria-busy={code.result === 'busy'} onClick={() => void code.connect()}>{code.ok ? 'Code profile added' : code.result === 'busy' ? 'Adding' : 'Add Code profile'}</Button>
-            {code.note && <p className={`set-connect-note${!code.ok ? ' is-error' : ''}`} role="status">{code.note}</p>}</>
+            {code.note && <p className={`set-connect-note${!code.ok ? ' is-error' : ''}`} role="status">{code.note}</p>}
+            {entry && 'codeCommand' in entry && entry.codeCommand && <Command text={entry.codeCommand} label={`Copy ${name} Code profile command`} />}</>
           : <>
-            {entry && 'codeLink' in entry && entry.codeLink && <Button className="set-pill" onClick={() => { window.location.href = entry.codeLink!; }}>Install Code profile</Button>}
+            {entry && 'codeLink' in entry && entry.codeLink && <Button className="set-pill" onClick={() => { window.location.href = entry.codeLink!; }}>Add Code profile</Button>}
             {entry && 'file' in entry && <span className="set-path">{entry.file}</span>}
             <Command text={entry && 'codeConfig' in entry && entry.codeConfig ? entry.codeConfig : otherConfig(url + '?profile=code')} label="Copy Code profile" />
           </>}

@@ -76,7 +76,7 @@ export const EXTRAS: Extra[] = [
   { id: 'clipPath', section: 'layout', property: 'clip-path', label: 'Clip path' },
   { id: 'objectPosition', section: 'image', property: 'object-position', label: 'Position', types: ['image', 'video'] },
   { id: 'frameRendering', section: 'appearance', property: 'image-rendering', label: 'Image rendering', types: ['frame'], values: ['auto', 'smooth', 'high-quality', 'pixelated', 'crisp-edges'] },
-  { id: 'svgColor', section: 'appearance', property: 'color', label: 'Current colour', types: ['svg'] },
+  { id: 'svgColor', section: 'appearance', property: 'color', label: 'Current color', types: ['svg'] },
   { id: 'fontStretch', section: 'text', property: 'font-stretch', label: 'Stretch', types: ['text', 'frame'] },
   { id: 'textIndent', section: 'text', property: 'text-indent', label: 'Indent', types: ['text', 'frame'] },
   { id: 'fontVariation', section: 'text', property: 'font-variation-settings', label: 'Variation', types: ['text', 'frame'] },

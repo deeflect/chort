@@ -10,7 +10,7 @@ import { childMap } from './logic.ts';
 import { readRuns } from './richdom.ts';
 import { Picker } from './right/styles/Picker.tsx';
 import { Section } from './right/styles/Section.tsx';
-import { run } from './state.ts';
+import { editLayers } from './editLayers.ts';
 
 type Property = { node: Node; source: Node };
 
@@ -29,7 +29,7 @@ export function propertyLayers(doc: Doc, root: Node): Property[] {
 }
 
 function define(node: Node, name: string | null) {
-  void run({ name: 'setComponentProperty', args: { id: node.id, name } });
+  void editLayers({ name: 'setComponentProperty', args: { id: node.id, name } });
 }
 
 function expose(doc: Doc, main: Node, node: Node) {
@@ -77,7 +77,7 @@ function TextValue({ label, node }: { label: string; node: Node }) {
     while (end < Math.min(text.length, next.length) - start && text[text.length - end - 1] === next[next.length - end - 1]) end++;
     const style = runsIn(runs, start, start + 1)[0]?.style ?? runs.at(-1)?.style ?? {};
     const html = toHtml([...runsIn(runs, 0, start), { text: next.slice(start, next.length - end), style }, ...runsIn(runs, text.length - end, text.length)]);
-    void run({ name: 'setText', args: { id: node.id, text: html } });
+    void editLayers({ name: 'setText', args: { id: node.id, text: html } });
   }} />;
 }
 
@@ -107,7 +107,7 @@ function IconValue({ label, node }: { label: string; node: Node }) {
   const pick = (key: string) => {
     const id = node.id;
     if (key === 'none') {
-      if (!hidden) void run({ name: 'setStyles', args: { ids: [id], set: [['display', 'none']] } });
+      if (!hidden) void editLayers({ name: 'setStyles', args: { ids: [id], set: [['display', 'none']] } });
       return;
     }
     const artwork = icons.find(icon => icon.name === key);
@@ -123,7 +123,7 @@ function IconValue({ label, node }: { label: string; node: Node }) {
     }
     const svg = next.outerHTML;
     const replace = { name: 'setSvg' as const, args: { id, svg } };
-    void run(hidden ? { name: 'batch', args: { operations: [replace, { name: 'setStyles', args: { ids: [id], remove: ['display'] } }] } } : replace);
+    void editLayers(hidden ? { name: 'batch', args: { operations: [replace, { name: 'setStyles', args: { ids: [id], remove: ['display'] } }] } } : replace);
   };
   return <>
     <SelectTrigger label={label} className="ins-field field-row ins-select" value={value} open={!!anchor}
@@ -138,7 +138,7 @@ function IconValue({ label, node }: { label: string; node: Node }) {
 function Value({ node, source, label }: Property & { label: string }) {
   const keys = node.type === 'text' ? ['@text'] : ['@svg', 'display'];
   const overridden = node !== source && node.over?.some(k => keys.includes(k));
-  return <Row name={label} reset={overridden ? () => void run({ name: 'resetOverrides', args: { id: node.id, keys } }) : undefined}>
+  return <Row name={label} reset={overridden ? () => void editLayers({ name: 'resetOverrides', args: { id: node.id, keys } }) : undefined}>
     {node.type === 'text' ? <TextValue node={node} label={label} /> : <IconValue node={node} label={label} />}
   </Row>;
 }

@@ -120,6 +120,10 @@ it('creates new drafts in the open folder and says what an empty list is', async
   await page.keyboard.press('Enter');
   await expect.poll(title).toBe('Folder is empty');
   await shot(page, 'home-empty-folder');
+  await page.reload(); // an empty folder is still there
+  await page.waitForFunction(() => [...document.querySelectorAll('.folders button')].some(el => el.textContent?.includes('Launch')));
+  await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.folders button')].find(el => el.textContent?.includes('Launch'))!.click());
+  await expect.poll(title).toBe('Folder is empty');
   await page.click('.home-empty .button-chip'); // New draft
   await expect.poll(async () => (await app.files.list()).flatMap(f => f.parent ? [[f.parent, f.name]] : [])).toEqual([['Launch', 'Untitled 2']]);
   await page.waitForSelector('.dock');
@@ -142,4 +146,73 @@ it('shows Review / Edit as 64 x 28 segments in the Draft dock and keeps the arro
   await page.waitForSelector(`${mode} [data-value="agent"][aria-checked="true"]:focus`);
   await shot(page, 'dock-agent-focus', await clip());
   await page.close();
+}, 60_000);
+
+it('says what a file action did, undoes an archive and explains an archived file', async () => {
+  await app.files.create('Message check');
+  const page = await open(1200, 760, { layout: 'list', view: 'all' });
+  const status = () => page.$eval('.home-message-slot[role="status"]', el => el.querySelector('.home-message:not([inert]) .home-message-text')?.textContent ?? '');
+  const archived = async () => (await app.files.list()).find(file => file.name === 'Message check')!.archived;
+  await page.waitForSelector('[aria-label="Message check options"]');
+  expect(await status()).toBe('');
+  await page.click('[aria-label="Message check options"]');
+  await page.click('.menu ::-p-text(Move to archive)');
+  await expect.poll(status).toBe('Archived “Message check”');
+  expect(await archived()).toBe(true);
+  await page.click('.sidebar-rows .row:nth-child(3)');
+  await page.click('.list-open[aria-label="Message check"]');
+  await expect.poll(status).toBe('Restore “Message check” to open it');
+  await page.click('.home-message-action');
+  await expect.poll(status).toBe('Restored “Message check”');
+  expect(await archived()).toBe(false);
+  await page.click('.sidebar-rows .row:nth-child(2)');
+  await page.click('[aria-label="Message check options"]');
+  await page.click('.menu ::-p-text(Move to archive)');
+  await expect.poll(status).toBe('Archived “Message check”');
+  await page.click('.home-message:not([inert]) .home-message-action'); // Undo
+  await expect.poll(archived).toBe(false);
+  await page.close();
+}, 60_000);
+
+it('makes one file from repeated clicks, names it apart from drafts and Code, and clears a search', async () => {
+  const page = await open(1200, 760, { layout: 'list', view: 'all' });
+  const names = async () => (await app.files.list()).map(file => file.name);
+  const before = await names();
+  await page.click('.home-actions .button-primary');
+  await page.waitForSelector('.menu');
+  await page.evaluate(() => { const row = [...document.querySelectorAll<HTMLElement>('.menu-row')].find(item => item.textContent!.startsWith('New React project'))!; row.click(); row.click(); row.click(); });
+  await page.waitForSelector('.tab');
+  await page.$eval('.tab-home', home => (home as HTMLElement).click()); // the new project's trust dialog covers the bar
+  await page.waitForSelector('.list-kind');
+  const made = (await names()).filter(name => !before.includes(name));
+  expect(made).toHaveLength(1);
+  // The Code row's name starts where the drafts' names do.
+  expect(new Set(await page.$$eval('.list-row .item-name', items => items.map(item => Math.round(item.getBoundingClientRect().left)))).size).toBe(1);
+  await page.type('[aria-label="Search files"]', 'zzz');
+  await page.click('[aria-label="Clear search"]');
+  expect(await page.$eval('[aria-label="Search files"]', input => [(input as HTMLInputElement).value, input === document.activeElement])).toEqual(['', true]);
+  await page.close();
+}, 60_000);
+
+it('goes back a step in onboarding and keeps focus in the step', async () => {
+  const page = await open(900, 600, { onboarded: false }, { ready: '.onb-next' });
+  const heading = () => page.$eval('.onb-copy h1', el => el.textContent);
+  expect(await page.$('.onb-back')).toBeNull();
+  await page.click('.onb-next');
+  await expect.poll(heading).toBe('Bring your agent');
+  await page.click('.onb-back');
+  await expect.poll(heading).toBe('Your agents can design now');
+  expect(await page.evaluate(() => !!document.activeElement?.closest('.onb-stage'))).toBe(true);
+  await page.close();
+}, 60_000);
+
+it('gives file tabs room for their names, then shrinks them before the bar scrolls', async () => {
+  const tabs = (await Promise.all(Array.from({ length: 12 }, (_, n) => app.files.create(`Tab ${n}`)))).map(info => info.file);
+  const widths = (page: Page) => page.$$eval('.tab', items => [...new Set(items.map(item => Math.round(item.getBoundingClientRect().width)))]);
+  const wide = await open(1440, 900, { tabs: tabs.slice(0, 2) }, { ready: '.tab' });
+  expect(await widths(wide)).toEqual([240]);
+  await wide.close();
+  const narrow = await open(900, 600, { tabs }, { ready: '.tab-scroll-btn.is-right' });
+  expect(await widths(narrow)).toEqual([160]);
+  await narrow.close();
 }, 60_000);

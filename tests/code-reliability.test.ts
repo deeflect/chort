@@ -91,7 +91,7 @@ async function installMockVite(dir: string) {
     "    async reloadModule(mod) { reloaded.push(mod.id); },",
     "    middlewares: { use(fn) { fns.push(fn); } },",
     "    watcher: { on(_ev, fn) { watchFns.push(fn); } },",
-    "    ws: { on() {} },",
+    "    ws: { on() {}, send() {} },",
     "    transformIndexHtml: async (_u, h) => { if (h.includes('/__mount/')) throw Error('Cannot pre-transform a middleware URL as a file'); return h; },",
     "    listen: () => new Promise(r => httpServer.listen(0, '127.0.0.1', r)),",
     "    close: () => new Promise(r => httpServer.close(() => r())),",

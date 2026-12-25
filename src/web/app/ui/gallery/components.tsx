@@ -7,6 +7,8 @@ import { Glyph } from '../glyph/Glyph.tsx';
 import { ResizeHandle } from '../PanelResize.tsx';
 import { ReportDialog } from '../report/ReportDialog.tsx';
 import { Command, CopyButton, Group as SetGroup, Line } from '../settings/parts.tsx';
+import { TelemetryDetailsButton } from '../TelemetryDetails.tsx';
+import { TelemetryNotice } from '../TelemetryNotice.tsx';
 import { Cell, Floating, Group, noop } from './parts.tsx';
 import '../settings/settings.css';
 
@@ -17,6 +19,12 @@ export const AgentMenus = () => <Group title="Agent menu"><Floating>{anchor => <
 export const ReportBug = () => <ReportDialog send={() => new Promise(() => {})} onClose={noop} />;
 
 export const ConnectionNotice = () => <ErrorNotice />;
+
+export const TelemetryDetails = () => <Group title="Telemetry details">
+  <Cell label="trigger"><TelemetryDetailsButton /></Cell>
+</Group>;
+
+export const PrivacyNotice = () => <TelemetryNotice active />;
 
 export const ControlRails = () => <Group title="Control rail"><Cell label="buttons, divider, value">
   <ControlRail label="Zoom"><IconButton icon={Minus} label="Zoom out" /><ControlRailValue aria-label="Zoom 100%">100%</ControlRailValue><IconButton icon={Plus} label="Zoom in" /><ControlRailDivider /><ControlRailValue>Fit</ControlRailValue></ControlRail>

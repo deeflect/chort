@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { lstat, mkdtemp, mkdir, readFile, rm, symlink } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEvents } from '../src/core/events.ts';
@@ -112,7 +112,6 @@ test('folder move flushes loaded documents and rolls back loaded keys on a later
 
 test('listResources omits asset-only folders while keeping empty folders and bundle folders', async () => {
   const { root, files } = await setup();
-  const { writeFile } = await import('node:fs/promises');
   await files.createFolder('Empty');
   await files.createFolder('Project');
   await files.create('App', undefined, 'Project');
@@ -123,4 +122,28 @@ test('listResources omits asset-only folders while keeping empty folders and bun
   await writeFile(join(root, 'brand-assets/logo.svg'), '<svg/>');
   const ids = (await files.listResources()).map(item => item.id).sort();
   expect(ids).toEqual(['Empty', 'Project', 'Project/App.chort']);
+  expect((await files.listFolders()).map(item => ({ id: item.id, parentId: item.parentId, archived: item.archived }))).toEqual([
+    { id: 'Empty', parentId: null, archived: false },
+    { id: 'Project', parentId: null, archived: false },
+  ]);
+});
+
+test('removeFolder deletes only an empty folder and refuses everything else', async () => {
+  const { root, files } = await setup();
+  for (const name of ['Empty', 'Finder', 'Notes', 'Hidden', 'Parent', 'archive/Old']) await mkdir(join(root, name), { recursive: true });
+  await files.createFolder('Child', 'Parent');
+  await files.create('App', undefined, 'Parent');
+  await writeFile(join(root, 'Finder/.DS_Store'), '');
+  await writeFile(join(root, 'Notes/readme.txt'), 'mine');
+  await writeFile(join(root, 'Hidden/.keep'), '');
+  const outside = await mkdtemp(join(tmpdir(), 'chort-outside-')); roots.push(outside);
+  await symlink(outside, join(root, 'Link'));
+  const before = await readdir(root, { recursive: true });
+  for (const id of ['Notes', 'Hidden', 'Parent']) await expect(files.removeFolder(id)).rejects.toThrow('is not empty');
+  for (const id of ['archive', 'archive/Old', 'Parent/App.chort', 'Link', '..', '../x', '', '.', '/', '.chort', 'Missing']) await expect(files.removeFolder(id), id).rejects.toThrow();
+  expect(await readdir(root, { recursive: true })).toEqual(before);
+  expect(await lstat(outside)).toBeTruthy();
+  for (const id of ['Empty', 'Finder', 'Parent/Child']) await files.removeFolder(id);
+  expect((await files.listFolders()).map(folder => folder.id)).not.toEqual(expect.arrayContaining(['Empty']));
+  await expect(lstat(join(root, 'Finder'))).rejects.toThrow();
 });

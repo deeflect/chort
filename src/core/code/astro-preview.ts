@@ -45,6 +45,55 @@ export function attributeAstro(file: string, code: string, parse: Parse, scripts
   return output.toString();
 }
 
+// Serialized into the static page. A save patches the page on screen, so nothing goes blank while the new one loads.
+// Keep this function self-contained.
+function refreshPage(hot: { on: (event: string, fn: () => void) => void; send: (event: string, data: object) => void }, first: number) {
+  const own = (node: Node) => node.nodeName === 'SCRIPT' || node instanceof Element && node.hasAttribute('data-chort-bridge');
+  const isSheet = (node: Node): node is HTMLLinkElement => node instanceof HTMLLinkElement && node.relList.contains('stylesheet');
+  const patch = (from: Element, to: Element) => {
+    for (const { name } of [...from.attributes]) if (!to.hasAttribute(name) && !name.startsWith('data-chort-')) from.removeAttribute(name);
+    for (const { name, value } of to.attributes) if (from.getAttribute(name) !== value) from.setAttribute(name, value);
+    const skip = (node: Node) => own(node) || isSheet(node);
+    const old = [...from.childNodes].filter(node => !skip(node)), next = [...to.childNodes].filter(node => !skip(node));
+    const end = old.at(-1)?.nextSibling ?? from.firstChild;
+    next.forEach((node, i) => {
+      const was = old[i];
+      if (!was) from.insertBefore(document.importNode(node, true), old.length ? end : null);
+      else if (was.nodeName !== node.nodeName) was.replaceWith(document.importNode(node, true));
+      else if (was instanceof Element) patch(was, node as Element);
+      else if (was.nodeValue !== node.nodeValue) was.nodeValue = node.nodeValue;
+    });
+    for (const node of old.slice(next.length)) node.remove();
+  };
+  let running = false, again = false;
+  const refresh = async () => {
+    if (running) { again = true; return; }
+    running = true;
+    try {
+      do {
+        again = false;
+        const response = await fetch(location.href).catch(() => null);
+        if (!response?.ok) continue; // half-written source: keep the last good page until the next save
+        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+        // New stylesheets load beside the old ones, which leave only once their replacements are in.
+        const before = [...document.querySelectorAll('link')].filter(isSheet), loading: Promise<unknown>[] = [];
+        for (const link of [...page.querySelectorAll('link')].filter(node => node.relList.contains('stylesheet'))) {
+          const fresh = document.importNode(link), url = new URL(link.getAttribute('href') ?? '', location.href);
+          url.searchParams.set('t', String(Date.now())); fresh.href = url.href;
+          loading.push(new Promise(done => { fresh.onload = fresh.onerror = done; }));
+          document.head.append(fresh);
+        }
+        await Promise.all(loading);
+        patch(document.head, page.head); patch(document.body, page.body);
+        for (const link of before) link.remove();
+        hot.send('chort:mounted', { revision: Number(response.headers.get('X-Chort-Revision')) });
+      } while (again);
+    } finally { running = false; }
+  };
+  hot.on('chort:reload', () => { void refresh(); });
+  hot.send('chort:mounted', { revision: first });
+}
+
 // One middleware-only module graph per trusted runner. Re-render for every request
 // so a new mount, state or viewport never reuses another frame's HTML.
 export function createAstroPreview(options: Preview) {
@@ -98,7 +147,7 @@ export function createAstroPreview(options: Preview) {
     const script = '<script>(' + boardBridge.toString() + ')(' + JSON.stringify(parent) + ',' + JSON.stringify(mount) +
       ');document.documentElement.dataset.chortReady="true";</script>' +
       '<script type="module">import {createHotContext} from "/@vite/client";' +
-      'const hot=createHotContext(location.pathname);hot.on("chort:astro-reload",()=>location.reload());hot.send("chort:mounted",{revision:' + revision + '});</script>';
+      'const hot=createHotContext(location.pathname);(' + refreshPage.toString() + ')(hot,' + revision + ');</script>';
     return /<\/body>/i.test(html) ? html.replace(/<\/body>/i, () => script + '</body>') : html + script;
   }
   async function checkFile(path: string) {

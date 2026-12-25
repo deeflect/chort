@@ -108,3 +108,150 @@ export function measureContent(renderer: Renderer, id: string, axes: 'height' | 
     el.style.maxHeight = saved.maxHeight;
   }
 }
+
+type Pad = { l: number; t: number; r: number; b: number };
+const ZERO_PAD: Pad = { l: 0, t: 0, r: 0, b: 0 };
+const MAX_SPILL = 2048;
+
+function stripParens(value: string): string {
+  let out = '', depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (depth === 0) out += ch;
+  }
+  return out;
+}
+
+function splitTopLevel(value: string): string[] {
+  const parts: string[] = [];
+  let start = 0, depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) { parts.push(value.slice(start, i)); start = i + 1; }
+  }
+  parts.push(value.slice(start));
+  return parts;
+}
+
+function pxValues(value: string): number[] {
+  return [...stripParens(value).matchAll(/-?\d+(?:\.\d+)?px\b/gi)].map(m => parseFloat(m[0]));
+}
+
+function shadowPad(value: string): Pad {
+  if (!value || value === 'none') return ZERO_PAD;
+  let l = 0, t = 0, r = 0, b = 0;
+  for (const part of splitTopLevel(value)) {
+    if (/\binset\b/i.test(part)) continue;
+    const [ox = 0, oy = 0, blur = 0, spread = 0] = pxValues(part);
+    const reach = Math.ceil(Math.max(0, blur) * 2) + Math.max(0, spread);
+    l = Math.max(l, Math.ceil(Math.max(0, reach - ox)));
+    r = Math.max(r, Math.ceil(Math.max(0, reach + ox)));
+    t = Math.max(t, Math.ceil(Math.max(0, reach - oy)));
+    b = Math.max(b, Math.ceil(Math.max(0, reach + oy)));
+  }
+  return { l, t, r, b };
+}
+
+function filterPad(value: string): Pad {
+  if (!value || value === 'none') return ZERO_PAD;
+  let l = 0, t = 0, r = 0, b = 0;
+  for (let i = 0; i < value.length; i++) {
+    const m = /([a-z-]+)\(/iy;
+    m.lastIndex = i;
+    const match = m.exec(value);
+    if (!match) continue;
+    const name = match[1].toLowerCase();
+    let depth = 1, j = m.lastIndex;
+    while (j < value.length && depth > 0) {
+      if (value[j] === '(') depth++;
+      else if (value[j] === ')') depth--;
+      j++;
+    }
+    const args = value.slice(m.lastIndex, j - 1);
+    i = j - 1;
+    if (name === 'blur') {
+      const px = parseFloat(args) || 0;
+      const reach = Math.ceil(Math.max(0, px) * 3.5);
+      l += reach; t += reach; r += reach; b += reach;
+    } else if (name === 'drop-shadow') {
+      const [ox = 0, oy = 0, blur = 0] = pxValues(args);
+      const reach = Math.ceil(Math.max(0, blur) * 3.5);
+      l += Math.ceil(Math.max(0, reach - ox));
+      r += Math.ceil(Math.max(0, reach + ox));
+      t += Math.ceil(Math.max(0, reach - oy));
+      b += Math.ceil(Math.max(0, reach + oy));
+    }
+  }
+  return { l, t, r, b };
+}
+
+function transformScale(value: string): number {
+  if (!value || value === 'none') return 1;
+  try {
+    const m = new DOMMatrix(value);
+    const scale = Math.max(1, Math.hypot(m.a, m.b), Math.hypot(m.c, m.d));
+    return Number.isFinite(scale) ? Math.min(scale, 16) : 1;
+  } catch { return 1; }
+}
+
+// Conservative upper bound of painted overflow outside an unclipped board; trimmed to real pixels by the caller.
+export function paintBounds(renderer: Renderer, id: string): Box | null {
+  const el = renderer.element(id);
+  if (!el) return null;
+  const root = el.getBoundingClientRect();
+  if (root.width <= 0 || root.height <= 0) return null;
+  const rootStyle = getComputedStyle(el);
+  const spillX = rootStyle.overflowX === 'visible';
+  const spillY = rootStyle.overflowY === 'visible';
+  if (!spillX && !spillY) return null;
+
+  let minX = root.x, minY = root.y, maxX = root.x + root.width, maxY = root.y + root.height;
+  const walk = (node: Element, clip: Pad, inheritedFilter: Pad) => {
+    const s = getComputedStyle(node);
+    if (s.display === 'none' || parseFloat(s.opacity) === 0) return;
+    const r = node.getBoundingClientRect();
+    const scale = transformScale(s.transform);
+    const bs = shadowPad(s.boxShadow), ts = shadowPad(s.textShadow), fl = filterPad(s.filter);
+    const out = s.outlineStyle !== 'none' ? (parseFloat(s.outlineWidth) || 0) + Math.max(0, parseFloat(s.outlineOffset) || 0) : 0;
+    const flL = Math.ceil(fl.l * scale), flT = Math.ceil(fl.t * scale), flR = Math.ceil(fl.r * scale), flB = Math.ceil(fl.b * scale);
+    const padL = Math.ceil(Math.max(bs.l, ts.l, out) * scale) + flL + inheritedFilter.l;
+    const padT = Math.ceil(Math.max(bs.t, ts.t, out) * scale) + flT + inheritedFilter.t;
+    const padR = Math.ceil(Math.max(bs.r, ts.r, out) * scale) + flR + inheritedFilter.r;
+    const padB = Math.ceil(Math.max(bs.b, ts.b, out) * scale) + flB + inheritedFilter.b;
+    const contentR = node instanceof HTMLElement && s.overflowX === 'visible' ? Math.max(r.right, r.left + node.scrollWidth) : r.right;
+    const contentB = node instanceof HTMLElement && s.overflowY === 'visible' ? Math.max(r.bottom, r.top + node.scrollHeight) : r.bottom;
+    if (s.visibility !== 'hidden' && (r.width > 0 || r.height > 0 || contentR > r.left || contentB > r.top || padL || padT || padR || padB)) {
+      const cl = Math.max(clip.l, r.left - padL);
+      const ct = Math.max(clip.t, r.top - padT);
+      const cr = Math.min(clip.r, contentR + padR);
+      const cb = Math.min(clip.b, contentB + padB);
+      if (cr > cl && cb > ct) {
+        if (spillX) { minX = Math.min(minX, cl); maxX = Math.max(maxX, cr); }
+        if (spillY) { minY = Math.min(minY, ct); maxY = Math.max(maxY, cb); }
+      }
+    }
+    const nextClip: Pad = node === el ? clip : {
+      l: s.overflowX !== 'visible' ? Math.max(clip.l, r.left) : clip.l,
+      t: s.overflowY !== 'visible' ? Math.max(clip.t, r.top) : clip.t,
+      r: s.overflowX !== 'visible' ? Math.min(clip.r, r.right) : clip.r,
+      b: s.overflowY !== 'visible' ? Math.min(clip.b, r.bottom) : clip.b,
+    };
+    const nextFilter: Pad = { l: inheritedFilter.l + flL, t: inheritedFilter.t + flT, r: inheritedFilter.r + flR, b: inheritedFilter.b + flB };
+    for (const child of node.children) {
+      if (child.localName === 'canvas' && child.getAttribute('aria-hidden') === 'true') continue;
+      walk(child, nextClip, nextFilter);
+    }
+  };
+  walk(el, { l: -Infinity, t: -Infinity, r: Infinity, b: Infinity }, ZERO_PAD);
+
+  const padL = spillX ? Math.min(MAX_SPILL, Math.ceil(Math.max(0, root.x - minX))) : 0;
+  const padT = spillY ? Math.min(MAX_SPILL, Math.ceil(Math.max(0, root.y - minY))) : 0;
+  const padR = spillX ? Math.min(MAX_SPILL, Math.ceil(Math.max(0, maxX - (root.x + root.width)))) : 0;
+  const padB = spillY ? Math.min(MAX_SPILL, Math.ceil(Math.max(0, maxY - (root.y + root.height)))) : 0;
+  if (!padL && !padT && !padR && !padB) return null;
+  return { x: root.x - padL, y: root.y - padT, width: root.width + padL + padR, height: root.height + padT + padB };
+}

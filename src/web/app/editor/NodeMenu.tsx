@@ -11,6 +11,7 @@ import { Menu, type MenuItem } from '../ui/Menu.tsx';
 import { componentItems } from './Components.tsx';
 import { handoffMenu, handoffReach, implementedLayer } from './handoff.ts';
 import { icon } from './Layers.tsx';
+import { pasteInto } from './place.ts';
 import { childrenOf, copyableStyles, createdRoots, pageItems, groupPlan, isHidden, isLocked, pasteStylesUpdate, pasteTarget, replaceOps, roundPlacement, styleObject, ungroupPlan, zOrder, type ZOrder } from './logic.ts';
 import { apply } from './right/styles/context.ts';
 import { FLEX } from './right/styles/Layout.tsx';
@@ -72,10 +73,16 @@ export const canPaste = () => !!copied().length || !!restorable().length;
 export const isCopied = (mark: { file: string; ids: string[] }) => mark.file === client.current && clipboard.get(mark.file)?.ids.join() === mark.ids.join() && canPaste();
 // Selects the top-level nodes a paste created.
 export const created = (ids: string[] | null) => { const doc = current(); if (doc && ids?.length) select(createdRoots(doc, ids)); };
-export function paste() {
-  const ids = copied(), list = items(), doc = current();
+// Layers copied in another file, whose board was not itself the copy.
+export const copiedLayers = (mark: { file: string; ids: string[] }) => {
+  const from = client.documents.get(mark.file)?.doc, held = clipboard.get(mark.file);
+  return !!from && !!held && held.ids.join() === mark.ids.join() && held.trees.length > 0 && held.trees.every(item => !from.pages[item.parent]);
+};
+export function paste(selection: string[] = []) {
+  const ids = copied(), copies = items(), doc = current(), into = doc && pasteInto(doc, selection, copies, ids);
+  const list = into ? copies.map(item => ({ ...item, parent: into })) : copies;
   // Duplicate keeps lock and exports (insertNodes does not take them); used when no placement needs rounding.
-  if (ids.length && doc && ids.every(id => roundPlacement(doc.nodes[id].styles).every(([, value], i) => value === doc.nodes[id].styles[i][1]))) return duplicate(ids);
+  if (!into && ids.length && doc && ids.every(id => roundPlacement(doc.nodes[id].styles).every(([, value], i) => value === doc.nodes[id].styles[i][1]))) return duplicate(ids);
   const parents = [...new Set(list.map(item => item.parent))];
   const inserts: Operation[] = parents.map(parent => ({ name: 'insertNodes', args: { parent, nodes: list.filter(item => item.parent === parent).map(item => item.node) } }));
   if (inserts.length) void run(inserts.length === 1 ? inserts[0] : { name: 'batch', args: { operations: inserts } }).then(created);
@@ -201,7 +208,7 @@ function archiveItems(doc: Doc | undefined, ids: string[]): MenuItem[] {
   const pages = doc && ids.length ? ids.map(id => doc.nodes[id]?.type === 'frame' ? doc.pages[doc.nodes[id].parent] : undefined) : [];
   if (!doc || !pages.length || pages.some(page => !page)) return [];
   const move = (page: string) => () => { void run({ name: 'moveToPage', args: { ids, page } }); select([]); };
-  if (pages.every(page => !page!.archive)) return [{ label: 'Archive', icon: Archive, onSelect: move('archive') }, 'separator'];
+  if (pages.every(page => !page!.archive)) return [{ label: 'Move to archive', icon: Archive, onSelect: move('archive') }, 'separator'];
   if (!pages.every(page => page!.archive)) return [];
   const normal = pageItems(doc).flatMap(item => item.kind === 'page' && !item.page.archive ? [item.page] : []);
   if (normal.length === 1) return [{ label: 'Restore', icon: ArchiveRestore, onSelect: move(normal[0].id) }, 'separator'];

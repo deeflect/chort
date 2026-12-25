@@ -34,12 +34,12 @@ import { setFillTokens } from '../../inspect/fill.ts';
 import { durationMs } from '../ui/motion.ts';
 import { clearDots } from './live.ts';
 import { liveTurns } from '../logic.ts';
-import { childrenOf, DEFAULT_PREFS, openCount, pageOfNode, panIntoView, readPrefs, touchedWithin, type Prefs } from './logic.ts';
+import { childrenOf, DEFAULT_PREFS, isLocked, openCount, pageOfNode, panIntoView, readPrefs, touchedWithin, type Prefs } from './logic.ts';
 
 export type Tool = 'select' | 'hand' | 'frame' | 'rect' | 'pen' | 'text' | 'comment';
 export type Tab = 'styles' | 'comments' | 'history';
 export type Draft = { nodeId: string; offset: { x: number; y: number }; region?: CommentRegion; sizing?: boolean; text?: string; files?: Attachment[]; seq?: number };
-type View = { page: string | null; selection: string[]; removing: Set<string>; tool: Tool; reviewTool: 'select' | 'hand' | 'comment'; thread: string | null; drafts: Record<string, Draft>; replies: Record<string, Reply> };
+type View = { page: string | null; selection: string[]; past: string[][]; removing: Set<string>; tool: Tool; reviewTool: 'select' | 'hand' | 'comment'; thread: string | null; drafts: Record<string, Draft>; replies: Record<string, Reply> };
 export type Reply = { text: string; files: Attachment[] };
 
 const views = new Map<string, View>();
@@ -52,11 +52,12 @@ const emit = () => { version++; listeners.forEach(listener => listener()); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); };
 export const getEditorVersion = () => version;
 // A refused undo / redo / undoTurn answers with its type as the result id (core/socket.ts); it shows in the message pill, without its Undo.
+client.socket.onStatus(connected => { if (connected && /^Connection (unavailable|lost|closed)/.test(error)) { error = ''; emit(); } });
 client.socket.onMessage(reply => { const file = active(); if (reply.type === 'result' && !reply.ok && ['undo', 'redo', 'undoTurn'].includes(reply.id) && file) { message = { text: reply.error ?? 'Operation failed', ids: [], undo: false, file }; emit(); } });
 
 function view(file: string): View {
   let state = views.get(file);
-  if (!state) views.set(file, state = { page: null, selection: [], removing: new Set(), tool: 'select', reviewTool: 'select', thread: null, drafts: {}, replies: {} });
+  if (!state) views.set(file, state = { page: null, selection: [], past: [], removing: new Set(), tool: 'select', reviewTool: 'select', thread: null, drafts: {}, replies: {} });
   return state;
 }
 const active = () => getUi().active;
@@ -95,11 +96,20 @@ export function select(ids: string[]): void {
   const cleared = clearDots(state?.turn, state?.turn ? touchedWithin(state.doc, state.turn.touched, ids) : ids);
   if (editing && !(ids.length && state && ids.every(id => mainAt(state.doc.nodes, id)?.id === editing!.main))) { editing = null; syncEditing(); emit(); }
   if (ids.length === own.selection.length && ids.every((id, index) => own.selection[index] === id)) { if (cleared) emit(); return; }
+  if (own.selection.length) own.past = [...own.past.slice(-19), own.selection];
   own.selection = ids;
   error = '';
   client.socket.select(file, ids);
   emit();
 }
+
+// An undo that removes everything selected (a duplicate, a group) goes back to the last selection that is still there.
+client.onCommit(({ file, label }) => {
+  const doc = client.documents.get(file)?.doc, own = view(file);
+  if (file !== active() || !doc || !label.startsWith('Undo ') || !own.selection.length || own.selection.some(id => doc.nodes[id])) return;
+  const back = own.past.filter(ids => ids.every(id => doc.nodes[id])).at(-1);
+  if (back) select(back);
+});
 
 export function setTool(tool: Tool): void {
   const { active: file, manualEditing } = getUi();
@@ -117,6 +127,7 @@ export function setPage(page: string): void {
   const own = view(file);
   own.page = page;
   own.selection = [];
+  own.past = [];
   if (own.thread && (!doc || pageOfNode(doc, doc.comments[own.thread]?.nodeId ?? '') !== page)) own.thread = null;
   editing = null;
   syncEditing();
@@ -326,6 +337,7 @@ export function boardRects(doc: Doc, page: string): (LayoutRect & { id: string; 
 }
 
 // A failed action outside run (an import, an upload): the same footer message.
+export const lastError = () => error;
 export function fail(message: string): void { error = message; emit(); }
 
 // The message pill for the person's own op that detached instances or dropped changes; it stays until closed, replaced, or the person's next operation or undo.
@@ -357,7 +369,9 @@ export async function removeLayers(ids: string[], target = active()): Promise<vo
   const state = target && client.documents.get(target);
   if (!target || !state) return;
   const own = view(target);
-  const removing = ids.filter(id => !own.removing.has(id));
+  const free = ids.filter(id => !isLocked(state.doc, id));
+  if (free.length < ids.length) flash(free.length ? 'Locked layers were kept' : 'Unlock the layer to delete it');
+  const removing = free.filter(id => !own.removing.has(id));
   if (!removing.length) return;
   for (const id of removing) own.removing.add(id);
   try {

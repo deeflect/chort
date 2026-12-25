@@ -13,7 +13,7 @@ it('relays DOM outlines, literal vs dynamic double-clicks and repeated-instance 
     if (req.url?.startsWith('/code-frame?')) res.end('<body><script>(' + mountFrame.toString() + ')()</script>');
     else if (req.url?.startsWith('/__board/test'))
       res.end(
-        '<style>:root{--ink:#123456}body{color:var(--ink)}p:last-child{color:#123456}</style><body><main data-chort-src="Test.tsx:1:1"><p data-chort-literal="' +
+        '<style>:root{--ink:#123456}body{color:var(--ink)}p:last-child{color:#123456}</style><script>document.documentElement.dataset.chortReady="true"</script><body><main data-chort-src="Test.tsx:1:1"><p data-chort-literal="' +
           hash +
           '" data-chort-src="Test.tsx:2:1">Static</p><p data-chort-src="Test.tsx:3:1">Dynamic</p></main><script>(' +
           boardBridge.toString() +
@@ -333,7 +333,7 @@ it('stays quiet on an idle selection, reports a page that never rests, holds h-s
     const base = 'http://' + req.headers.host, url = new URL(req.url!, base), path = url.pathname;
     res.setHeader('content-type', 'text/html');
     if (path === '/code-frame') res.end('<body style="margin:0"><script>(' + mountFrame.toString() + ')()</script>');
-    else if (pages[path]) res.end(pages[path] + '<script>(' + boardBridge.toString() + ')(' + JSON.stringify(base) + ',' + JSON.stringify(url.searchParams.get('mountId') || 'board') + ')</script>');
+    else if (pages[path]) res.end(pages[path] + '<script>document.documentElement.dataset.chortReady="true";(' + boardBridge.toString() + ')(' + JSON.stringify(base) + ',' + JSON.stringify(url.searchParams.get('mountId') || 'board') + ')</script>');
     else res.end('<body><script>window.messages=[];addEventListener("message",e=>messages.push(e.data))</script><iframe style="border:0;width:400px;height:200px" src="/code-frame?file=T.chort-code&mountId=board&url=' +
       encodeURIComponent(base + '/' + path.slice(1).replace('-', '/')) + '"></iframe>');
   });

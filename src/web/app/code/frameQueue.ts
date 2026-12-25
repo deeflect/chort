@@ -3,7 +3,7 @@ import type { CodeArea, FramePick, FrameRect, OutlineNode } from '../../../share
 import type { Position } from './model.ts';
 
 export type FrameEvent = { mountId: string } & (
-  | { type: 'ready' | 'leave' | 'deselect' | 'escape' }
+  | { type: 'ready' | 'painted' | 'settled' | 'leave' | 'deselect' | 'escape' }
   | { type: 'metrics'; scrollWidth: number; scrollHeight: number; frame: number }
   | ({ type: 'hover' | 'selection' | 'inspect' } & FramePick)
   | ({ type: 'dblclick'; editable: boolean; text: string; hash: string } & FramePick)
@@ -188,6 +188,10 @@ export class SyncCache {
 
 export type FrameMetric = { scrollWidth: number; scrollHeight: number };
 
+// A drawn page can show. One with a picture over it waits until its late parts are in too.
+const SETTLED = ':settled';
+export const isRevealed = (ready: ReadonlySet<string>, mountId: string, pictured: boolean) => ready.has(pictured ? mountId + SETTLED : mountId);
+
 // Batches iframe metrics and ready mountIds into one render per animation frame during System load bursts.
 export function useFrameUpdates() {
   const [metrics, setMetrics] = useState<Record<string, FrameMetric>>({});
@@ -256,5 +260,27 @@ export function useFrameUpdates() {
 
   useEffect(() => () => { if (raf.current) cancelAnimationFrame(raf.current); }, []);
 
-  return { metrics, readyMounts, queueMetric, clearMetric, setMountReady };
+  const drawn = useRef(new WeakMap<HTMLIFrameElement, string>()), whole = useRef(new WeakSet<HTMLIFrameElement>());
+  const early = useRef(new WeakMap<HTMLIFrameElement, MessageEvent<FrameEvent>>());
+  const revealFrame = useCallback((el: HTMLIFrameElement, mountId: string) => {
+    if (drawn.current.get(el) === mountId) setMountReady(mountId, true);
+    if (whole.current.has(el)) setMountReady(mountId + SETTLED, true);
+  }, [setMountReady]);
+  const hideFrame = useCallback((mountId: string) => {
+    setMountReady(mountId, false);
+    setMountReady(mountId + SETTLED, false);
+  }, [setMountReady]);
+  // True when the message is dealt with. A picture also holds the board's height until the page under it is whole.
+  const holdFrame = (el: HTMLIFrameElement, event: MessageEvent<FrameEvent>, pictured: boolean, receive: (event: MessageEvent<FrameEvent>) => void) => {
+    const { type, mountId } = event.data;
+    if (type === 'metrics' && pictured && !whole.current.has(el)) { early.current.set(el, event); return true; }
+    if (type !== 'painted' && type !== 'settled') return false;
+    if (type === 'painted') drawn.current.set(el, mountId); else whole.current.add(el);
+    revealFrame(el, mountId);
+    const held = type === 'settled' && early.current.get(el);
+    if (held) receive(held);
+    return true;
+  };
+
+  return { metrics, readyMounts, queueMetric, clearMetric, revealFrame, hideFrame, holdFrame };
 }

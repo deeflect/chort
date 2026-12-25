@@ -1,6 +1,6 @@
-// Developer notes in the General tab: one selected layer's or board's note near the top, and Brief & notes when nothing is selected
+// Developer notes in the Inspect tab: one selected layer's or board's note near the top, and Brief & notes when nothing is selected
 // (file brief, page note, then the page's noted boards and layers, which jump to the layer). Notes are plain text, never HTML.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronRight, Code2, Ellipsis, MessageCircle, StickyNote } from 'lucide-react';
 import { NOTE_MAX } from '../../../../shared/config.ts';
 import type { Operation } from '../../../../shared/ops.ts';
@@ -12,8 +12,9 @@ import { Field, IconButton, ItemRow, PlainButton, Row, TextArea } from '../../ui
 import { Tooltip } from '../../ui/Tooltip.tsx';
 import { icon } from '../Layers.tsx';
 import { pageNotes } from '../logic.ts';
-import { jumpToNode, run } from '../state.ts';
-import { Section } from './styles/Section.tsx';
+import { jumpToNode } from '../state.ts';
+import { editLayers } from '../editLayers.ts';
+import { Fields, Locked, Section } from './styles/Section.tsx';
 
 // Blur, ⌘Enter and unmount (callers key the field by file, page or node) commit a changed note; Escape reverts the unsaved text.
 function NoteText({ value = '', save, label, placeholder, className = '', autoFocus, onBlur }: {
@@ -26,12 +27,12 @@ function NoteText({ value = '', save, label, placeholder, className = '', autoFo
   const commit = (text: string) => {
     unsaved.current = null;
     if (text === value) return setDraft(null);
-    void run(save(text)).then(() => setDraft(null));
+    void editLayers(save(text)).then(() => setDraft(null));
   };
   useEffect(() => () => {
     if (unsaved.current === null) return;
     const operation = save(unsaved.current);
-    if (file.current === getUi().active) void run(operation);
+    if (file.current === getUi().active) void editLayers(operation);
     else if (file.current) void client.op(file.current, operation).catch(() => {});
   }, []);
   return <TextArea className={`ins-note ${className}`} aria-label={label} maxLength={NOTE_MAX} placeholder={placeholder} autoFocus={autoFocus}
@@ -50,6 +51,7 @@ const noteOf = (id: string) => (text: string): Operation => ({ name: 'setNote', 
 // The selection's name: a click edits it in place; Enter or blur saves, Escape keeps the old name.
 function LayerName({ node }: { node: Node }) {
   const [renaming, setRenaming] = useState(false);
+  if (useContext(Locked)) return <h3 className="ins-title">{node.name}</h3>;
   if (!renaming) return <h3 className="ins-title"><Tooltip label="Rename" keys="F2">
     <PlainButton className="ins-name interactive" aria-label={`Rename ${node.name}`} onClick={() => setRenaming(true)}>{node.name}</PlainButton>
   </Tooltip></h3>;
@@ -62,7 +64,7 @@ function LayerName({ node }: { node: Node }) {
     onBlur={event => {
       const name = event.currentTarget.value.trim();
       setRenaming(false);
-      if (name && name !== node.name) void run({ name: 'renameNodes', args: { ids: [node.id], name } });
+      if (name && name !== node.name) void editLayers({ name: 'renameNodes', args: { ids: [node.id], name } });
     }} />;
 }
 
@@ -92,12 +94,12 @@ export function LayerNote({ doc, node }: { doc: Doc; node: Node }) {
         : { label: 'Create from draft…', icon: Code2, onSelect: () => send('implement') },
       { label: 'Comment on screen…', icon: MessageCircle, onSelect: () => send('suggest') },
     ]} />}
-    <div className="ins-body">
+    <Fields className="ins-body">
       {adding || node.note
         ? <NoteText key={node.id} label={kind} placeholder={NOTE_PLACEHOLDER} value={node.note} save={noteOf(node.id)} autoFocus={adding}
             onBlur={text => { if (!text) setAdding(false); }} />
         : <Row size="small" className="ins-note-add" icon={StickyNote} label="Add note" aria-label={`Add ${kind.toLowerCase()}`} onClick={() => setAdding(true)} />}
-    </div>
+    </Fields>
   </section>;
 }
 

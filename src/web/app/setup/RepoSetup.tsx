@@ -127,8 +127,8 @@ function RepoSetupDialog({ onClose }: { onClose: () => void }) {
               {chooseFolder && <Button icon={FolderOpen} disabled={!!busy} onClick={() => void choose()}>Choose</Button>}
             </div>
             <p className="repo-setup-hint">{setup
-              ? 'This is the folder Chort will link and run. Edit the path to check another one.'
-              : 'Choose an Astro site or a React + Vite app. Chort only reads the folder until you confirm.'}</p>
+              ? 'This is the folder chort will link and run. Edit the path to check another one.'
+              : 'Choose an Astro site or a React + Vite app. chort only reads the folder until you confirm.'}</p>
           </div>
           {setup?.blockers.map(text => <p key={text} className="repo-setup-blocker" role="alert">{text}</p>)}
           {!!setup?.blockers.length && <Button disabled={!!busy} onClick={() => void inspect()}>Check again</Button>}
@@ -143,7 +143,7 @@ function RepoSetupDialog({ onClose }: { onClose: () => void }) {
             <div className="repo-setup-field">
               <span className="repo-setup-label">Shared folders</span>
               <p className="repo-setup-hint">{setup.packages.length
-                ? 'This app imports code from outside its folder. Chort can run it only after you approve these folders.'
+                ? 'This app imports code from outside its folder. chort can run it only after you approve these folders.'
                 : 'This app no longer imports the shared folders you approved. Update its linked projects to remove their access.'}</p>
               <ul className="repo-setup-notes">{setup.packages.map(p => <li key={p.root}>{p.name} <span className="mono">{p.root}</span></li>)}</ul>
               {setup.unapproved && <Button disabled={!!busy} onClick={() => void allowPackages()}>{setup.packages.length ? 'Allow for linked projects' : 'Update linked projects'}</Button>}
@@ -190,7 +190,7 @@ function RepoSetupDialog({ onClose }: { onClose: () => void }) {
                 {native && <Checkbox label="Allow this project to run Astro server code on my Mac during previews" checked={approved} onChange={value => approvePage(value ? pick!.plan : '')} disabled={!!busy} />}
                 {native && setup.project && <>
                   <Checkbox label="Also run this project’s own Astro config and integrations" checked={project} onChange={value => approveProject(value ? pick!.plan : '')} disabled={!!busy || !approved} />
-                  <p className="repo-setup-hint">Off: static markup only. On: Chort starts this site’s Astro dev server on 127.0.0.1, which runs {setup.project.config
+                  <p className="repo-setup-hint">Off: static markup only. On: chort starts this site’s Astro dev server on 127.0.0.1, which runs {setup.project.config
                     ? <span className="mono">{setup.project.config}</span> : 'Astro’s default config'} and every integration and Vite plugin it loads{setup.project.packages.length
                     ? <> (this site lists <span className="mono">{setup.project.packages.join(', ')}</span>)</> : ''} with your account’s full access to files and network. It enables client islands and page scripts, and Astro writes its <span className="mono">.astro</span> cache in the repo.</p>
                 </>}

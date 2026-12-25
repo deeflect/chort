@@ -72,8 +72,8 @@ test.skipIf((process.env.CHORT_PRODUCTION_SMOKE ?? process.env.AIUI_PRODUCTION_S
       await firstRun.click('.onb-next');
       await firstRun.waitForSelector('[aria-label="Step 3 of 3"]');
       const choices = await firstRun.$$eval('.onb-stage button', buttons => buttons.map(b => b.textContent));
-      expect(choices).toEqual(expect.arrayContaining(['New draft', 'Open Astro or React project…', 'New React project']));
-      await firstRun.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('.onb-stage button')].find(b => b.textContent === 'Open Astro or React project…')!.click());
+      expect(choices).toEqual(expect.arrayContaining(['New draft', 'Open Astro or React project… Beta', 'New React project Beta']));
+      await firstRun.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('.onb-stage button')].find(b => b.textContent!.startsWith('Open Astro or React project…'))!.click());
       await firstRun.waitForSelector('.repo-setup input[aria-label="Project folder"]');
       await firstRun.close();
       const tab = await browser.newPage();
@@ -107,7 +107,7 @@ test.skipIf((process.env.CHORT_PRODUCTION_SMOKE ?? process.env.AIUI_PRODUCTION_S
       expect(await draftButton()).toBe(false);
       await tab.click('button[aria-label="Board"]');
       await tab.click('[role="menu"] ::-p-text(Production board)');
-      await tab.waitForSelector('section[aria-label="Check board"]');
+      await tab.waitForSelector('section[aria-label="Check"]');
       expect(await tab.$('section[aria-label="Agent context"]')).toBeNull();
       // Review's Board tools carry no Code actions and no connection setup.
       expect(await tab.$('section[aria-label="Code"], aside .agents')).toBeNull();
@@ -147,9 +147,9 @@ test.skipIf((process.env.CHORT_PRODUCTION_SMOKE ?? process.env.AIUI_PRODUCTION_S
       expect(await tab.$eval('.layer.is-selected .layer-name', el => el.textContent)).toBe(names[1]);
       const before = structuredClone(doc);
       await tab.click('.layer-name[title="Production board"]');
-      const checks = 'section[aria-label="Check board"]';
+      const checks = 'section[aria-label="Check"]';
       await tab.click(checks + ' [role="checkbox"]');
-      await tab.click(checks + ' button[aria-label="Run board checks"]');
+      await tab.click(checks + ' .check-controls button:not([role="checkbox"])');
       await tab.waitForSelector(checks + ' :is([data-rule], [role="alert"], [role="status"])');
       const findings = await tab.$$eval(checks + ' [data-rule]', rows => rows.map(row => ({
         rule: row.getAttribute('data-rule'), label: (row as HTMLElement).innerText,

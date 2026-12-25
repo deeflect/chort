@@ -74,7 +74,8 @@ test.skipIf((process.env.CHORT_PRODUCTION_SMOKE ?? process.env.AIUI_PRODUCTION_S
         return [...new Set(all)].sort();
       }, page);
       const toPage = async (name: string) => {
-        if (await tab.$('button[aria-label="Close panel"]')) await tab.click('button[aria-label="Close panel"]');
+        const close = 'button[aria-label="Close panel"]:not([inert] *)'; // a closed panel fades out as an inert copy
+        if (await tab.$(close)) await tab.click(close);
         await tab.click('button[aria-label="Pages"]');
         await tab.click(`[role="menu"] ::-p-text(${name})`);
         await tab.waitForFunction(text => document.querySelector('button[aria-label="Pages"]')?.getAttribute('aria-description') === text, {}, name);
@@ -106,6 +107,7 @@ test.skipIf((process.env.CHORT_PRODUCTION_SMOKE ?? process.env.AIUI_PRODUCTION_S
 
       // A canvas draft with unsent text hides on Beta and comes back with its text on Alpha.
       const viewport = await tab.$eval('.viewport', el => { const r = el.getBoundingClientRect(); return { x: r.right - 160, y: r.bottom - 160 }; });
+      await tab.keyboard.press('c'); // the Comment tool
       await tab.mouse.click(viewport.x, viewport.y);
       await tab.waitForSelector(composer);
       await tab.type(composer, 'Half written');

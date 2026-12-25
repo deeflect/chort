@@ -31,7 +31,7 @@
   --leading-mono: 16px;
   --leading-ui: 20px;
   --leading-lead: 28px;
-  --opacity-disabled: 40%;
+  --opacity-disabled: 60%;
   --breakpoint-desktop: 1440px;
   --container-row: 28px;
   --container-control: 32px;
@@ -116,7 +116,7 @@
   --dialog-width-lg: 760px;
   --dialog-foot-height: 64px;
   /* Focus ring: one global :focus-visible outline below; --ring-focus is the same ring as a shadow for wrappers that ring through :focus-within. */
-  --ring-color: var(--color-fg-2);
+  --ring-color: #888888; /* 3:1 on both the dark surfaces and the light primary fill */
   --ring-width: 1px;
   --ring-offset: -1px;
   --ring-focus: inset 0 0 0 var(--ring-width) var(--ring-color);

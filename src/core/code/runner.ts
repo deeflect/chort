@@ -16,6 +16,17 @@ import type { LocalPackage } from '../../shared/code.ts';
 // astro: true runs page frontmatter in the static preview. 'project' also runs the project's Astro config and integrations.
 export type ApprovedBundle = { dir: string; stamp: string; astro?: boolean | 'project' };
 export type RunnerOptions = { root: string; rootStamp: string; toolRoot: string; toolStamp: string; packages: LocalPackage[]; bundles: Record<string, ApprovedBundle>; parents: string[] };
+const refreshPath = '/@react-refresh', REFRESHED = /\.[jt]sx?(?:\?.*)?$/;
+// React Fast Refresh, built from the project's own Vite. Without it a saved board still updates, but starts over.
+async function refreshPlugins(internal: typeof import('vite/internal') | undefined): Promise<Plugin[] | undefined> {
+  if (!internal?.reactRefreshWrapperPlugin) return;
+  const file = import.meta.url.endsWith('.ts') ? join(dirname(createRequire(import.meta.url).resolve('@vitejs/plugin-react')), 'refresh-runtime.js') : new URL('./refresh-runtime.js', import.meta.url);
+  const runtime = await readFile(file, 'utf8');
+  return [
+    { name: 'chort-refresh-runtime', enforce: 'pre', resolveId: id => id === refreshPath ? id : undefined, load: id => id === refreshPath ? runtime : undefined },
+    { name: 'chort-refresh', applyToEnvironment: env => env.config.consumer === 'client' && internal.reactRefreshWrapperPlugin({ cwd: process.cwd(), include: [REFRESHED], exclude: [/\/node_modules\//], jsxImportSource: 'react', reactRefreshHost: '' }) as Plugin },
+  ];
+}
 async function run(options: RunnerOptions) {
   const { root, toolRoot, parents, packages } = options;
   const verifyRoot = async () => {
@@ -110,7 +121,10 @@ async function run(options: RunnerOptions) {
               ? manifest.system?.components?.find(c => c.id === match[2])
               : manifest.boards.find(b => b.id === match[2]);
           if (!target) throw Error(isElement ? 'Unknown element' : isComponent ? 'Unknown component' : 'Unknown board');
-          await localFile(root, target.module);
+          await localFile(root, target.module).catch(error => {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw Error(`Missing ${isElement ? 'element' : isComponent ? 'component' : 'board'} module: ${target.module}`);
+            throw error;
+          });
           const parent = url.searchParams.get('parent') ?? parents[0];
           if (!parents.includes(parent)) throw Error('Invalid editor origin');
           const mount = url.searchParams.get('mountId') ?? crypto.randomUUID();
@@ -122,8 +136,11 @@ async function run(options: RunnerOptions) {
             if (req.method !== 'GET' || !['board', 'element', 'component'].includes(match[1]) || target.export !== 'default') throw Error('Expected a static Astro board');
             astro ??= createAstroPreview({ root, vite, projectImport, verifyRoot, forceStates });
             res.setHeader('Content-Security-Policy', "frame-ancestors "+parents.join(' '));
-            const html = await astro.render(target.module, parent, mount, revision, match[1] as 'board' | 'element' | 'component', url.searchParams.get('reference') === '1');
+            const shown = revision;
+            const html = await astro.render(target.module, parent, mount, shown, match[1] as 'board' | 'element' | 'component', url.searchParams.get('reference') === '1')
+              .catch(error => { report((error as Error).message.slice(0,4000)); throw error; }); // an open board keeps its last good page
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('X-Chort-Revision', shown);
             res.end(html);
             return;
           }
@@ -152,10 +169,13 @@ async function run(options: RunnerOptions) {
               css ? 'import ' + spec('/' + css.source) + ';' : '',
               'import * as initial from '+module+';',
               'const root=createRoot(document.getElementById("root")); let current=initial, key=0;',
+              'const done=()=>import.meta.hot?.send("chort:mounted");',
               'function render(m){const Board=m?.['+spec(target.export)+']; if(!Board) throw Error("Board export missing");',
-              'flushSync(()=>root.render(React.createElement(Board,{key:++key}))); current=m; document.documentElement.dataset.chortReady="true"; import.meta.hot?.send("chort:mounted");}',
-              'render(initial); addEventListener("chort-replay",()=>render(current));',
+              'flushSync(()=>root.render(React.createElement(Board,{key}))); current=m; document.documentElement.dataset.chortReady="true"; done();}',
+              // Fast Refresh patches a saved component in place. Only a replay starts the board over.
+              'render(initial); addEventListener("chort-replay",()=>{key++;render(current);}); window.__registerBeforePerformReactRefresh?.(done);',
               'if(import.meta.hot) import.meta.hot.accept('+module+',m=>{if(m) render(m)});',
+              'import.meta.hot?.on("vite:afterUpdate",()=>dispatchEvent(new Event("chort:updated")));',
             ].join('\n');
             if (entries.get(entry) !== nextCode) {
               entries.set(entry, nextCode);
@@ -165,7 +185,12 @@ async function run(options: RunnerOptions) {
               if (hasTailwind && !seenModules.has(target.module)) invalidateCss(server, false);
             }
             seenModules.add(target.module);
-            res.end('('+boardBridge.toString()+')('+spec(parent)+','+spec(mount)+');\nimport('+spec('/@id/'+entry)+');');
+            res.end('('+boardBridge.toString()+')('+spec(parent)+','+spec(mount)+');\n'+
+              // The refresh runtime has to be in place before react-dom loads.
+              (refresh ? 'const {injectIntoGlobalHook}=await import('+spec(refreshPath)+');injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>type=>type;\n' : '')+
+              // A board that first loads from a half-written file has no module to hot-update, so the next save reloads it.
+              'import('+spec('/@id/'+entry)+').catch(async error=>{const {createHotContext}=await import("/@vite/client"),hot=createHotContext(location.pathname);'+
+              'hot.on("chort:reload",()=>location.reload());hot.send("chort:mounted",{revision:'+revision+',failed:true});throw error;});');
           }
         } catch (error) { res.statusCode = 400; res.end((error as Error).message); }
       });
@@ -177,7 +202,11 @@ async function run(options: RunnerOptions) {
   const report = (error: string | null) => { if (error !== lastError) { lastError = error; process.send?.({ error }); } };
   const logger = vite.createLogger('error');
   const logError = logger.error;
-  logger.error = (message, opts) => { report(message.slice(0,4000)); logError(message,opts); };
+  logger.error = (message, opts) => {
+    // A module that failed to compile also fails to load in the page: keep the error that says why.
+    if (!lastError || !message.includes('Failed to fetch dynamically imported module')) report(message.slice(0,4000));
+    logError(message,opts);
+  };
   const plugins: Plugin[] = [preview, mount];
   const reactDeps = await realpath(join(root, 'node_modules/react/package.json'))
     .then(() => ['react','react/jsx-runtime','react-dom','react-dom/client'], () => []);
@@ -187,9 +216,11 @@ async function run(options: RunnerOptions) {
     const css = await tokenFile(root);
     if (css) hasTailwind = /@import\s+['"]tailwindcss['"]|@tailwind\b/.test(await readFile(css.path, 'utf8').catch(() => ''));
   }
+  const refresh = await refreshPlugins(await projectImport('vite/internal',toolRoot).catch(() => undefined));
+  if (refresh) plugins.push(...refresh);
   // Own cache: the project's dev server keeps node_modules/.vite, and two servers sharing it serve each other stale dependencies.
   const server: ViteDevServer = await vite.createServer({ root, configFile: false, envFile: false, appType: 'custom', customLogger: logger, cacheDir: 'node_modules/.vite-chort',
-    plugins,
+    plugins, ...(refresh && { oxc: { jsx: { refresh: true }, jsxRefreshInclude: REFRESHED, jsxRefreshExclude: /\/node_modules\// } }),
     publicDir: 'public', css: { postcss: { plugins: [forceStates] } },
     resolve: { tsconfigPaths: true, dedupe: ['react','react-dom'] }, optimizeDeps: { rolldownOptions: { plugins: [{ name: 'chort-approved-deps', load: checkModule }] }, include: reactDeps },
     server: { host: '127.0.0.1', port: 0, cors: false, open: false, fs: { strict: true, allow: [...roots,clientDir] }, hmr: { overlay: false } },
@@ -201,17 +232,15 @@ async function run(options: RunnerOptions) {
     if (base && ['add','change','unlink'].includes(event) && /\.(?:css|[cm]?[jt]sx?|html|svg|json|astro)$/.test(path) &&
         !relative(base,path).split(sep).some(part => part.startsWith('.') || ['node_modules','dist','build','coverage'].includes(part))) {
       if (hasTailwind && /\.(?:[cm]?[jt]sx?|html|svg)$/.test(path)) invalidateCss(server, true);
-      if (astro) {
-        void astro.clear().catch(error => report(String(error)));
-        server.ws.send({ type: 'custom', event: 'chort:astro-reload' });
-      }
+      if (astro) void astro.clear().catch(error => report(String(error)));
+      server.ws.send({ type: 'custom', event: 'chort:reload' }); // only static Astro pages and boards that failed to load listen
       process.send?.({ revision:++revision, path: relative(root,path).split(sep).join('/') });
     }
   });
-  server.ws.on('chort:mounted', (data: { revision?: number } | undefined, client) => {
-    report(null);
-    // A static Astro page subscribes after it renders, so it misses reloads sent in between.
-    if (typeof data?.revision === 'number' && data.revision !== revision) client.send('chort:astro-reload');
+  server.ws.on('chort:mounted', (data: { revision?: number; failed?: boolean } | undefined, client) => {
+    if (!data?.failed) report(null);
+    // These pages subscribe after they load, so they miss reloads sent in between.
+    if (typeof data?.revision === 'number' && data.revision !== revision) client.send('chort:reload');
   });
   await server.listen();
   const project = createAstroProject({ root, parents, bundles, verifyRoot, checkModule, forceStates,

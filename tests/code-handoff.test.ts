@@ -359,7 +359,7 @@ it('names the three handoffs in the file and layer menus and never requests a wr
   const { canvas, picked } = await drafts();
   const suggestion = describePlan(await call('promote-preview', { sourceFile: canvas, nodeIds: [picked.id], target: { file, mode: 'pin', targetBoardId: 'settings' } }) as Plan);
   expect(suggestion).toMatchObject({
-    draft: expect.stringMatching(/^Grouped sections · 960 × 600 · rev \d+$/), destination: 'Comment on Settings in App', paths: [],
+    draft: 'Grouped sections · 960 × 600', destination: 'Comment on Settings in App', paths: [],
     checkout: 'The linked checkout is not changed', assets: '1 file kept with the reference, outside the checkout', tokens: 'Nothing is merged. 1 token saved with the reference',
   });
   expect(suggestion.groups.every(group => group.where === 'project')).toBe(true);
@@ -375,7 +375,7 @@ it('names the three handoffs in the file and layer menus and never requests a wr
   expect(implementation.groups[3].files).toEqual([{ path: 'chort.json', change: 'modify' }]);
   const total = implementation.groups.reduce((n, group) => n + group.files.length, 0);
   expect(implementation.changes).toBe(`${total - 1} new files, 1 edited file`);
-  expect(implementation.detail).toMatch(/^960 × 600 · rev \d+$/);
+  expect(implementation.detail).toBe('960 × 600');
 });
 
 it('keeps Astro handoff as a suggestion without writing a React starter to the site', async () => {

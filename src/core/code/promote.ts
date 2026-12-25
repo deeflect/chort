@@ -458,7 +458,7 @@ async function sourceSnapshot(deps: PromoteDeps, sourceFile: string, doc: Doc, b
 async function inspectSourceNode(deps: PromoteDeps, sourceFile: string, doc: Doc, byParent: Map<string, Node[]>, nodeId: string, withThumb = false) {
   const { node, sanitized, snapshot } = await sourceSnapshot(deps, sourceFile, doc, byParent, nodeId);
   const jsx = getJsx(doc, nodeId, sanitized, { includeNodeIds: false, includeTokens: false, includeRootPositioning: false, format: 'tailwind', pretty: true });
-  const { screenshot, measured, thumbnail } = await captureReference(deps, sourceFile, doc, nodeId, () => deps.open.current(sourceFile), withThumb);
+  const { screenshot, measured, thumbnail, boardThumbnail } = await captureReference(deps, sourceFile, doc, nodeId, () => deps.open.current(sourceFile), withThumb);
   const sourceDir = deps.files.path(sourceFile);
   const inspected = await inspectBoard(
     doc,
@@ -469,7 +469,7 @@ async function inspectSourceNode(deps: PromoteDeps, sourceFile: string, doc: Doc
     handoffAssetReader(deps.assets, sourceDir),
     deps.fontSource,
   );
-  return { node, sanitized, jsx, snapshot, screenshot, thumbnail, inspected };
+  return { node, sanitized, jsx, snapshot, screenshot, thumbnail, boardThumbnail, inspected };
 }
 
 // Seeds a Draft preview into .cache/ at creation without ever overwriting a real Code thumbnail.
@@ -732,11 +732,11 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
   if (sheet?.conflicts.length) allWarnings.push('Using existing project values for ' + sheet.conflicts.join(', '));
   const allFonts = new Map<string, { family: string; weights: string[]; styles: string[]; source?: string }>();
   const assets = new Map<string, PromotePlan['assets'][number] & { data?: Uint8Array }>();
-  const planned: (PromotePlan['items'][number] & { kind: PromoteMode; packet: PacketFiles; source?: string; thumbnail?: Uint8Array })[] = [];
+  const planned: (PromotePlan['items'][number] & { kind: PromoteMode; packet: PacketFiles; source?: string; thumbnail?: Uint8Array; boardThumbnail?: Uint8Array })[] = [];
   const implemented = mode === 'pin' ? [] : await implementationsOf(deps.files, sourceFile);
 
   for (const nodeId of nodeIds) {
-    const { node, sanitized, jsx, snapshot, screenshot, thumbnail, inspected } = await inspectSourceNode(deps, sourceFile, doc, byParent, nodeId, created && !dryRun);
+    const { node, sanitized, jsx, snapshot, screenshot, thumbnail, boardThumbnail, inspected } = await inspectSourceNode(deps, sourceFile, doc, byParent, nodeId, created && !dryRun);
     // A new Astro project's font embed report names every family the site still has to load, with the reason.
     allWarnings.push(...inspected.warnings.filter(warning => !(sheet && created && /^Font ".*" has no known source;/.test(warning))));
     for (const font of inspected.fonts.values()) {
@@ -818,7 +818,7 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
         const notices = portable.files.get('public/fonts/LICENSES.txt');
         if (notices) portable.files.set('public/fonts/LICENSES.txt', Buffer.concat([notices, Buffer.from('\n'), await readFile(join(dirname(template), 'OFL-1.1.txt'))]));
         for (const [path, data] of portable.files) assets.set(path, { path, bytes: data.length, state: 'copy', data });
-        if (portable.missing.length) allWarnings.push('Fonts not embedded: ' + portable.missing.join(', ') + '. Load them in the site; each falls back to a generic family.');
+        if (portable.missing.length) allWarnings.push('Fonts not embedded: ' + portable.missing.join(', ') + (portable.missing.length === 1 ? '. Load it in the site; it falls back to a generic family.' : '. Load them in the site; each falls back to a generic family.'));
         if (portable.substituted.length) allWarnings.push('Font weights not embedded as drawn: ' + portable.substituted.join(', ') + '.');
       } else if (inspected.fonts.size) allWarnings.push('Check font availability in the site. Font files are not embedded.');
       allWarnings.push(...generated.warnings);
@@ -838,6 +838,7 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
       nodeId, name: safeNodeName, id: itemId, module: relModule, portId, ...size, kind: mode,
       source,
       ...(thumbnail ? { thumbnail } : {}),
+      ...(boardThumbnail ? { boardThumbnail } : {}),
       packet: packetFiles(portId, { ...packet, module: relModule, shared }),
     });
 
@@ -961,7 +962,7 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
     source: { file: sourceFile, rev },
     destination: { file: targetFile, created, root: created ? deps.files.path(targetFile) : root, linked: !!current.linkedRoot },
     mode,
-    items: planned.map(({ kind: _kind, packet: _packet, source: _source, thumbnail: _thumbnail, ...item }) => item),
+    items: planned.map(({ kind: _kind, packet: _packet, source: _source, thumbnail: _thumbnail, boardThumbnail: _boardThumbnail, ...item }) => item),
     files: [...files.values()].sort((a, b) => Number(!!a.starter) - Number(!!b.starter)),
     assets: [...assets.values()].map(({ data: _data, ...asset }) => asset),
     tokens: {
@@ -1060,10 +1061,11 @@ async function promote(deps: PromoteDeps, args: PromoteArgs, dryRun: boolean): P
       if (created) {
         let seededPrimary = false;
         for (const item of planned) {
-          if (!item.thumbnail || !webpSize(item.thumbnail)) continue;
-          if (item.kind === 'board') await writeSeedThumb(dir, item.thumbnail, item.id).catch(() => {});
-          if (!seededPrimary) {
-            await writeSeedThumb(dir, item.thumbnail).catch(() => {});
+          const boardThumb = item.boardThumbnail ?? item.thumbnail;
+          if (item.kind === 'board' && boardThumb && webpSize(boardThumb)) await writeSeedThumb(dir, boardThumb, item.id).catch(() => {});
+          const cardThumb = item.thumbnail ?? item.boardThumbnail;
+          if (!seededPrimary && cardThumb && webpSize(cardThumb)) {
+            await writeSeedThumb(dir, cardThumb).catch(() => {});
             seededPrimary = true;
           }
         }

@@ -24,7 +24,7 @@ const FIXED_GEOMETRY = 90;
 // Lower by moving a raw element into a shared control in src/web/app/ui/. Canvas handles (Canvas.tsx, Pins.tsx) are exempt.
 const RAW_CONTROLS = 23;
 // PlainButton is a bare <button>: lower by using a shared control. Without the interactive class it also misses the shared states.
-const PLAIN_BUTTONS = 24;
+const PLAIN_BUTTONS = 25;
 const PLAIN_WITHOUT_INTERACTIVE = 6;
 // Lower by letting the global :focus-visible ring show; keep only commented exceptions (wrappers that ring through :focus-within, focus containers).
 const OUTLINE_NONE = 9;
@@ -46,11 +46,11 @@ const DEFAULT_CSS_BYTES = 2048;
 const CSS_BYTES: Record<string, number> = {
   'src/web/app/ProjectNav.css': 2703,
   'src/web/app/TabBar.css': 4623,
-  'src/web/app/code/CodeEditor.css': 35243,
+  'src/web/app/code/CodeEditor.css': 34846,
   'src/web/app/code/Samples.css': 3148,
-  'src/web/app/editor/Editor.css': 34184,
+  'src/web/app/editor/Editor.css': 34331,
   'src/web/app/editor/Theme.css': 2870,
-  'src/web/app/editor/canvas-overlay.css': 10638,
+  'src/web/app/editor/canvas-overlay.css': 10668,
   'src/web/app/editor/components.css': 5953,
   'src/web/app/editor/handoff.css': 3149,
   'src/web/app/editor/right/styles/styles.css': 29487,

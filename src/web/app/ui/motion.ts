@@ -156,6 +156,21 @@ export const leaveFade = (el: HTMLElement | null) => {
   };
 };
 
+// Elements a relayout moves glide from where they were on screen. Call the result once the new layout is in the DOM.
+export function glideFrom(root: Element, moved: string, faded: string) {
+  const was = new Map([...root.querySelectorAll(moved)].map(el => [el, el.getBoundingClientRect()]));
+  return () => {
+    const timing = motionTiming();
+    if (!timing.duration || reducedMotion()) return;
+    for (const [el, old] of was) {
+      stop(el);
+      const now = el.getBoundingClientRect(), dx = old.x - now.x, dy = old.y - now.y;
+      if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) run(el, [{ translate: `${dx}px ${dy}px` }, { translate: '0 0' }], timing);
+    }
+    root.querySelectorAll(faded).forEach(el => { stop(el); run(el, [{ opacity: 0 }, {}], timing); });
+  };
+}
+
 // Eases a value over the base token with the house easing: `step` gets the eased progress (0 to 1) once per frame, ending on 1.
 // Reduced motion lands at once. The returned stop ends it where it is; call it on any other write to the same value.
 export function tween(step: (progress: number) => void): () => void {

@@ -483,7 +483,7 @@ it('slides the Code panels and their open buttons from their own edges, with the
     enters(frames, 'right', 900, 900 - right);
     leaves(frames, 'open', pill.left, 900);
     await settle();
-    frames = await track(page, items, '.code-canvas', () => page.click('.code-right .code-narrow-close'));
+    frames = await track(page, items, '.code-canvas', () => page.click('.code-right [aria-label="Close inspector"]'));
     leaves(frames, 'right', 900 - right, 900);
     enters(frames, 'open', 900, pill.left);
   } finally { await page.close(); }

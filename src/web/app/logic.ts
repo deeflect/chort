@@ -25,6 +25,9 @@ export type View = 'recents' | 'all' | 'archive';
 export type HomeFile = FileInfo & { draft?: FileInfo };
 export const touched = ({ draft, ...file }: HomeFile): number => Math.max(Date.parse(file.modifiedAt), file.openedAt ? Date.parse(file.openedAt) : 0, draft ? touched(draft) : 0);
 
+// When either side last changed on disk; opening a file is not an edit.
+export const edited = ({ draft, ...file }: HomeFile): number => Math.max(Date.parse(file.modifiedAt), draft ? edited(draft) : 0);
+
 export function visibleFiles(files: FileInfo[], view: View, query: string): HomeFile[] {
   const q = query.trim().toLowerCase(), links = projectLinks(files);
   const list = files.flatMap((file): HomeFile[] => {

@@ -45,7 +45,8 @@ const known = [...clients, ...apps];
 export const MCP_PATHS = new Set(['/mcp', '/mcp/claude', ...clients.map(client => `/mcp/${client.id}`)]);
 const clientUrl = (url: string, id: string) => { const endpoint = new URL(url); endpoint.pathname += '/' + id; return endpoint.href; };
 // The copy command is derived from the argument array the Connect button runs, so the two cannot drift.
-export const command = (client: (typeof clients)[number], url: string) => [client.connect.bin, ...client.connect.args(clientUrl(url, client.id))].join(' ');
+export const command = (client: (typeof clients)[number], url: string) => [client.connect.bin, ...client.connect.args(clientUrl(url, client.id)).map(arg => arg.includes('?') ? `"${arg}"` : arg)].join(' '); // zsh expands a bare ?
+const codeProfile = (url: string) => { const endpoint = new URL(url); endpoint.searchParams.set('profile', 'code'); return endpoint.href; };
 
 export function createAgents(deps: Deps) {
   const now = deps.now ?? (() => new Date());
@@ -81,12 +82,10 @@ export function createAgents(deps: Deps) {
   }
   deps.events.on('turn', () => deps.events.emit('agents', { list: list() }));
   return { identify, seen, list, flush: async () => { if (dirty.size) { await deps.state.update(() => {}); dirty.clear(); } },
-    connect: (url: string) => clients.map(client => ({ id: client.id, name: client.name, command: command(client, url), found: detect('detect' in client && client.detect ? client.detect : { bin: client.connect.bin }), lastSeen: deps.state.get().agents[client.id]?.lastSeen ?? null })),
+    connect: (url: string) => clients.map(client => ({ id: client.id, name: client.name, command: command(client, url), codeCommand: command(client, codeProfile(url)), found: detect('detect' in client && client.detect ? client.detect : { bin: client.connect.bin }), lastSeen: deps.state.get().agents[client.id]?.lastSeen ?? null })),
     // Base URL: mcp.ts tells these apart by the clientInfo name they send, not by path.
     apps: (url: string) => {
-      const codeEndpoint = new URL(url);
-      codeEndpoint.searchParams.set('profile', 'code');
-      const codeUrl = codeEndpoint.href;
+      const codeUrl = codeProfile(url);
       return apps.map(app => ({ id: app.id, name: app.name, file: app.file, config: app.config(url), link: app.link?.(url), codeConfig: app.config(codeUrl), ...(app.link ? { codeLink: app.link(codeUrl) } : {}), setup: app.setup, found: detect(app.detect), lastSeen: deps.state.get().agents[app.id]?.lastSeen ?? null }));
     },
     // Only a known client id picks the program; the URL is the server's own, nothing from the request reaches argv.

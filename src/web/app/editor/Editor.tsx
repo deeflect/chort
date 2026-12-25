@@ -1,6 +1,6 @@
 import { useTokenFilter, setTokenFilter } from './layerFilter.ts';
 import { takeDraft } from '../ProjectNav.tsx';
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { History as HistoryIcon, MessageCircle, SlidersHorizontal } from 'lucide-react';
 import { stripDocumentSuffix } from '../../../shared/document-path.ts';
 import type { Doc } from '../../../shared/types.ts';
@@ -41,7 +41,7 @@ function useWidth(): number {
 
 function tabs({ count: comments, scope }: { count: number; scope: string }) {
   return [
-    { value: 'styles' as Tab, icon: SlidersHorizontal, label: 'General' },
+    { value: 'styles' as Tab, icon: SlidersHorizontal, label: 'Inspect' },
     { value: 'comments' as Tab, icon: MessageCircle, label: comments ? `Comments, ${comments}${scope}` : 'Comments', count: comments },
     { value: 'history' as Tab, icon: HistoryIcon, label: 'History' },
   ];
@@ -181,6 +181,7 @@ export function Editor({ file }: { file: string }) {
     setRight(true);
     if (!mid) setLeft(false);
   }, [tabSeq, tab, mid, manualEditing]);
+  const { leftWidth, rightWidth } = usePanelLayout();
   const leftOver = left && !wide, rightOver = manualEditing && right && !mid;
   const closeOver = useCallback(() => {
     if (leftOver) setLeft(false);
@@ -193,19 +194,20 @@ export function Editor({ file }: { file: string }) {
   const background = doc && page ? pageColor(doc.pages[page].background, doc.tokens) : '';
   return <div ref={shell} className="editor" style={background ? { background } : undefined}>
     {!bare && left && wide && <LeftPanel create={create} over={false} onCollapse={() => setLeft(false)} rename={rename?.file === file ? rename : undefined} />}
-    <div ref={area} className="canvas-area">
-      <Canvas key={file} panels={panels} background={background} inset={INSET} onCanvas={closeOver} onEscape={closeOver} />
-      {!doc && <div className="new-artboard-slot empty-state"><SkeletonShell label="Loading draft" /></div>}
+    <div ref={area} className="canvas-area" style={{ '--over-left': !bare && leftOver ? `${leftWidth}px` : '0px', '--over-right': bare ? '0px' : rightOver ? `${rightWidth}px` : !manualEditing && review ? 'var(--container-panel)' : '0px' } as CSSProperties}>
+      {/* Before the canvas, so Tab goes through the top controls first and its bottom toolbar after. */}
       {!bare && !manualEditing && <>
         {!left && <PagesPill onOpenLeft={openLeft} />}
         {review ? <ReviewPanel pane={review} selected={selectedBoard} close={closeOver} /> : <ReviewActions open={pane => { setReview(pane); if (!mid) setReviewLeft(false); }} />}
-        <LiveStatus />
       </>}
       {!bare && manualEditing && <>
         {!left && <FileChip onExpand={openLeft} />}
         {!right && <RightPill open={openRight} />}
         {rightOver && <RightPanel over />}
       </>}
+      <Canvas key={file} panels={panels} background={background} inset={INSET} onCanvas={closeOver} onEscape={closeOver} />
+      {!doc && <div className="new-artboard-slot empty-state"><SkeletonShell label="Loading draft" /></div>}
+      {!bare && !manualEditing && <LiveStatus />}
       {!bare && <UpdateCard />}
       {!bare && leftOver && <LeftPanel create={create} over onCollapse={() => setLeft(false)} rename={rename?.file === file ? rename : undefined} />}
     </div>

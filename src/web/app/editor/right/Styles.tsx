@@ -27,16 +27,17 @@ import { Border, Outline, Stroke, Underline } from './styles/Lines.tsx';
 import { Mask } from './styles/Mask.tsx';
 import { MotionSection } from './styles/Motion.tsx';
 import { Position } from './styles/Position.tsx';
-import { Section } from './styles/Section.tsx';
+import { Locked, Section } from './styles/Section.tsx';
 import { BoardCheck, BoardFinding } from '../BoardCheck.tsx';
 import { liveBoard } from '../alternatives.ts';
+import { isLocked } from '../logic.ts';
 import { AlternativesSection } from '../Alternatives.tsx';
 import { ComponentSection } from '../Components.tsx';
 import { LayoutGrid } from './styles/LayoutGrid.tsx';
 import { shownStyles } from '../components.ts';
 
 // Computed values read() prefers over authored ones. left/top and letter-spacing stay authored on purpose.
-const COMPUTED = ['opacity', 'font-family', 'font-weight', 'font-size', 'line-height', 'background-color', 'color', 'border', 'stroke', 'fill', 'border-radius', 'gap', 'padding',
+const COMPUTED = ['box-sizing', 'opacity', 'font-family', 'font-weight', 'font-size', 'line-height', 'background-color', 'color', 'border', 'stroke', 'fill', 'border-radius', 'gap', 'padding',
   'flex-direction', 'justify-content', 'align-items', 'overflow', 'position', 'mix-blend-mode', 'text-align', 'object-fit', 'margin-left', 'margin-top', 'border-left-width', 'border-top-width', 'border-right-width', 'border-bottom-width'];
 
 // Measured facts for the selection: computed styles, sizes, and boxes in canvas px (screen rect / zoom).
@@ -131,8 +132,10 @@ export function Styles({ selection }: { selection: string[] }) {
   }, [doc, rev, key, editingKey]);
 
   // The canvas mounts a page in its layout effect, after this render measured a selection made with the page switch: measure again once it has.
-  const [mounted, setMounted] = useState(page);
-  useLayoutEffect(() => setMounted(page), [page]);
+  // The same goes for the first render, after a Code tab: the boards are not back in the window yet.
+  const ready = client.mirror.file === file ? page : null;
+  const [mounted, setMounted] = useState<string | null>(null);
+  useLayoutEffect(() => setMounted(ready), [ready]);
   const facts = useMemo(() => doc ? measure(doc, nodes, getCamera()?.zoom ?? 1, dots) : ({} as Facts), [doc, rev, key, editingKey, dotsKey, mounted]);
   const single = nodes.length === 1 ? nodes[0] : null;
   const range = single && textEdit?.id === single.id ? rangeOf(single, textEdit, facts) : undefined;
@@ -164,11 +167,15 @@ export function Styles({ selection }: { selection: string[] }) {
     notes: () => single && <LayerNote doc={doc} node={single} />,
     export: () => <Export {...ctx} file={file} />,
   };
-  const slot = (id: typeof shown[number]) => <div key={`${id}:${key}`} className="ins-slot">{render[id]()}</div>;
+  // Export stays open on a locked layer: it reads the layer and changes nothing drawn.
+  const locked = nodes.length > 0 && nodes.every(node => isLocked(doc, node.id));
+  const slot = (id: typeof shown[number]) => <div key={`${id}:${key}`} className="ins-slot"><Locked.Provider value={locked && id !== 'export'}>{render[id]()}</Locked.Provider></div>;
   // What the selection belongs to (theme, component, alternatives, board checks) follows its position and size.
   const context = nodes.length > 0 && <div key={`context:${key}`} className="ins-slot">
-    <ThemeSelect doc={doc} frames={nodes.filter(n => n.type === 'frame').map(n => n.id)} selected />
-    <ComponentSection {...ctx} />
+    <Locked.Provider value={locked}>
+      <ThemeSelect doc={doc} frames={nodes.filter(n => n.type === 'frame').map(n => n.id)} selected />
+      <ComponentSection {...ctx} />
+    </Locked.Provider>
     <AlternativesSection {...ctx} />
     {single && <BoardFinding file={file} nodeId={single.id} rev={rev} />}
     {single && liveBoard(doc, single.id) && <BoardCheck key={JSON.stringify([file, single.id])} file={file} nodeId={single.id} rev={rev} />}

@@ -52,7 +52,9 @@ export function Sidebar({ query, setQuery, rail, folders, searchRequest, onSearc
     onChange={event => setQuery(event.target.value)}
     onKeyDown={event => { if (event.key === 'Escape') { if (query) setQuery(''); else { event.currentTarget.blur(); setRailSearch(false); } } }}
     onBlur={() => { if (!query) setRailSearch(false); }}
-    trailing={<kbd className="sidebar-search-keys">{MAC ? '⌘K' : 'Ctrl K'}</kbd>} />;
+    trailing={query
+      ? <IconButton icon={X} size={12} label="Clear search" className="sidebar-search-clear" onClick={() => { setQuery(''); search.current?.focus(); }} />
+      : <kbd className="sidebar-search-keys">{MAC ? '⌘K' : 'Ctrl K'}</kbd>} />;
 
   // Rail, under 1024: the same rows as 32px squares on the sidebar's 24px icon column, at the same heights.
   if (rail) return <nav className="rail" aria-label="Workspace">

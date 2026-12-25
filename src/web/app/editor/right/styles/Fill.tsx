@@ -11,7 +11,8 @@ import { Menu, type MenuItem } from '../../../ui/Menu.tsx';
 import { Tooltip } from '../../../ui/Tooltip.tsx';
 import { ColorField } from './ColorField.tsx';
 import { apply, createColourToken, field, type Ctx } from './context.ts';
-import { run, useEditor } from '../../state.ts';
+import { editLayers } from '../../editLayers.ts';
+import { useEditor } from '../../state.ts';
 import { IMAGE_ACCEPT, newTokenName, uploadMime } from '../../logic.ts';
 import { TokenEditor } from '../../TokenEditor.tsx';
 import { choice, NumberField, Select } from './NumberField.tsx';
@@ -49,11 +50,11 @@ function TextColour({ ctx, node }: { ctx: Ctx; node: Node }) {
   const live = authored(node, 'color'), value = field(ctx, 'textColor');
   const shown = live ? (!TOKEN.test(live) ? live : value.value) : node.off?.find(([name]) => name === 'color')?.[1] ?? '';
   return <div className={`ins-row${live ? '' : ' is-off'}`}>
-    <FillColour label="Text colour" value={shown} token={live ? value.token : undefined} dot={value.byAgent} doc={ctx.doc} live={!!live}
+    <FillColour label="Text color" value={shown} token={live ? value.token : undefined} dot={value.byAgent} doc={ctx.doc} live={!!live}
       onCommit={css => apply(() => write('textColor', css, [node], ctx.facts))} bindTo={token => bind('textColor', token, [node])} onDetach={() => apply(() => detach('textColor', [node], ctx.facts))} />
-    <Tooltip label="Text colour"><span className="ins-row-spacer ins-row-mark"><Type size={14} strokeWidth={1.5} aria-hidden /></span></Tooltip>
-    <Eye_ on={!!live} label="text colour" onToggle={() => apply(() => toggleDeclaration(node, 'color'))} />
-    <Remove label="text colour" onRemove={() => apply(() => ({ updates: [{ id: node.id, remove: ['color'], off: (node.off ?? []).filter(([name]) => name !== 'color') }] }))} />
+    <Tooltip label="Text color"><span className="ins-row-spacer ins-row-mark"><Type size={14} strokeWidth={1.5} aria-hidden /></span></Tooltip>
+    <Eye_ on={!!live} label="text color" onToggle={() => apply(() => toggleDeclaration(node, 'color'))} />
+    <Remove label="text color" onRemove={() => apply(() => ({ updates: [{ id: node.id, remove: ['color'], off: (node.off ?? []).filter(([name]) => name !== 'color') }] }))} />
   </div>;
 }
 
@@ -221,7 +222,7 @@ function FillRows({ ctx, node, rows, title = 'Fill', extra }: { ctx: Ctx; node: 
     choice('Solid', type === 'solid', () => type !== 'solid' && edit(i, convertLayer(rows[i].layer, 'solid')), Square),
     choice('Gradient', type === 'gradient', () => type !== 'gradient' && edit(i, convertLayer(rows[i].layer, 'gradient')), Blend),
     choice('Image', type === 'image', () => pickImage(file, node, i), ImageIcon),
-    ...(node.type === 'frame' && !node.shader ? [choice('Shader', false, () => void run({ name: 'batch', args: { operations: [
+    ...(node.type === 'frame' && !node.shader ? [choice('Shader', false, () => void editLayers({ name: 'batch', args: { operations: [
       { name: 'setStyles', args: removeFill(node, i) }, { name: 'setShader', args: { ids: [node.id], shader: SHADER_DEFAULT } }] } }), Sparkles)] : []),
     'separator',
     { label: 'Move up', icon: ArrowUp, disabled: i === 0, onSelect: () => move(i, i - 1) },

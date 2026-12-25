@@ -158,7 +158,7 @@ export function addEffect(node: Node, type: 'drop-shadow' | 'inner-shadow' | 'te
   const property = type === 'text-shadow' ? 'text-shadow' : 'box-shadow';
   const current = authored(node.styles, property);
   if (current && !claimsEffect(property, current)) throw new Error(`Existing ${property} is raw CSS`);
-  const next = type === 'text-shadow' ? '0px 1px 2px #00000040' : `${type === 'inner-shadow' ? 'inset ' : ''}0px 4px 12px 0px #000000`;
+  const next = type === 'text-shadow' ? '0px 1px 2px #00000040' : `${type === 'inner-shadow' ? 'inset ' : ''}0px 4px 12px 0px #00000040`;
   return writeArgs(node, [[property, current ? `${current}, ${next}` : next]], [property], node.off ?? []);
 }
 

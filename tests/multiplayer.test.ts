@@ -357,6 +357,21 @@ describe('unguarded writes across sessions', () => {
     for (const write of both) expect(write.isError, write.content[0].text).toBeFalsy();
   }, 60_000);
 
+  it('refuses a part of a shorthand a person just changed, and the shorthand over a changed part', async () => {
+    const { file, a, board, price, entry } = await fixture('chort-race-shorthand-');
+    const human = { kind: 'human' as const, id: 'local', name: 'You' };
+    const edit = (id: string, set: [string, string][]) => entry.store.commit(human, crypto.randomUUID(), { name: 'setStyles', args: { ids: [id], set } });
+    const write = (id: string, styles: object) => a.call('update_styles', { fileId: file, updates: [{ nodeIds: [id], styles }] });
+    await edit(price, [['padding', '4px']]); await read(a, file, [board, price]);
+    await edit(price, [['padding', '96px 4px 4px'], ['border-radius', '4px']]);
+    expect((await write(price, { paddingTop: '16px' })).content[0].text).toContain(`Write conflict: unseen edits to the same fields: ${price} padding-top by You`);
+    expect((await write(price, { border: '1px solid red' })).isError).toBeFalsy();
+    await read(a, file, [price]);
+    expect((await write(price, { paddingTop: '16px' })).isError).toBeFalsy();
+    await edit(price, [['padding-left', '9px']]);
+    expect((await write(price, { padding: '0px' })).isError).toBe(true);
+  }, 60_000);
+
   it('refuses a replace, delete or move over an unseen edit to the target or a layer inside it', async () => {
     const { file, a, b, board, price, note, entry } = await fixture('chort-race-replace-');
     await read(a, file, [board, price, note]); await read(b, file, [board, price, note]);

@@ -32,6 +32,7 @@ export class WorkspaceClient {
   readonly documents = new Map<string, OpenDocument>();
   readonly history = new Map<string, HistoryRow[]>();
   files: FileInfo[] = [];
+  folders: string[] = []; // empty ones included; archived ones left out
   filesLoaded = false;
   agents: Agent[] = [];
   current: string | null = null;
@@ -90,7 +91,7 @@ export class WorkspaceClient {
   stop(file: string, actorId: string, turnId?: string): void { this.socket.stop(file, actorId, turnId); }
   setError(error: unknown): void { this.fail(error); }
   dismissError(): void { this.error = ''; this.emit(); }
-  async refreshFiles(): Promise<void> { try { this.files = await api('files.list', {}); this.filesLoaded = true; this.emit(); } catch (error) { this.fail(error); } }
+  async refreshFiles(): Promise<void> { try { const [files, folders] = await Promise.all([api('files.list', {}), api('folders.list', {})]); this.files = files; this.folders = folders.filter(folder => !folder.archived).map(folder => folder.id); this.filesLoaded = true; this.emit(); } catch (error) { this.fail(error); } }
   async refreshAgents(): Promise<void> { try { this.agents = await api('agents.list', {}); this.emit(); } catch (error) { this.fail(error); } }
   async refreshHistory(file: string): Promise<void> { try { this.history.set(file, await api('history.list', { file })); this.emit(file); } catch (error) { this.fail(error); } }
   destroy(): void { this.socket.close(); this.mirror.dispose(); this.listeners.clear(); this.commitListeners.clear(); for (const { timer } of this.throttled.values()) clearTimeout(timer); this.throttled.clear(); }

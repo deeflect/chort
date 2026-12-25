@@ -240,7 +240,12 @@ export function createFiles(deps: Deps) {
     const files: FileInfo[] = [];
     for (const file of entries) {
       try { files.push(await info(file)); }
-      catch (error) { console.error(`Skipping unreadable chort file ${file}:`, error); }
+      catch (error) {
+        console.error(`Unreadable chort file ${file}:`, error);
+        // Listed all the same: a damaged file that vanished would look deleted.
+        const modifiedAt = await stat(join(root, file)).then(stats => stats.mtime.toISOString(), () => null);
+        if (modifiedAt) files.push({ ...(isCodePath(file) && { kind: 'code' as const }), damaged: true, file, name: nameOf(file), parent: parentOf(file), archived: archiveOf(file), modifiedAt, openedAt: null, pages: 0, artboards: 0, thumb: null });
+      }
     }
     // The sidebar can list both sides without opening a Draft or running the Code project.
     const links = projectLinks(files);
@@ -251,10 +256,16 @@ export function createFiles(deps: Deps) {
     }
     return files.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
   }
+  const folderItem = async (id: string) => ({ type: 'folder' as const, id, name: basename(id), parentId: parentOf(id), archived: archiveOf(id), open: false, active: false, modifiedAt: (await stat(folderPath(id))).mtime.toISOString() });
+  async function listFolders() {
+    const folders: string[] = [];
+    await walk(root, '', [], folders);
+    return Promise.all(folders.sort((a, b) => a < b ? -1 : a > b ? 1 : 0).map(folderItem));
+  }
   async function listResources() {
     const folders: string[] = [];
     const files = await list(folders);
-    const folderItems = await Promise.all(folders.map(async id => ({ type: 'folder' as const, id, name: basename(id), parentId: parentOf(id), archived: archiveOf(id), open: false, active: false, modifiedAt: (await stat(folderPath(id))).mtime.toISOString() })));
+    const folderItems = await Promise.all(folders.map(folderItem));
     return [...files.map(item => ({ type: 'file' as const, id: item.file, name: item.name, parentId: item.parent, archived: item.archived, ...(item.kind && { kind: item.kind }), ...(item.draftFile && { draftFile: item.draftFile }), open: !!item.openedAt, active: false, modifiedAt: item.modifiedAt })), ...folderItems];
   }
   async function createFolder(name: string, parent: string | null = null) {
@@ -266,6 +277,21 @@ export function createFiles(deps: Deps) {
     await mkdir(target);
     deps.events.emit('files', {});
     return (await listResources()).find(item => item.id === id)!;
+  }
+  // Empty folders only, never recursive: rmdir itself refuses a folder that gained something since the check.
+  async function removeFolder(id: string) {
+    const target = folderPath(id);
+    if (id === 'archive' || archiveOf(id)) throw Error('Cannot delete a folder in the archive');
+    await safeParent(join(target, 'probe'));
+    await contained(target);
+    const notEmpty = () => Error(`“${basename(id)}” is not empty`);
+    const entries = await readdir(target, { withFileTypes: true });
+    if (entries.some(entry => entry.name !== '.DS_Store' || !entry.isFile())) throw notEmpty();
+    if (entries.length) await rm(join(target, '.DS_Store'), { force: true });
+    try { await rmdir(target); }
+    catch (error) { throw (error as NodeJS.ErrnoException).code === 'ENOTEMPTY' ? notEmpty() : error; }
+    deps.events.emit('files', {});
+    return { ok: true as const };
   }
   // Keep Code projects linked when their source draft is renamed, moved, archived or restored.
   async function relinkDraftOrigins(renames: { from: string; to: string }[], knownCodeFiles?: string[]) {
@@ -428,7 +454,7 @@ export function createFiles(deps: Deps) {
         return result;
       } catch (error) { await rm(path(file), { recursive: true, force: true }); throw error; }
     },
-    path, list, info, located, create, listResources, createFolder, moveResources, resolveFileId, upgradeLegacyDocuments,
+    path, list, info, located, create, listFolders, listResources, createFolder, removeFolder, moveResources, resolveFileId, upgradeLegacyDocuments,
     async rename(file: string, name: string) { if (!validName(name)) throw Error('Invalid file name'); return move(file, `${dirname(file) === '.' ? '' : `${dirname(file)}/`}${name}${bundleSuffix(file)}`); },
     async archive(file: string, archived: boolean) { return move(file, `${archived ? 'archive/' : ''}${file.replace(/^archive\//, '')}`); },
     async duplicate(file: string, requested?: string, parent?: string) {

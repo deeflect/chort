@@ -7,6 +7,9 @@
 .is-desktop .onb-titlebar { -webkit-app-region: drag; }
 .is-desktop .onboarding button { -webkit-app-region: no-drag; }
 .button-quiet.onb-skip { padding: 0 var(--spacing-2); background: none; box-shadow: none; color: var(--color-fg-2); --hover: var(--color-surface); }
+.button-quiet.onb-back { margin-right: auto; }
+.onb-copy-config { min-width: var(--container-field); } /* holds still as Copied */
+.onb-stage .mono { color: var(--color-fg-2); }
 
 .onb-stage { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: var(--spacing-8); flex: 1; min-height: 0; padding: 0 var(--spacing-8); overflow: auto; }
 .onb-glyph { display: flex; }
@@ -33,3 +36,10 @@
 .onb-row-alert { display: flex; align-items: center; justify-content: center; flex: none; width: var(--container-row); height: var(--container-row); border-radius: var(--radius-md); color: var(--color-danger); }
 .button.onb-connect { justify-content: center; width: 76px; } /* Paper: 76px connect chip */
 .button.onb-connect.is-wide { width: auto; }
+
+/* The smallest window (900×600) still shows every agent and the button. */
+@media (max-height: 760px) {
+  .onb-stage { gap: var(--spacing-4); }
+  .onb-stage:has(.onb-card) .onb-glyph { display: none; }
+  .onb-row { height: var(--container-float); }
+}

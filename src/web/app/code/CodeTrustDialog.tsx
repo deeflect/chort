@@ -5,7 +5,7 @@ import { Button } from '../ui/controls.tsx';
 import { Dialog, DialogBody, DialogFoot, DialogHead } from '../ui/Dialog.tsx';
 
 export function CodeTrustDialog({ file, project: p, error, onClose, onTrust }: {
-  file: string; project?: { folder?: string; packages?: number | null; manifest: { boards: { module: string }[] } } | null; error?: string; onClose: () => void; onTrust: () => Promise<unknown>;
+  file: string; project?: { folder?: string; packages?: number | null; thumb?: string | null; boardThumbs?: Record<string, string>; manifest: { boards: { module: string }[] } } | null; error?: string; onClose: () => void; onTrust: () => Promise<unknown>;
 }) {
   const waiting = useRef(false);
   const [trusting, setTrusting] = useState(false);
@@ -17,6 +17,7 @@ export function CodeTrustDialog({ file, project: p, error, onClose, onTrust }: {
       <p>{p?.manifest.boards.some(b => b.module.endsWith('.astro'))
         ? 'Chort installs packages from the lockfile and runs Astro server code on your Mac. Trust only projects you know.'
         : 'Chort runs this folder’s dev server and packages on your Mac.'}</p>
+      {p && !p.thumb && !Object.keys(p.boardThumbs ?? {}).length && <p>It has no saved preview yet, so its boards stay empty until you run it.</p>}
       <div className="code-trust-info">
         <FolderOpen size={14} /><span>{p?.folder}</span>
         <Terminal size={14} /><span>Vite preview server</span>

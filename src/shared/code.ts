@@ -116,7 +116,8 @@ export type ReviewChange = Edit & { index: number; nodeId: string; name: string;
 // A framed region: x/y are relative to the anchor element's top-left, like a pin offset, so it follows zoom, scroll and reload.
 // page is the same corner in document coordinates at viewport; inside lists the outermost sources the frame covers (bounded).
 export type CodeArea = { x: number; y: number; width: number; height: number; page: { x: number; y: number }; viewport: View; inside: Omit<Target, 'boardId'>[] };
-export type Thread = Target & { call?: FrameCall; sourceHash?: string; id: string; offset: { x: number; y: number }; area?: CodeArea; status: 'open' | 'resolved'; messages: { text: string; at: string }[]; edit?: Edit };
+// state is what the board or System card was showing: a declared state's name, or a forced one such as hover.
+export type Thread = Target & { call?: FrameCall; sourceHash?: string; id: string; offset: { x: number; y: number }; area?: CodeArea; state?: string; status: 'open' | 'resolved'; messages: { text: string; at: string }[]; edit?: Edit };
 type Inspect = Project & { boardId?: string; width?: number; height?: number; state?: string; steps?: Steps };
 type Call<P,R> = { params: P; result: R };
 type ThumbSize = { width: number; height: number };
@@ -246,8 +247,9 @@ export type CodeMethods = {
   'code/stop': Call<Project,Status>;
   'code/restart': Call<Project,Status>;
   'code/selection': Call<Project & Partial<Target> & { hash?: string; rect?: FrameRect; threadId?: string; call?: FrameCall },SelectionContext | null>;
+  'code/anchors': Call<Project & { nodes: { source: string; hash?: string }[] },({ source: string; hash: string } | null)[]>;
   'code/comments': Call<Project & { boardId?: string },Thread[]>;
-  'code/comment': Call<Project & Target & { call?: FrameCall; sourceHash?: string; text: string; offset?: { x: number; y: number }; area?: CodeArea; edit?: Edit },Thread>;
+  'code/comment': Call<Project & Target & { call?: FrameCall; sourceHash?: string; text: string; offset?: { x: number; y: number }; area?: CodeArea; state?: string; edit?: Edit },Thread>;
   'code/reply': Call<Project & { id: string; text: string },Thread>;
   'code/resolve': Call<Project & { id: string; resolved?: boolean },Thread>;
   'code/delete-comment': Call<Project & { id: string },Thread>;

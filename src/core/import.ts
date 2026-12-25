@@ -23,6 +23,7 @@ export async function importHtml(doc: Doc, html: string, target: NormalizeTarget
   const normalized = await options.normalize(html, target);
   if (!normalized.nodes.length) throw Error('HTML produced no nodes (check for empty markup, <style>-only input, or stripped tags)');
   const warnings = [...normalized.warnings];
+  const handledUnresolved = new Set<string>();
   const kids = childrenIndex(doc);
   const descendants = new Set<string>();
   const queue = [target.parent];
@@ -48,25 +49,31 @@ export async function importHtml(doc: Doc, html: string, target: NormalizeTarget
       } else styles.push([prop, val]);
     }
     const next = { ...node, styles, children: node.children ? await prepare(node.children) : undefined };
+    const source = next.src;
     try {
-      if (next.src?.startsWith('assets/')) {
-        const match = MEDIA_ASSET_PATH.exec(next.src);
-        if (!match) throw Error(`Invalid asset reference "${next.src}"; assets/ paths are reserved for content-hashed bundle assets (assets/<sha256>.<ext>). Pass a file path inside the chort workspace, a data:image/... URL, or a public https:// URL.`);
+      if (source?.startsWith('assets/')) {
+        const match = MEDIA_ASSET_PATH.exec(source);
+        if (!match) throw Error(`Invalid asset reference "${source}"; assets/ paths are reserved for content-hashed bundle assets (assets/<sha256>.<ext>). Pass a file path inside the chort workspace, a data:image/... URL, or a public https:// URL.`);
         await options.assets.resolve(options.fileDir, match[1], match[2]);
-      } else if (next.src) next.src = (await options.assets.ingest(next.src, options.fileDir, options.signal, options.localOrigin)).url;
+      } else if (source) {
+        next.src = (await options.assets.ingest(source, options.fileDir, options.signal, options.localOrigin)).url;
+        handledUnresolved.add(`asset unresolved: ${source.slice(0, 80)}`);
+      }
     } catch (error) {
       if (!options.lenient || options.signal?.aborted) throw error;
+      if (source) handledUnresolved.add(`asset unresolved: ${source.slice(0, 80)}`);
       if (next.styles.some(([key]) => key === 'width' || key === 'height')) {
         warnings.push(`${next.type} unavailable: ${next.name} (${(error as Error).message})`);
         delete next.src;
         return next;
       }
-      warnings.push(`image dropped: ${(next.src ?? '').slice(0, 80)} (${(error as Error).message})`);
+      warnings.push(`image dropped: ${(source ?? '').slice(0, 80)} (${(error as Error).message})`);
       return null;
     }
     return next;
   }))).filter(node => node !== null);
-  return { nodes: await prepare(normalized.nodes), ignoredStyles: normalized.ignoredStyles, warnings };
+  const prepared = await prepare(normalized.nodes);
+  return { nodes: prepared, ignoredStyles: normalized.ignoredStyles, warnings: warnings.filter(warning => !handledUnresolved.has(warning)) };
 }
 
 // The editor's import routes: nodes come back uncommitted, so the editor's own insertNodes is the person's one undo step.

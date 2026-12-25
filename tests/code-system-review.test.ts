@@ -66,7 +66,10 @@ it('sends the exact call and both edit scopes to MCP, without depending on the c
   expect(await inspect({})).toBeNull();
   await api('selection', { ...target, hash: digest(component) });
   expect(await inspect({})).toMatchObject({call, props:selected.props});
+  // An edit elsewhere in the file leaves the comment on its element; one that rewrites the element does not.
   await writeFile(join(repo,'Screen.tsx'),caller+'\n');
+  expect(await inspect({threadId:thread.id})).toMatchObject({callLine:selected.callLine,sourceLine:selected.sourceLine});
+  await writeFile(join(repo,'Screen.tsx'),caller.replace('<CTA tone="light" /></>','<p>Gone</p></>'));
   const stale = await inspect({threadId:thread.id});
   expect(stale).toMatchObject({stale:true});
   expect(stale).not.toHaveProperty('sourceLine');

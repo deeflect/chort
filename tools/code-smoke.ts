@@ -372,7 +372,7 @@ try {
     assert.equal(await page.$('.code-artboard iframe'),null);
     await page.click('.code-trust [aria-label="Close"]');
     await page.click('[aria-label="Open project panel"]');
-    await page.locator('.code-footer ::-p-text(Review)').click();
+    await page.locator('.code-footer ::-p-text(Trust…)').click();
     await page.waitForSelector('.code-trust');
     assert.equal((await post('open',{file})).trusted, false);
     await page.close();

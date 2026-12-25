@@ -119,10 +119,10 @@ export function PlainButton({ className = '', ...props }: ButtonProps) {
   return <button type="button" className={className} {...props} />;
 }
 
-export function FilePickButton({ accept, disabled, icon, children, onFile }: { accept?: string; disabled?: boolean; icon?: LucideIcon; children: ReactNode; onFile: (file: File) => void }) {
+export function FilePickButton({ accept, disabled, icon, className, children, onFile }: { accept?: string; className?: string; disabled?: boolean; icon?: LucideIcon; children: ReactNode; onFile: (file: File) => void }) {
   const ref = useRef<HTMLInputElement>(null);
   return <>
     <input ref={ref} type="file" accept={accept} hidden onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) onFile(file); }} />
-    <Button icon={icon} disabled={disabled} onClick={() => ref.current?.click()}>{children}</Button>
+    <Button className={className} icon={icon} disabled={disabled} onClick={() => ref.current?.click()}>{children}</Button>
   </>;
 }

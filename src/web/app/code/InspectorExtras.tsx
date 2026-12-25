@@ -126,7 +126,7 @@ export function CheckTab({
             <p className="code-impact-note">{plural(runs, 'render')} of {plural(report.boards.length, 'board')}{renders.length > report.boards.length && ` and ${plural(renders.length - report.boards.length, 'System item')}`}</p>
             {report.seeded && <p className="code-impact-note">Still starter code · {report.seeded.join(', ')}</p>}
           </div>
-        ) : <p className="code-impact-note" role="status">{state.checking ? 'Running checks…' : invalidated?.message ?? 'Not checked yet'}</p>}
+        ) : <p className="code-impact-note" role="status">{state.checking ? 'Running checks…' : invalidated?.message ?? (state.project?.trusted === false ? 'Trust the project to check it' : 'Not checked yet')}</p>}
       </Section>
 
       {report && (

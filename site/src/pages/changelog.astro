@@ -50,6 +50,17 @@ const V020_SECTIONS = [
 const RELEASES = [
   { ...latest, id: 'v' + latest.version.replaceAll('.', '-'), status: latest.version === release.version ? 'Latest beta' : 'Preview' },
   {
+    id: 'v0-2-5', version: '0.2.5', status: 'Beta', date: '2026-12-24',
+    title: 'Anonymous usage and crash counts',
+    summary: 'chort now counts anonymous usage and crashes by default so we can see where it breaks, with opt-out controls on first run, on update, and in Settings.',
+    items: [
+      'Anonymous usage and crash counts are on by default so we can see what gets used and where chort breaks. The welcome screen includes an opt-out switch and a What’s shared popover with a Read the code link. Turning it off sends nothing.',
+      'Existing installs updating from 0.2.4 see a quiet corner notice with Opt out, What’s shared, and Got it. Nothing is sent until you decide.',
+      'Settings → General adds a Privacy toggle with What’s shared. chort also honors DO_NOT_TRACK=1 and CHORT_TELEMETRY=0.',
+      'Only counts, closed error categories, app and OS versions, and a random install ID are sent. Never sent: files, designs, prompts, paths, error messages, stack traces, emails, or stored IP addresses.',
+    ],
+  },
+  {
     id: 'v0-2-4', version: '0.2.4', status: 'Beta', date: '2026-12-24',
     title: 'Link React apps that use shared folders',
     summary: 'Code projects can now link a React app that imports local packages from outside its own folder. Agents can set up the link from the terminal.',

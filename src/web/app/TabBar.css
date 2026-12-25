@@ -16,16 +16,16 @@
 .tabstrip-wrap { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; height: 100%; }
 .tabstrip {
   display: flex; align-items: center; gap: var(--spacing-1); flex: 1; min-width: 0; height: 100%;
-  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; scroll-padding-inline: var(--container-header); overscroll-behavior-x: contain;
 }
 .tabstrip::-webkit-scrollbar { display: none; }
-/* An edge fades while more tabs lie past. */
-.tabstrip.is-fade-left { mask-image: linear-gradient(to right, transparent 0, currentColor var(--spacing-8), currentColor 100%); }
-.tabstrip.is-fade-right { mask-image: linear-gradient(to right, currentColor 0, currentColor calc(100% - var(--spacing-8)), transparent 100%); }
-.tabstrip.is-fade-left.is-fade-right { mask-image: linear-gradient(to right, transparent 0, currentColor var(--spacing-8), currentColor calc(100% - var(--spacing-8)), transparent 100%); }
+/* An edge fades while more tabs lie past, and is clear under its scroll button. */
+.tabstrip.is-fade-left { --clear-left: var(--container-small); --fade-left: var(--container-header); }
+.tabstrip.is-fade-right { --clear-right: var(--container-small); --fade-right: var(--container-header); }
+.tabstrip:is(.is-fade-left, .is-fade-right) { mask-image: linear-gradient(to right, transparent var(--clear-left, 0px), currentColor var(--fade-left, 0px), currentColor calc(100% - var(--fade-right, 0px)), transparent calc(100% - var(--clear-right, 0px))); }
 
 .tab {
-  display: flex; align-items: center; gap: var(--spacing-2); flex: 0 0 160px; min-width: 0; height: var(--container-row); /* off-scale: locked tab width */
+  display: flex; align-items: center; gap: var(--spacing-2); flex: 0 1 var(--container-layers); min-width: calc(var(--container-field) + var(--container-float)); height: var(--container-row); /* 240 to 160 */
   padding: 0 var(--spacing-1) 0 var(--spacing-2); border-radius: var(--radius-md); color: var(--color-fg-2); /* the 12px close glyph sits 8 from the end */
 }
 .tab-icon { display: flex; flex: none; color: var(--color-fg-3); }

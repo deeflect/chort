@@ -195,8 +195,8 @@ export function SendToCodeDialog({ sourceFile, nodeIds, defaultName, defaultMode
             <div className="handoff-grow">
               {nodeIds?.length ? <p className="handoff-name">{summary ?? draft?.name ?? `${nodeIds.length} layers`}</p> : (
                 <SelectTrigger
-                  label="Draft"
-                  value={draft?.name ?? (context ? context.drafts.length ? 'Choose a draft' : 'No artboards in this file' : 'Loading…')}
+                  label="Board"
+                  value={draft?.name ?? (context ? context.drafts.length ? 'Choose a board' : 'No artboards in this file' : 'Loading…')}
                   disabled={busy || !context?.drafts.length}
                   items={() => (context?.drafts ?? []).map(item => ({
                     label: pages.size > 1 ? `${item.name} · ${item.page}` : item.name,
@@ -240,10 +240,10 @@ export function SendToCodeDialog({ sourceFile, nodeIds, defaultName, defaultMode
               checked: item === toOpen,
               onSelect: () => setOpenId(`${item.file}:${item.id}`),
             }))}
-          />) : <p className="send-code-hint">{context ? 'This draft has no implementation yet.' : 'Loading…'}</p>)}
+          />) : <p className="send-code-hint">{context ? single ? 'This board has no implementation yet.' : 'Choose a board to compare.' : 'Loading…'}</p>)}
           {intent !== 'open' && (plan
             ? <HandoffPreview plan={plan} />
-            : <p className="send-code-hint">{request ? previewError ? 'No preview.' : 'Preparing preview…' : picked.length ? 'Choose a destination to preview what will be written.' : 'Choose a draft to preview what will be written.'}</p>)}
+            : <p className="send-code-hint">{request ? previewError ? 'No preview.' : 'Preparing preview…' : picked.length ? 'Choose a destination to preview what will be written.' : 'Choose a board to preview what will be written.'}</p>)}
         </DialogBody>
         <DialogFoot error={error || previewError || undefined} meta={intent === 'open' ? 'Read-only' : 'Writes only what is listed'}>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>

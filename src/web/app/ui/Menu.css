@@ -28,5 +28,5 @@
 .menu-custom { display: flex; align-items: center; gap: var(--spacing-2); height: var(--container-control); flex: none; padding: 0 var(--spacing-1) 0 var(--spacing-2); color: var(--color-fg); }
 .menu-custom > :first-child { flex: 1; min-width: 0; }
 .menu-wide { width: 220px; max-width: none; } /* wide menu width */
-.menu .menu { width: 200px; } /* submenu width */
+.menu .menu { min-width: 200px; } /* submenu */
 .menu-separator { flex: none; height: 9px; margin: 0 calc(-1 * var(--spacing-1)); background: linear-gradient(var(--color-line), var(--color-line)) center / 100% var(--line-width) no-repeat; } /* off-scale: 9px separator box centres the hairline */
