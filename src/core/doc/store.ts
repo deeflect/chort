@@ -7,7 +7,7 @@ import { applyOperation, commentAnchors, type OpResult } from './ops.ts';
 import { syncComponents } from './components.ts';
 import { validate } from './validate.ts';
 
-type Stage = { apply: (doc: Doc, patches: Patch[], signal: AbortSignal) => Promise<void>; rollback: (inverse: Patch[]) => Promise<void>; mount?: (doc: Doc) => Promise<void>; commit?: (doc: Doc) => void; measureCanvas?: (ids: string[]) => Promise<ReturnType<WorkerBridge['measureCanvas']>> };
+type Stage = { apply: (doc: Doc, patches: Patch[], signal: AbortSignal) => Promise<void>; rollback: (inverse: Patch[]) => Promise<void>; mount?: (doc: Doc) => Promise<void>; commit?: (doc: Doc) => void; interrupt?: () => Promise<void> | void; measureCanvas?: (ids: string[]) => Promise<ReturnType<WorkerBridge['measureCanvas']>> };
 type Dependencies = { doc: Doc; file: string; stage?: Stage; beforePublish?: (previous: Doc, next: Doc, commit: Commit) => Promise<void | (() => Promise<void>)>; afterPublish?: (commit: Commit) => void; onObserverError?: (error: unknown) => void };
 const localActor: Actor = { kind: 'human', id: 'local', name: 'You' };
 const MAX_STACK = 200;
@@ -107,7 +107,7 @@ export function createStore(deps: Dependencies) {
         draft.nextId = Math.max(patched.nextId, highWater);
       }, { enablePatches: true, enableAutoFreeze: true }) as unknown as [Doc, Patch[], Patch[]];
       validate(next);
-    } catch { throw new Error(refusal); }
+    } catch (error) { throw new Error(refusal, { cause: error }); }
     const commit: Commit = { ...base, id: crypto.randomUUID(), rev: rev + 1, actor, turn: turn(), label: `${verb} ${base.label}`, patches: actual, inverse: undo, created: Object.keys(next.nodes).filter(id => !Object.hasOwn(doc.nodes, id)) };
     let staged = false;
     let rollbackHistory: void | (() => Promise<void>) = undefined;
@@ -162,38 +162,54 @@ export function createStore(deps: Dependencies) {
       return enqueue(async () => {
         if (at !== fileName) throw new Error('File moved during write');
         if (signal.aborted) throw signal.reason ?? new Error('Aborted');
-        const planned = typeof op === 'function' ? await raceSignal(op(options?.clonePlan === false ? doc : structuredClone(doc)), signal) : op; // planners may apply ops to their copy unless clonePlan is false
-        if (signal.aborted) throw signal.reason ?? new Error('Aborted');
+        const abortStage = () => { void stage?.interrupt?.(); };
+        signal.addEventListener('abort', abortStage, { once: true });
+        let planned: Operation;
         let measured: ReturnType<WorkerBridge['measureCanvas']> | undefined;
-        if (planned.name === 'moveToPage' && stage?.measureCanvas) {
-          const page = planned.args.page === 'archive' ? Object.values(doc.pages).find(page => page.archive)?.id : planned.args.page;
-          const moving = planned.args.ids.filter(id => doc.nodes[id] && Object.hasOwn(doc.pages, doc.nodes[id].parent) && doc.nodes[id].parent !== page);
-          if (moving.length) {
-            const existing = Object.values(doc.nodes).filter(node => node.parent === page).map(node => node.id);
-            if (moving.length + existing.length > 1) measured = await raceSignal(stage.measureCanvas([...existing, ...moving]).catch(() => undefined), signal);
+        try {
+          planned = typeof op === 'function' ? await raceSignal(op(options?.clonePlan === false ? doc : structuredClone(doc)), signal) : op; // planners may apply ops to their copy unless clonePlan is false
+          if (signal.aborted) throw signal.reason ?? new Error('Aborted');
+          if (planned.name === 'moveToPage' && stage?.measureCanvas) {
+            const page = planned.args.page === 'archive' ? Object.values(doc.pages).find(page => page.archive)?.id : planned.args.page;
+            const moving = planned.args.ids.filter(id => doc.nodes[id] && Object.hasOwn(doc.pages, doc.nodes[id].parent) && doc.nodes[id].parent !== page);
+            if (moving.length) {
+              const existing = Object.values(doc.nodes).filter(node => node.parent === page).map(node => node.id);
+              if (moving.length + existing.length > 1) measured = await raceSignal(stage.measureCanvas([...existing, ...moving]).catch(() => undefined), signal);
+            }
           }
+          const anchors = stage?.measureCanvas ? commentAnchors(doc, planned) : [];
+          if (anchors.length) measured = await raceSignal(stage!.measureCanvas!(anchors).catch(() => undefined), signal);
+        } catch (error) {
+          signal.removeEventListener('abort', abortStage);
+          throw error;
         }
-        const anchors = stage?.measureCanvas ? commentAnchors(doc, planned) : [];
-        if (anchors.length) measured = await raceSignal(stage!.measureCanvas!(anchors).catch(() => undefined), signal);
         let result: ReturnType<typeof applyOperation> | undefined;
-        const [next, patches, inverse] = create(doc, draft => {
-          draft.nextId = Math.max(draft.nextId, highWater);
-          result = applyOperation(draft, planned, measured);
-          syncComponents(doc, draft, planned, result, measured);
-        }, { enablePatches: true, enableAutoFreeze: true }) as unknown as [Doc, Patch[], Patch[]];
-        validate(next);
-        if (signal.aborted) throw signal.reason ?? new Error('Aborted');
+        let next: Doc, patches: Patch[], inverse: Patch[];
+        try {
+          [next, patches, inverse] = create(doc, draft => {
+            draft.nextId = Math.max(draft.nextId, highWater);
+            result = applyOperation(draft, planned, measured);
+            syncComponents(doc, draft, planned, result, measured);
+          }, { enablePatches: true, enableAutoFreeze: true }) as unknown as [Doc, Patch[], Patch[]];
+          validate(next);
+        } catch (error) {
+          signal.removeEventListener('abort', abortStage);
+          throw error;
+        }
+        if (signal.aborted) { signal.removeEventListener('abort', abortStage); throw signal.reason ?? new Error('Aborted'); }
         const commit: Commit = { id: crypto.randomUUID(), rev: rev + 1, actor, turn: typeof turn === 'function' ? turn() : turn, label: label(planned, doc), patches, inverse, touched: result!.touched, created: result!.created, ...(result!.notices && { notices: result!.notices }) };
         let staged = false;
         let rollbackHistory: void | (() => Promise<void>) = undefined;
         try {
-          if (stage) { staged = true; await stage.apply(next, patches, signal); }
+          if (stage) { staged = true; await raceSignal(stage.apply(next, patches, signal), signal); }
           if (signal.aborted) throw signal.reason ?? new Error('Aborted');
-          await inspect?.(next, result!);
+          if (inspect) await raceSignal(inspect(next, result!), signal);
+          signal.removeEventListener('abort', abortStage);
           if (signal.aborted) throw signal.reason ?? new Error('Aborted');
           rollbackHistory = await deps.beforePublish?.(doc, next, commit);
           if (signal.aborted) throw signal.reason ?? new Error('Aborted');
         } catch (error) {
+          signal.removeEventListener('abort', abortStage);
           await undoStaged(rollbackHistory, staged ? inverse : undefined);
           throw error;
         }

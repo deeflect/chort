@@ -50,6 +50,19 @@ const V020_SECTIONS = [
 const RELEASES = [
   { ...latest, id: 'v' + latest.version.replaceAll('.', '-'), status: latest.version === release.version ? 'Latest beta' : 'Preview' },
   {
+    id: 'v0-2-6', version: '0.2.6', status: 'Beta', date: '2026-12-24',
+    title: 'Calmer boards and comments anywhere',
+    summary: 'Code boards no longer flash when you zoom, pan or when an agent saves. You can also comment on System pieces, hovers, pop-ups and saved states.',
+    items: [
+      'Code boards stay on screen while you zoom and pan, and keep their height. When an agent saves, the board updates without going blank.',
+      'Comments work in System. Press C, click any element or component and type.',
+      'Comment on things that only show on hover or click. Open them in Interact, press C, and they stay open while you write.',
+      'Each board’s menu lists its saved states. A comment made in one remembers it, so opening the comment brings that state back for you, and your agent’s capture shows it too.',
+      'A comment you are typing stays open while an agent edits the board, and stays with its element when the code moves.',
+      'Smaller fixes: quick changes across color sliders are all kept, you can replace an image or video in place, and you can delete empty folders from Home.',
+    ],
+  },
+  {
     id: 'v0-2-5', version: '0.2.5', status: 'Beta', date: '2026-12-24',
     title: 'Anonymous usage and crash counts',
     summary: 'chort now counts anonymous usage and crashes by default so we can see where it breaks, with opt-out controls on first run, on update, and in Settings.',

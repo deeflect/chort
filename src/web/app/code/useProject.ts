@@ -93,6 +93,7 @@ export function useProject(file: string, outlines: Record<string, OutlineNode[]>
     let live = true,
       timer: number,
       passes = 0,
+      pollFailures = 0,
       revision: number | undefined;
     let manifest = project.manifest.boards;
     let elements = project.manifest.system?.elements ?? [];
@@ -116,6 +117,14 @@ export function useProject(file: string, outlines: Record<string, OutlineNode[]>
           setError('');
           const reopened = await api('code/open', { file });
           if (live) setProject(reopened);
+          return;
+        }
+        if (layout.unlinked) {
+          const message = 'Link the trusted repo checkout first';
+          setStatus({ running: false, origin: null, error: null });
+          if (live && message !== closedPollError.current) setPollError(message);
+          pollFailures = Math.min(pollFailures + 1, 4);
+          if (live) timer = window.setTimeout(refresh, 1500 * 2 ** pollFailures);
           return;
         }
         const next = await api('code/status', { file });
@@ -203,12 +212,14 @@ export function useProject(file: string, outlines: Record<string, OutlineNode[]>
           revision = next.revision;
         }
         closedPollError.current = '';
+        pollFailures = 0;
         if (live) setPollError('');
       } catch (e) {
+        pollFailures = Math.min(pollFailures + 1, 4);
         const message = e instanceof Error ? e.message : String(e);
         if (live && message !== closedPollError.current) setPollError(message);
       }
-      if (live) timer = window.setTimeout(refresh, 1500);
+      if (live) timer = window.setTimeout(refresh, pollFailures ? 1500 * 2 ** pollFailures : 1500);
     }
     void refresh();
     return () => {

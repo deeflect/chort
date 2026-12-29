@@ -264,11 +264,11 @@ export function createCode(deps: Deps) {
     }
     if (action === 'handoff') {
       if (!deps.open) throw Error('Canvas promotion unavailable');
-      return handoffContext({ files: deps.files, open: deps.open() }, str('sourceFile'));
+      return handoffContext({ files: deps.files, open: deps.open() }, await deps.files.resolveFileId(str('sourceFile')));
     }
     if (action === 'promote' || action === 'promote-preview') {
       if (!deps.open || !deps.assets) throw Error('Canvas promotion unavailable');
-      const parsed = z.object({
+      const rawParsed = z.object({
         framework: z.enum(['astro', 'react']).optional(),
         sourceFile: z.string().min(1),
         nodeIds: z.array(z.string().min(1)).optional(),
@@ -282,6 +282,11 @@ export function createCode(deps: Deps) {
         expect: z.string().min(1).optional(),
         fromMcp: z.boolean().optional(),
       }).parse(a);
+      const parsed = {
+        ...rawParsed,
+        sourceFile: await deps.files.resolveFileId(rawParsed.sourceFile),
+        ...(rawParsed.target ? { target: { ...rawParsed.target, file: await deps.files.resolveFileId(rawParsed.target.file) } } : {}),
+      };
       return (action === 'promote' ? promoteToCode : planPromote)({
         files: deps.files,
         open: deps.open(),
@@ -299,7 +304,7 @@ export function createCode(deps: Deps) {
       }, parsed);
     }
     if (action === 'boards' && a.file === undefined) return (await deps.files.list()).filter(f => f.kind === 'code');
-    const file = str('file');
+    const file = await deps.files.resolveFileId(str('file'));
     if (!isCodePath(file)) throw Error('Expected a .chort-code project');
     const { dir: path, docPath } = await deps.files.located(file);
     const dir = await realpath(path), manifest = await readManifest(docPath), stamp = await identity(dir);
@@ -343,16 +348,14 @@ export function createCode(deps: Deps) {
       });
     }
     const trusted = grant?.identity === stamp && (!native || grant.astro === true);
+    const validLinkRoot = async () => {
+      if (!manifest.linkedRoot) return dir;
+      const link = trusted ? grant?.link : undefined;
+      if (!link || link.alias !== manifest.linkedRoot) return null;
+      return realpath(link.root).then(async r => r === link.root && await identity(link.root) === link.identity ? link.root : null, () => null);
+    };
     const readUsage = async () => {
-      let usageRoot: string | null = dir;
-      if (manifest.linkedRoot) {
-        const link = trusted ? grant?.link : undefined;
-        if (!link || link.alias !== manifest.linkedRoot) usageRoot = null;
-        else {
-          const valid = await realpath(link.root).then(async r => r === link.root && await identity(link.root) === link.identity, () => false);
-          usageRoot = valid ? link.root : null;
-        }
-      }
+      const usageRoot = await validLinkRoot();
       if (!usageRoot) return undefined;
       const st = runtime.status(usageRoot);
       const revKey = st.running ? `run:${st.revision ?? 0}` : `disk:${Date.now() >> 11}`;
@@ -378,11 +381,12 @@ export function createCode(deps: Deps) {
     }
     if (action === 'boards' || action === 'layout') {
       const systemUsage = await readUsage();
+      const unlinked = action === 'layout' && trusted && Boolean(manifest.linkedRoot) && !(await validLinkRoot());
       const portRefs = action === 'layout' ? await portRefsForManifest(dir, file, manifest) : undefined;
       // compact (MCP list_boards) drops UI-only thumbnails and the columns alias of viewports.
       const compact = action === 'boards' && a.compact === true;
       const cli = compact ? await cliPath(deps.template) : undefined;
-      return { file, trusted, ...(cli && { cli }), ...(!manifest.linkedRoot && { root: dir }), boards: manifest.boards.map((b,row) => compact ? { ...b, row } : { ...b, row, columns: b.viewports }), ...(action === 'layout' && manifest.shared && { shared: manifest.shared }), ...(manifest.system && { system: manifest.system }), ...(systemUsage && { systemUsage }), ...(portRefs && Object.keys(portRefs).length ? { portRefs } : {}), ...(!compact && await boardThumbs(dir, file, manifest.boards)) };
+      return { file, trusted, ...(unlinked && { unlinked: true }), ...(cli && { cli }), ...(!manifest.linkedRoot && { root: dir }), boards: manifest.boards.map((b,row) => compact ? { ...b, row } : { ...b, row, columns: b.viewports }), ...(action === 'layout' && manifest.shared && { shared: manifest.shared }), ...(manifest.system && { system: manifest.system }), ...(systemUsage && { systemUsage }), ...(portRefs && Object.keys(portRefs).length ? { portRefs } : {}), ...(!compact && await boardThumbs(dir, file, manifest.boards)) };
     }
     if (!trusted) throw Error(untrustedError(native, action === 'link' ? file : undefined));
     if (action === 'link') {
@@ -642,7 +646,7 @@ export function createCode(deps: Deps) {
       acceptance = { fingerprint: parsed.accept.fingerprint, save };
     }
     const finishing = action === 'finish';
-    if (finishing && (manifest.linkedRoot || !board?.origin)) throw Error('Finish requires a board created from a Draft in a standalone project.');
+    if (finishing && (manifest.linkedRoot || !board?.origin)) throw Error('Finish requires a board created from a Draft in a standalone project. For regular or linked boards, run check with final: true instead.');
     if (!acceptance && !finishing && !['start','capture','check','compare','drift','to-canvas'].includes(action)) throw Error('Unknown Code Canvas action');
     const isReviewAction = action === 'capture' || action === 'check' || action === 'drift' || action === 'compare' || action === 'finish' || !!acceptance;
     const rootKeys = [...new Set([dir, root])].map(r => `root:${r}${isReviewAction ? ':review' : ''}`);
@@ -893,20 +897,6 @@ export function createCode(deps: Deps) {
     const projectCheck = !native && astroMode(manifest, deps.state.get().codeTrust?.[stamp]) === 'project' && await localFile(root, 'node_modules/@astrojs/check/package.json').then(() => true, () => false);
     const oxlint = !manifest.linkedRoot && !native && await localFile(root, 'package.json')
       .then(file => readFile(file, 'utf8')).then(text => !!JSON.parse(text).devDependencies?.oxlint, () => false);
-    const { diagnostics: typeAndLint, lint: rawLint, sources: allSources } = await checks(root, rev, projectCheck ? 'project' : native, oxlint);
-    const scope = manifest.linkedRoot ? await linkedScope(root, manifest) : undefined;
-    const sources = scope ? new Map([...allSources].filter(([name]) => scope.has(name))) : allSources;
-    const allEntries = [...manifest.boards, ...(manifest.system?.elements ?? []), ...(manifest.system?.components ?? [])];
-    const seededEntries = allEntries.filter(item => item.origin?.seeded);
-    const seededModules = new Set(seededEntries.map(item => item.module));
-    const seeded = seededEntries.map(item => item.id);
-    const systemUsage = await usage(root, manifest, rev).catch(() => undefined);
-    const { lint, conventions } = splitLint(sortLintIssues([
-      ...rawLint.filter(item => !seededModules.has(item.file) && (!scope || scope.has(item.file))),
-      ...lintManifest(manifest),
-      ...lintSystemGraph(systemUsage, finishing ? [] : seeded),
-      ...lintProjectArchitecture(sources, manifest, seededModules),
-    ]), !!manifest.linkedRoot);
     const targets = board ? [board] : a.boardId ? [] : manifest.boards;
     const elementTargets = systemElement ? [systemElement] : !a.boardId && !a.state && !a.steps ? (manifest.system?.elements ?? []) : [];
     const componentTargets = systemComponent ? [systemComponent] : !a.boardId && !a.state && !a.steps ? (manifest.system?.components ?? []) : [];
@@ -915,48 +905,99 @@ export function createCode(deps: Deps) {
       ...elementTargets.map(item => ({ item, kind: 'element' as const, views: [{ width: 960, height: item.height ?? 320 }] })),
       ...componentTargets.map(item => ({ item, kind: 'component' as const, views: (item.widths ?? [1280,390]).map(width => ({ width, height: item.height ?? 320 })) })),
     ];
-    // A quick run covers default renders. A final run replays every declared state on a fresh page at every size.
-    const results = jobs.length ? await withBrowser(browser => pool(jobs, 3, async ({ item, kind, views }) => {
-      const result: CheckedTarget = { errors: [], findings: [], runs: [], skippedStates: [] };
-      const { errors, findings } = result;
-      const missingModule = await localFile(root, item.module).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT' ? true : Promise.reject(e));
-      if (missingModule) {
-        errors.push(`Missing ${kind} module "${item.module}". Add the file or update chort.json.`);
-        return result;
-      }
-      const origin = item.origin;
-      const reference = origin && !custom ? await readPortReference(dir, origin).catch(e => {
-        errors.push('Canvas reference unavailable — ' + e.message);
-      }) : undefined;
-      const sizes = explicitSize ? [viewport.parse({ ...views[0], ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) })] : views;
-      const states = final ? [undefined, ...Object.keys(item.states ?? {})] : [a.state === undefined ? undefined : str('state')];
-      result.skippedStates = Object.keys(item.states ?? {}).filter(key => !states.includes(key));
-      const run = async (view: typeof views[number], state: string | undefined, compare: boolean, tag: string) => {
-        const beforeErrors = errors.length, beforeFindings = findings.length;
-        try {
-          if (state !== undefined && !Object.hasOwn(item.states ?? {}, state)) throw unknownState(kind, item.states);
-          const steps = stepsSchema.parse(a.steps ?? (state === undefined ? [] : item.states![state]));
-          const res = await reviewWithRetry(item.id, kind, view, steps, compare ? 'png' : undefined, browser, false, false, compare);
-          for (const e of res.errors) errors.push(tag + e);
-          for (const f of res.findings) findings.push(tag ? { ...f, detail: final || compare ? tag + f.detail : f.detail + ' (' + view.width + 'x' + view.height + ')' } : f);
-          if (compare && reference && origin) {
-            if (!res.bytes) throw Error('No render returned');
-            comparePort(result, origin, reference.bytes, res.bytes);
-          }
-        } catch (e) { errors.push(tag + (compare ? 'Canvas reference comparison failed — ' : '') + (e as Error).message); }
-        result.runs.push({ ...view, ...(state && { state }), ...(compare && { reference: true }),
-          errors: errors.length - beforeErrors, findings: findings.length - beforeFindings });
+    // Run static checks (tsc/astro check + oxlint), import-graph analysis, and headless browser reviews concurrently,
+    // and parallelize across flattened (target × state × viewport) runs so single-board final checks also scale.
+    const runBrowserJobs = async (): Promise<CheckedTarget[]> => {
+      if (!jobs.length) return [];
+      const results: CheckedTarget[] = jobs.map(() => ({ errors: [], findings: [], runs: [], skippedStates: [] }));
+      type RunSpec = {
+        jobIndex: number;
+        item: typeof jobs[number]['item'];
+        kind: typeof jobs[number]['kind'];
+        view: typeof jobs[number]['views'][number];
+        state: string | undefined;
+        compare: boolean;
+        tag: string;
+        reference: Awaited<ReturnType<typeof readPortReference>> | undefined;
+        origin: typeof jobs[number]['item']['origin'];
       };
-      let compared = false;
-      for (const state of states) for (const view of sizes) {
-        const compare = !!reference && !compared && state === undefined && reference.width === view.width && reference.height === view.height;
-        const tag = final || sizes.length > 1 && view !== sizes[0] ? `[${state ? state + ' ' : ''}${view.width}x${view.height}] ` : '';
-        await run(view, state, compare, tag);
-        if (compare) compared = true;
+      const specs: RunSpec[] = [];
+      for (let jobIndex = 0; jobIndex < jobs.length; jobIndex++) {
+        const { item, kind, views } = jobs[jobIndex];
+        const result = results[jobIndex];
+        const missingModule = await localFile(root, item.module).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT' ? true : Promise.reject(e));
+        if (missingModule) {
+          result.errors.push(`Missing ${kind} module "${item.module}". Add the file or update chort.json.`);
+          continue;
+        }
+        const origin = item.origin;
+        const reference = origin && !custom ? await readPortReference(dir, origin).catch(e => {
+          result.errors.push('Canvas reference unavailable — ' + e.message);
+          return undefined;
+        }) : undefined;
+        const sizes = explicitSize ? [viewport.parse({ ...views[0], ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) })] : views;
+        const states = final ? [undefined, ...Object.keys(item.states ?? {})] : [a.state === undefined ? undefined : str('state')];
+        result.skippedStates = Object.keys(item.states ?? {}).filter(key => !states.includes(key));
+        let compared = false;
+        for (const state of states) for (const view of sizes) {
+          const compare = !!reference && !compared && state === undefined && reference.width === view.width && reference.height === view.height;
+          const tag = final || sizes.length > 1 && view !== sizes[0] ? `[${state ? state + ' ' : ''}${view.width}x${view.height}] ` : '';
+          specs.push({ jobIndex, item, kind, view, state, compare, tag, reference, origin });
+          if (compare) compared = true;
+        }
+        if (reference && !compared) {
+          specs.push({ jobIndex, item, kind, view: { width: reference.width, height: reference.height }, state: undefined, compare: true, tag: '[Canvas size] ', reference, origin });
+        }
       }
-      if (reference && !compared) await run({ width: reference.width, height: reference.height }, undefined, true, '[Canvas size] ');
-      return result;
-    })) : [];
+      if (!specs.length) return results;
+      const outcomes = await withBrowser(browser => pool(specs, 4, async spec => {
+        const errors: string[] = [];
+        const findings: CheckedTarget['findings'] = [];
+        let bytes: Uint8Array | undefined;
+        try {
+          if (spec.state !== undefined && !Object.hasOwn(spec.item.states ?? {}, spec.state)) throw unknownState(spec.kind, spec.item.states);
+          const steps = stepsSchema.parse(a.steps ?? (spec.state === undefined ? [] : spec.item.states![spec.state]));
+          const res = await reviewWithRetry(spec.item.id, spec.kind, spec.view, steps, spec.compare ? 'png' : undefined, browser, false, false, spec.compare);
+          for (const e of res.errors) errors.push(spec.tag + e);
+          for (const f of res.findings) findings.push(spec.tag ? { ...f, detail: final || spec.compare ? spec.tag + f.detail : f.detail + ' (' + spec.view.width + 'x' + spec.view.height + ')' } : f);
+          if (spec.compare && spec.reference && spec.origin) {
+            if (!res.bytes) throw Error('No render returned');
+            bytes = res.bytes;
+          }
+        } catch (e) { errors.push(spec.tag + (spec.compare ? 'Canvas reference comparison failed — ' : '') + (e as Error).message); }
+        return { spec, errors, findings, bytes };
+      }));
+      for (const { spec, errors, findings, bytes } of outcomes) {
+        const result = results[spec.jobIndex];
+        const beforeErrors = result.errors.length, beforeFindings = result.findings.length;
+        result.errors.push(...errors);
+        result.findings.push(...findings);
+        if (bytes && spec.reference && spec.origin) {
+          try { comparePort(result, spec.origin, spec.reference.bytes, bytes); }
+          catch (e) { result.errors.push(spec.tag + 'Canvas reference comparison failed — ' + (e as Error).message); }
+        }
+        result.runs.push({ ...spec.view, ...(spec.state && { state: spec.state }), ...(spec.compare && { reference: true }),
+          errors: result.errors.length - beforeErrors, findings: result.findings.length - beforeFindings });
+      }
+      return results;
+    };
+    const [{ diagnostics: typeAndLint, lint: rawLint, sources: allSources }, systemUsage, results] = await Promise.all([
+      checks(root, rev, projectCheck ? 'project' : native, oxlint),
+      usage(root, manifest, rev).catch(() => undefined),
+      runBrowserJobs(),
+    ]);
+    const scope = manifest.linkedRoot ? await linkedScope(root, manifest) : undefined;
+    const sources = scope ? new Map([...allSources].filter(([name]) => scope.has(name))) : allSources;
+    const allEntries = [...manifest.boards, ...(manifest.system?.elements ?? []), ...(manifest.system?.components ?? [])];
+    const seededEntries = allEntries.filter(item => item.origin?.seeded);
+    const seededModules = new Set(seededEntries.map(item => item.module));
+    const seeded = seededEntries.map(item => item.id);
+    const { lint, conventions } = splitLint(sortLintIssues([
+      ...rawLint.filter(item => !seededModules.has(item.file) && (!scope || scope.has(item.file))),
+      ...lintManifest(manifest),
+      ...lintSystemGraph(systemUsage, finishing ? [] : seeded),
+      ...lintProjectArchitecture(sources, manifest, seededModules),
+    ]), !!manifest.linkedRoot);
     const boards = targets.map((item,i) => ({ boardId: item.id, ...results[i] }));
     const elements = elementTargets.map((item,i) => ({ elementId: item.id, ...results[targets.length + i] }));
     const components = componentTargets.map((item,i) => ({ componentId: item.id, ...results[targets.length + elementTargets.length + i] }));
@@ -1009,7 +1050,8 @@ export function createCode(deps: Deps) {
   return { runtime, isRunning: (file: string) => { const r = activeRoots.get(file); return !!r && runtime.status(r).running; }, async call(action: string, a: Record<string,unknown>): Promise<unknown> {
     const isReview = action === 'capture' || action === 'check' || action === 'drift' || action === 'compare' || action === 'finish' || (action === 'origin' && a.action === 'accept-drift');
     const isLifecycle = action === 'trust' || action === 'project-mode' || action === 'stop' || action === 'restart' || action === 'link';
-    const baseKey = String(a.file ?? (a.target as { file?: string } | undefined)?.file ?? a.root ?? '');
+    const rawKey = a.file ?? (a.target as { file?: string } | undefined)?.file;
+    const baseKey = typeof rawKey === 'string' ? await deps.files.resolveFileId(rawKey) : String(a.root ?? '');
     const keys = isLifecycle
       ? [`file:${baseKey}`, `file:${baseKey}:review`]
       : [`file:${baseKey}${isReview ? ':review' : ''}`];

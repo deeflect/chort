@@ -3,6 +3,7 @@ import type { Doc, Patch, Shader } from '../../shared/types.ts';
 import type { Box, ShaderPointer, WorkerBridge } from '../../shared/worker.ts';
 import { gotoWorker, launchBrowser } from './browser.ts';
 import { captureUrl, digestPage, snapshotPage, type BoardSnapshot } from './snapshot.ts';
+import { localOrigin } from '../network.ts';
 import { ASSET_PATH, BROWSER_RECYCLE_CAPTURES } from '../../shared/config.ts';
 import { fontKey, localFamilies } from '../../shared/font-family.ts';
 import { isBoundary, mainAt, mainOf, statesOf } from '../../shared/states.ts';
@@ -38,21 +39,42 @@ function stateBoundary(doc: Doc, nodeId: string, state?: string, target?: string
   return at?.id ?? nodeId;
 }
 
-export function createWorkerManager(deps: { baseUrl: string; launch?: typeof launchBrowser; assetPrefix?: (file: string) => string; ensureFonts?: (fonts: { family: string; weight: number }[]) => Promise<string>; onCrash?: (reason: string) => void }) {
+export function createWorkerManager(deps: { baseUrl: string; launch?: typeof launchBrowser; assetPrefix?: (file: string) => string; ensureFonts?: (fonts: { family: string; weight: number }[]) => Promise<string>; onCrash?: (reason: string) => void; idleBrowserMs?: number }) {
+  const ACTIVE_CRASH_WINDOW_MS = 60_000;
   let browserPromise: ReturnType<typeof launchBrowser> | undefined;
   let localFontPromise: Promise<{ family: string; weights: number[]; styles: string[] }[]> | undefined;
   let captureCount = 0;
   let activeOps = 0;
+  let lastCompletedOpAt = 0;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let recycling: Promise<void> | undefined;
   const pages = new Map<string, ReturnType<typeof open>>();
+  const clearIdleTimer = () => { if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; } };
+  const shouldAutoCloseIdle = !deps.launch || deps.idleBrowserMs !== undefined;
+  const scheduleIdleClose = () => {
+    if (!shouldAutoCloseIdle || !browserPromise || pages.size > 0 || activeOps > 0) return;
+    clearIdleTimer();
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      if (pages.size === 0 && activeOps === 0 && browserPromise) void recycleBrowser();
+    }, deps.idleBrowserMs ?? 60_000);
+    idleTimer.unref?.();
+  };
+  const wasActiveRecently = (minActiveOps = 1) => activeOps >= minActiveOps || (lastCompletedOpAt > 0 && Date.now() - lastCompletedOpAt <= ACTIVE_CRASH_WINDOW_MS);
   async function withOp<T>(fn: () => Promise<T>): Promise<T> {
+    clearIdleTimer();
     activeOps++;
     try { return await fn(); }
-    finally { activeOps--; }
+    finally {
+      activeOps--;
+      lastCompletedOpAt = Date.now();
+      scheduleIdleClose();
+    }
   }
   async function recycleBrowser(force = false) {
     if (recycling) return recycling;
     if (!force && activeOps > 0) return;
+    clearIdleTimer();
     const stale = browserPromise;
     browserPromise = undefined; localFontPromise = undefined; captureCount = 0;
     recycling = (async () => {
@@ -65,17 +87,45 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     })();
     try { await recycling; } finally { recycling = undefined; }
   }
+  // Local dev servers may be snapshotted, never chort's own server under any loopback name.
+  const notSelf = (url: string) => {
+    const target = URL.canParse(url) ? new URL(url) : undefined;
+    if (target && localOrigin(target) && target.port === new URL(deps.baseUrl).port) throw Error("URL is chort's own server");
+  };
   const browser = async () => {
+    clearIdleTimer();
     if (recycling) await recycling;
     const held = browserPromise;
     if (held) {
-      try { const existing = await held; if (existing.connected) return existing; deps.onCrash?.('disconnected'); }
-      catch { deps.onCrash?.('launch_failed'); /* relaunch below */ }
+      try {
+        const existing = await held;
+        if (existing.connected) return existing;
+        if (browserPromise === held) {
+          browserPromise = undefined;
+          localFontPromise = undefined;
+          if (wasActiveRecently(2)) deps.onCrash?.('disconnected');
+        }
+      } catch {
+        if (browserPromise === held) {
+          browserPromise = undefined;
+          localFontPromise = undefined;
+          deps.onCrash?.('launch_failed');
+        }
+      }
       // Another caller waiting on the same dead browser may have relaunched it already.
       if (browserPromise && browserPromise !== held) return browserPromise;
     }
-    browserPromise = (deps.launch ?? launchBrowser)();
-    return browserPromise;
+    const launched = (deps.launch ?? launchBrowser)();
+    browserPromise = launched;
+    void launched.then(instance => {
+      instance.once?.('disconnected', () => {
+        if (browserPromise !== launched) return;
+        browserPromise = undefined;
+        localFontPromise = undefined;
+        if (wasActiveRecently(1)) deps.onCrash?.('disconnected');
+      });
+    }, () => {});
+    return launched;
   };
   async function syncPageFonts(target: Page, currentFaces: string): Promise<string> {
     if (!deps.ensureFonts) return currentFaces;
@@ -294,6 +344,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
       async apply(next: Doc, patches: Patch[], signal: AbortSignal) {
         if (signal.aborted) throw signal.reason ?? Error('Aborted');
         return run(async target => {
+          if (signal.aborted) throw signal.reason ?? Error('Aborted');
           const previous = stagedDoc ?? published;
           await target.evaluate(patches => window.chortWorker.apply(patches), patches);
           if (fontsMayChange(previous, next, patches)) await syncFonts(target);
@@ -302,9 +353,10 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         });
       },
       async rollback(_inverse: Patch[]) {
+        faces = publishedFaces;
+        stagedDoc = undefined;
+        if (!page || page.isClosed() || !page.browser().connected) return;
         return run(async target => {
-          faces = publishedFaces;
-          stagedDoc = undefined;
           await target.evaluate((doc, options) => window.chortWorker.mount(doc, options), published, mountOptions());
         });
       },
@@ -509,7 +561,21 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           } finally { await printable.close(); }
         });
       },
-      async interrupt() { const stale = page; page = undefined; try { await stale?.close(); } catch { /* canceled or crashed page */ } },
+      async interrupt() {
+        const stale = page;
+        page = undefined;
+        if (!stale || stale.isClosed()) return;
+        let timedOut = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            stale.close(),
+            new Promise<void>(resolve => { timer = setTimeout(() => { timedOut = true; resolve(); }, 2_000); }),
+          ]);
+        } catch { /* canceled or crashed page */ }
+        finally { clearTimeout(timer); }
+        if (timedOut) await recycleBrowser(true);
+      },
       async capture(nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale = 1, options: CaptureOptions = {}): Promise<{ bytes: Uint8Array; mime: string; box?: Box; fallback?: string[]; missingMedia?: string[] }> {
         return run(async target => {
           const doc = stagedDoc ?? published;
@@ -627,6 +693,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         }
         page = undefined;
         pages.delete(currentFile);
+        scheduleIdleClose();
       },
     };
     pages.set(currentFile, stage);
@@ -637,9 +704,9 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     get: (file: string) => pages.get(file),
     browserPid: async () => (await browserPromise)?.process()?.pid ?? null,
     recycle: () => recycleBrowser(),
-    snapshot: async (url: string, width: number, board?: BoardSnapshot) => withOp(async () => snapshotPage(await browser(), url, width, board)),
-    digest: async (url: string, width: number) => withOp(async () => digestPage(await browser(), url, width)),
-    captureUrl: async (url: string, width: number, height?: number) => withOp(async () => captureUrl(await browser(), url, width, height)),
+    snapshot: async (url: string, width: number, board?: BoardSnapshot) => { notSelf(url); return withOp(async () => snapshotPage(await browser(), url, width, board)); },
+    digest: async (url: string, width: number) => { notSelf(url); return withOp(async () => digestPage(await browser(), url, width)); },
+    captureUrl: async (url: string, width: number, height?: number) => { notSelf(url); return withOp(async () => captureUrl(await browser(), url, width, height)); },
     async captureDoc(file: string, doc: Doc, nodeId: string, scale = 1, options?: { withThumb?: boolean }): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; thumbnail?: Uint8Array; boardThumbnail?: Uint8Array }> {
       if (captureCount >= BROWSER_RECYCLE_CAPTURES && activeOps === 0) await recycleBrowser();
       return withOp(async () => {

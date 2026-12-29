@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { createCode } from './code/service.ts';
-import { readFile, unlink } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { lstat, readFile, unlink } from 'node:fs/promises';
+import { basename, dirname, resolve } from 'node:path';
 import { localIconLibrary } from './icon-library.ts';
 import { createAgents } from './agents.ts';
 import { createAssets } from './assets.ts';
@@ -31,7 +31,9 @@ import type { Operation } from '../shared/ops.ts';
 import { firstPage } from '../shared/pages.ts';
 import type { createEvents } from './events.ts';
 import type { createTurns } from './turns.ts';
-import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss } from '../shared/tokens.ts';
+import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss, isSafeTokenDeclaration } from '../shared/tokens.ts';
+import { ASSET_PATH } from '../shared/config.ts';
+import { planScreenSync, syncScreensInputSchema } from './screens.ts';
 import { isCodePath } from '../shared/document-path.ts';
 
 import { stripDocumentSuffix } from '../shared/document-path.ts';
@@ -294,7 +296,10 @@ export function createApi(deps: Deps) {
         const doc = (await deps.open.get(file)).store.snapshot();
         const entries = Object.entries(doc.tokens);
         if (format === 'json') return { body: { tokens: doc.tokens, tokenMeta: doc.tokenMeta, ...(doc.themes ? { themes: doc.themes } : {}) } };
-        if (format === 'css') return { body: { css: [`:root {\n${entries.map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes, undefined, { entries })].join('\n\n') } };
+        if (format === 'css') {
+          const safe = entries.filter(([k, v]) => isSafeTokenDeclaration(k, v));
+          return { body: { css: [`:root {\n${safe.map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes, undefined, { entries: safe })].join('\n\n') } };
+        }
         if (format === 'shadcn') return { body: { css: formatShadcnTokensCss(entries, doc.tokenMeta, entries, doc.themes).css } };
         return { body: { css: formatTailwindTokensCss(entries, doc.tokenMeta, entries, doc.themes).css } };
       }
@@ -474,6 +479,75 @@ export function createApi(deps: Deps) {
         }
         deps.turns?.noteCommit(file, humanActor);
         return { body: { depthSrc: ingested.url, rev: commit.rev } };
+      }
+      case 'screens.sync': {
+        const parsed = syncScreensInputSchema.parse(a);
+        let file = parsed.file;
+        if (isCodePath(file)) throw Error('Invalid file path');
+        const initialDir = deps.files.path(file);
+        const seenKeys = new Set<string>();
+        for (const screen of parsed.screens) {
+          if (seenKeys.has(screen.key)) throw Error(`Duplicate screen key: ${screen.key}`);
+          seenKeys.add(screen.key);
+          if (!ASSET_PATH.test(screen.src)) throw Error(`Invalid asset reference: ${screen.src}`);
+        }
+        let missing = false;
+        try {
+          await deps.files.info(file);
+        } catch (error) {
+          const isNotFound = (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+            || (error instanceof Error && /^Unknown file\b/.test(error.message));
+          if (!isNotFound) throw error;
+          const dirExists = await lstat(initialDir).then(() => true, err => {
+            if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+            throw err;
+          });
+          if (dirExists || parsed.create === false) throw error;
+          missing = true;
+        }
+        for (const screen of parsed.screens) {
+          const match = ASSET_PATH.exec(screen.src);
+          if (!match) throw Error(`Invalid asset reference: ${screen.src}`);
+          let resolved: Awaited<ReturnType<typeof assets.resolve>>;
+          try {
+            resolved = await assets.resolve(initialDir, match[1], match[2]);
+          } catch (err) {
+            if (missing && (err as NodeJS.ErrnoException)?.code === 'ENOENT') throw Error('Asset not found');
+            throw err;
+          }
+          if (!resolved.mime.startsWith('image/')) throw Error(`Screen "${screen.name}" requires an image asset, got ${resolved.mime}`);
+        }
+        if (missing) {
+          const stem = stripDocumentSuffix(file);
+          const folder = dirname(stem) === '.' ? null : dirname(stem);
+          const created = await deps.files.create(basename(stem), signal, folder);
+          file = created.file;
+        }
+        const entry = await deps.open.get(file);
+        const NOOP = Symbol('noop');
+        let plan: ReturnType<typeof planScreenSync> | undefined;
+        try {
+          await entry.store.commit(humanActor, crypto.randomUUID(), async doc => {
+            plan = planScreenSync(doc, parsed.screens, { page: parsed.page, prune: parsed.prune, actor: humanActor });
+            if (!plan.operations.length) throw NOOP;
+            return plan.operations.length === 1 ? plan.operations[0] : { name: 'batch', args: { operations: plan.operations } };
+          }, undefined, undefined, { clonePlan: false });
+          deps.turns?.noteCommit(file, humanActor);
+        } catch (error) { if (error !== NOOP) throw error; }
+        return {
+          body: {
+            file,
+            pageId: plan!.pageId,
+            pageName: plan!.pageName,
+            added: plan!.added,
+            updated: plan!.updated,
+            unchanged: plan!.unchanged,
+            removed: plan!.removed,
+            ...(plan!.keptWithComments.length ? { keptWithComments: plan!.keptWithComments } : {}),
+            rev: entry.store.rev,
+            boards: plan!.boards,
+          },
+        };
       }
       case 'nodes.snapshot': {
         if (!deps.importer) throw Error('Import unavailable');

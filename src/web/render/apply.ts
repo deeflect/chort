@@ -225,6 +225,7 @@ export class Renderer {
     if (patch.op === 'remove') {
       if (Array.isArray(owner)) owner.splice(Number(key), 1);
       else delete owner[key];
+      if (patch.path.length === 2 && typeof id === 'string' && (head === 'nodes' || head === 'pages')) this.kids.delete(id);
     } else if (Array.isArray(owner) && patch.op === 'add') owner.splice(Number(key), 0, structuredClone(patch.value));
     else owner[key] = structuredClone(patch.value);
     const after = head === 'nodes' && typeof id === 'string' ? this.doc.nodes[id]?.parent : undefined;

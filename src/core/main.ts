@@ -161,7 +161,8 @@ export async function createApplication(options: { workspace: string; port: numb
         else if (method === 'export.handoff') telemetry.track('export_used', { format: 'handoff', ok: false, duration_ms: ms, error_kind: errorKind });
         else if (method === 'nodes.check') telemetry.track('design_check', { mobile: a.mobile === true, issue_count: 0, ok: false });
         else if (method.startsWith('code/') && CODE_TRACKED.has(method.slice(5))) telemetry.track('code_action', { action: method.slice(5).replace(/-/g, '_'), ok: false, duration_ms: ms, error_kind: errorKind });
-        if (!method.startsWith('telemetry.')) telemetry.track('api_error', { method: normalizeApiMethod(method), error_kind: errorKind });
+        const expectedFontMiss = method === 'fonts.info' && error instanceof Error && /^Unknown font family\b/.test(error.message);
+        if (!method.startsWith('telemetry.') && !expectedFontMiss) telemetry.track('api_error', { method: normalizeApiMethod(method), error_kind: errorKind });
       }
       throw error;
     }
@@ -172,7 +173,7 @@ export async function createApplication(options: { workspace: string; port: numb
     if (errState) telemetry.track('save_error', { conflict: errState.conflict, error_kind: errState.conflict ? 'ConflictError' : 'Error' });
   });
   events.on('opened', ({ file, by }) => {
-    telemetry.track('file_opened', { kind: isCodePath(file) ? 'code' : 'draft', by: by === 'editor' ? 'editor' : 'agent' });
+    telemetry.trackFileOpenedOnce(file, isCodePath(file) ? 'code' : 'draft', by === 'editor' ? 'editor' : 'agent');
   });
   events.on('codeComment', ({ kind }) => {
     telemetry.track('comment_activity', { surface: 'code', action: kind === 'comment' ? 'created' : 'reply' });

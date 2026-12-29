@@ -23,12 +23,16 @@ let appliedKey: string | null = null;
 let appliedCam: Camera | null = null;
 let pageFor: (file: string) => string | null = () => null;
 let motionSink: ((zoom: number, moving: boolean) => void) | null = null;
-let easing: { key: string; to: Camera } | null = null;
+let easeId = 0;
+let easing: { key: string; to: Camera; frame: number } | null = null;
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const subscribePan = (listener: () => void) => { panListeners.add(listener); return () => { panListeners.delete(listener); }; };
 
 export function setPageResolver(fn: (file: string) => string | null): void { pageFor = fn; }
-export function setMotionSink(fn: ((zoom: number, moving: boolean) => void) | null): void { motionSink = fn; }
+export function setMotionSink(fn: ((zoom: number, moving: boolean) => void) | null): void {
+  if (!fn) stopMotion();
+  motionSink = fn;
+}
 export function onCamera(fn: (camera: Camera) => void): () => void {
   frameListeners.add(fn);
   return () => { frameListeners.delete(fn); };
@@ -69,6 +73,7 @@ function setMoving(next: boolean, zoom: number): void {
 // Writes the active page's camera onto the world element; also called by the canvas on render (mount, file or page switch).
 export function applyCamera(): void {
   const key = cameraKey(), camera = getCamera();
+  if (easing && easing.key !== key) stopMotion();
   if (!camera) return;
   appliedKey = key;
   appliedCam = camera;
@@ -117,18 +122,37 @@ export function syncCamera(): void {
   flush(true);
 }
 
+function cancelEase(): void {
+  if (easing) cancelAnimationFrame(easing.frame);
+  easing = null;
+}
+
+function clearSettle(): void {
+  clearTimeout(settleTimer);
+  settleTimer = 0;
+}
+
+function stopMotion(): void {
+  cancelEase();
+  cancelAnimationFrame(frame);
+  frame = 0;
+  clearSettle();
+  setMoving(false, getCamera()?.zoom ?? appliedCam?.zoom ?? 1);
+}
+
+function jumpCamera(key: string, camera: Camera): void {
+  cameras.set(key, camera);
+  if (!moving) motionSink?.(camera.zoom, false);
+  stopMotion();
+  flush(true);
+}
+
 export function setCamera(camera: Camera, keepEase = false): void {
   const key = cameraKey();
   if (!key) return;
-  if (!keepEase) easing = null;
-  const first = !cameras.has(key);
+  if (!cameras.has(key) || (easing && easing.key !== key)) return jumpCamera(key, camera);
+  if (!keepEase) cancelEase();
   cameras.set(key, camera);
-  if (first) {
-    cancelAnimationFrame(frame);
-    motionSink?.(camera.zoom, false);
-    flush(true);
-    return;
-  }
   setMoving(true, camera.zoom);
   clearTimeout(settleTimer);
   settleTimer = setTimeout(() => {
@@ -154,13 +178,15 @@ export const useZoomPercent = () => useSyncExternalStore(subscribe, () => {
 // (a pan, a zoom) ends the ease, so the person always wins.
 export function easeCamera(to: Camera, ms: number): void {
   const from = getCamera(), key = cameraKey();
-  if (!key || !from || !ms) { setCamera(to); return; }
-  const start = performance.now();
+  if (!key) return stopMotion();
+  if (!from || !ms) return jumpCamera(key, to);
+  cancelEase();
+  clearSettle();
+  const id = ++easeId, start = performance.now();
   let last: Camera = from;
-  easing = { key, to };
-  setMoving(true, from.zoom);
   const step = (now: number) => {
-    if (cameraKey() !== key || getCamera() !== last) { if (easing?.key === key) easing = null; return; }
+    if (!easing || id !== easeId) return;
+    if (cameraKey() !== key || getCamera() !== last) return stopMotion();
     const t = Math.min(1, (now - start) / ms), k = 1 - (1 - t) ** 3;
     if (t < 1) {
       const zoom = from.zoom > 0 && to.zoom > 0 ? from.zoom * (to.zoom / from.zoom) ** k : from.zoom + (to.zoom - from.zoom) * k;
@@ -173,12 +199,13 @@ export function easeCamera(to: Camera, ms: number): void {
     cameras.set(key, last);
     cancelAnimationFrame(frame);
     flush(t >= 1);
-    if (t < 1) requestAnimationFrame(step);
-    else {
-      clearTimeout(settleTimer);
-      settleTimer = 0;
+    if (id !== easeId) return;
+    if (t < 1) {
+      if (easing) easing.frame = requestAnimationFrame(step);
+    } else {
       setMoving(false, to.zoom);
     }
   };
-  requestAnimationFrame(step);
+  easing = { key, to, frame: requestAnimationFrame(step) };
+  setMoving(true, from.zoom);
 }

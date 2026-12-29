@@ -12,7 +12,7 @@ import { authoredPx, FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard
 import { BOARD_BACKGROUND, type NewNode, type Operation } from '../../shared/ops.ts';
 import type { DesignIssue } from '../../shared/worker.ts';
 import { getJsx } from '../../shared/jsx.ts';
-import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss, themeName } from '../../shared/tokens.ts';
+import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss, isSafeTokenDeclaration, themeName } from '../../shared/tokens.ts';
 import { isBoundary, mainOf, statesOf } from '../../shared/states.ts';
 import { firstPage } from '../../shared/pages.ts';
 import { DOCUMENT_SUFFIX, LEGACY_DOCUMENT_SUFFIX, stripDocumentSuffix } from '../../shared/document-path.ts';
@@ -36,6 +36,7 @@ import { importHtml } from '../import.ts';
 import { localOrigin } from '../network.ts';
 import { buildBatchHandoff, buildHandoff, handoffAssetReader, writeHandoff } from '../handoff.ts';
 import { MIGRATE_PAPER_GUIDE, parsePaperExport } from '../migrate-paper.ts';
+import { imageDimensions, planScreenSync, screenKeySchema, type SyncedScreen } from '../screens.ts';
 import { parseCssTokens } from '../sync.ts';
 import { TEMPLATE_IDS } from '../templates.ts';
 import { ASSET_PATH, MEDIA_ASSET_PATH, NOTE_MAX, READ_BUDGET } from '../../shared/config.ts';
@@ -122,17 +123,25 @@ Motion (beta): set_motion({nodeIds, motion: [{effect, start, duration, ease}]}) 
   • Eases: smooth, out, in, linear, overshoot. Times are seconds from the board's start. Stagger layers with start.
   • Check it with get_screenshot({nodeId, time}) at 2–3 times; without time a screenshot shows the design at rest. It plays on the canvas and in mp4/webm; JSX, HTML and handoff code do not carry it yet.
 Video export: export with {format: "mp4" or "webm", scale: "1x", durationSeconds: 5} (1–60 s, 30 fps, scale up to 2x). It needs ffmpeg on the machine; motion, shaders and video layers move, and audio is not included. Without durationSeconds a video lasts as long as the motion, or 5 seconds.`;
+function notePreview(doc: Doc, fileId: string, id: string, note: string) {
+  if (note.length <= 240) return { id, note };
+  const read = doc.pages[id]
+    ? { tool: 'get_basic_info', args: { fileId, pageId: id, cursor: 'pages:0' } }
+    : { tool: 'get_node_info', args: { fileId, nodeId: id } };
+  return { id, note: note.slice(0, 240), truncated: true, next: [read] };
+}
+
 // The review step only pays when it says what to look at, so the list rides on the check result instead of the guide.
-function reviewContext(doc: Doc, id: string) {
+function reviewContext(doc: Doc, fileId: string, id: string) {
   let board = doc.nodes[id];
   const notes = [];
   for (;;) {
-    if (board.note) notes.push({ id: board.id, note: board.note.slice(0, 240) });
+    if (board.note) notes.push(notePreview(doc, fileId, board.id, board.note));
     if (!doc.nodes[board.parent]) break;
     board = doc.nodes[board.parent];
   }
   const page = doc.pages[board.parent];
-  if (page?.note) notes.push({ id: page.id, note: page.note.slice(0, 240) });
+  if (page?.note) notes.push(notePreview(doc, fileId, page.id, page.note));
   const siblings = Object.values(doc.nodes).filter(node => node.parent === board.parent).sort((a,b) => a.order.localeCompare(b.order));
   const at = siblings.indexOf(board);
   const neighbors = [siblings[at - 1], siblings[at + 1]].filter(Boolean).map(node => ({ id: node.id, name: node.name.slice(0, 100) }));
@@ -337,7 +346,14 @@ export function createToolRegistry(deps: Deps) {
       if (name === 'get_font_family_info') { alias('families','familyNames'); alias('family','familyNames',true); }
       if (['get_computed_styles', 'delete_nodes', 'detach_instance', 'archive_nodes', 'finish_working_on_nodes'].includes(name)) alias('nodeId','nodeIds',true);
       if (name === 'find_nodes') alias('text','textValue');
-      if (name === 'get_screenshot') alias('maxEdge','maxLongEdge');
+      if (name === 'get_screenshot') { alias('maxEdge', 'maxLongEdge'); alias('maxSize', 'maxLongEdge'); }
+      if (name === 'manage_resources' && ['archive', 'unarchive', 'move'].includes(String(args.action))) alias('resourceId', 'resourceIds', true);
+      if (name === 'update_pages' && !('updates' in args) && typeof args.pageId === 'string') {
+        const update: Record<string, unknown> = { pageId: args.pageId };
+        delete args.pageId;
+        for (const k of ['name', 'icon', 'background'] as const) if (k in args) { update[k] = args[k]; delete args[k]; }
+        args.updates = [update];
+      }
       if (['list_resources', 'get_guide', 'search_icons', 'get_font_family_info'].includes(name) && (typeof args.fileId === 'string' || args.fileId === undefined)) delete args.fileId;
       input = args;
     }
@@ -580,7 +596,7 @@ export function createToolRegistry(deps: Deps) {
     feedback.sort((x, y) => Number(targets.has(y.nodeId)) - Number(targets.has(x.nodeId)));
     return {
       ...(selection.length ? { selection, selectionCount: selected.length } : {}),
-      ...(notes.size ? { notes: [...notes].slice(0, 5).map(([id, note]) => ({ id, note: note.slice(0, 240) })) } : {}),
+      ...(notes.size ? { notes: [...notes].slice(0, 5).map(([id, note]) => notePreview(doc, ctx.file, id, note)) } : {}),
       ...(components.length ? { componentCount: components.length, components: components.slice(0, 8).map(({ id, name }) => ({ id, name: name.slice(0, 100) })) } : {}),
       ...(feedback.length ? { openCommentCount: feedback.length, openComments: feedback.slice(0, 5).map(({ id, nodeId, messages }) => ({ id, nodeId, preview: messages[0]?.text.slice(0, 160) })) } : {}),
     };
@@ -677,7 +693,7 @@ export function createToolRegistry(deps: Deps) {
   add('get_selection', 'read', 'read', 'Read editor selection.', z.object(file), async (_a, ctx) => {
     const doc = ctx.entry.store.snapshot();
     const selected = deps.focus.getSelection(ctx.file).filter(id => doc.nodes[id]);
-    const boxes = await ctx.entry.store.run(() => ctx.worker.measure(selected), ctx.signal);
+    const boxes = await ctx.entry.store.run(() => ctx.worker.measure(selected), ctx.signal, () => { void ctx.worker.interrupt?.(); });
     return resultFor(ctx.file, selected.map(id => {
       const node = doc.nodes[id]; let top = node;
       while (doc.nodes[top.parent]) top = doc.nodes[top.parent];
@@ -692,7 +708,7 @@ export function createToolRegistry(deps: Deps) {
     const kids = byParent(doc), list = (parent: string) => kids.get(parent) ?? [], count = subtreeCount(kids);
     const inRange: string[] = [], collect = (parent: string, level: number, skip: number) => { if (level > depth) return; for (const node of list(parent).slice(skip)) { inRange.push(node.id); collect(node.id, level + 1, 0); } };
     collect(root, 1, a.offset);
-    const boxes = await ctx.entry.store.run(() => ctx.worker.measure(inRange), ctx.signal);
+    const boxes = await ctx.entry.store.run(() => ctx.worker.measure(inRange), ctx.signal, () => { void ctx.worker.interrupt?.(); });
     // One line per node: indent, id, type, "name", [note], measured size, and the child count where depth stops.
     // caps[level] limits children shown per parent at that level; cuts become a line plus a `next` call.
     const render = (caps: number[]) => {
@@ -778,7 +794,7 @@ export function createToolRegistry(deps: Deps) {
       found = found.filter(node => node.type === 'text' && matchText(values[node.id] ?? ''));
     }
     if (a.filters?.length) {
-      const computed = await ctx.entry.store.run(() => ctx.worker.computed(found.map(node => node.id)), ctx.signal);
+      const computed = await ctx.entry.store.run(() => ctx.worker.computed(found.map(node => node.id)), ctx.signal, () => { void ctx.worker.interrupt?.(); });
       const compiled = (a.filters as { styleName?: string; styleValue?: string }[]).map(filter => {
         const token = filter.styleValue ? (filter.styleValue.startsWith('--') ? `var(${filter.styleValue})` : filter.styleValue) : undefined;
         return {
@@ -1252,6 +1268,125 @@ export function createToolRegistry(deps: Deps) {
     }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
     return resultFor(ctx.file, { updated: a.updates.map((item: { nodeId: string }) => item.nodeId), rev: commit.rev });
   }, updateTargets);
+  add('sync_screens', 'write', 'write', 'Upsert screen artboards in place by stable key, keeping positions and comment pins.', z.object({
+    ...file,
+    ...expectedRev,
+    page: z.string().trim().min(1).max(120).optional(),
+    prune: z.boolean().optional(),
+    screens: z.array(z.object({
+      key: screenKeySchema,
+      name: z.string().trim().min(1).max(200),
+      src: z.string().min(1).max(14_000_000),
+      width: z.number().finite().positive().max(16_000).optional(),
+      height: z.number().finite().positive().max(16_000).optional(),
+      scale: z.number().finite().positive().max(4).optional(),
+      note: z.string().max(NOTE_MAX).optional(),
+      alt: z.string().max(1_000).optional(),
+    })).max(256),
+  }), async (a, ctx) => {
+    const fileDir = deps.files.path(ctx.file);
+    if (a.expectedRev !== undefined && ctx.entry.store.rev !== a.expectedRev) {
+      throw Error(`Document revision conflict: expected rev ${a.expectedRev}, current rev is ${ctx.entry.store.rev}. Re-read before retrying.`);
+    }
+    const seenKeys = new Set<string>();
+    for (const item of a.screens as Array<{ key: string; src: string }>) {
+      if (seenKeys.has(item.key)) throw Error(`Duplicate screen key: ${item.key}`);
+      seenKeys.add(item.key);
+      if (item.src.startsWith('assets/') && !MEDIA_ASSET_PATH.test(item.src)) {
+        throw Error(`Invalid asset reference "${item.src}"; pass assets/<sha256>.<ext>, a workspace file path, data:image/... URL, or public https:// URL.`);
+      }
+    }
+    const INGEST_CONCURRENCY = 8;
+    type ScreenInput = { key: string; name: string; src: string; width?: number; height?: number; scale?: number; note?: string; alt?: string };
+    const screensList = a.screens as ScreenInput[];
+    const prepared = new Array<SyncedScreen>(screensList.length);
+    const createdAssets = new Map<string, { path: string; claim?: number }>();
+    const ingestBySrc = new Map<string, Promise<Awaited<ReturnType<typeof deps.assets.ingest>>>>();
+    const cleanupCreatedAssets = async () => {
+      if (!createdAssets.size) return;
+      await ctx.entry.store.exclusive(async () => {
+        const serialized = JSON.stringify(ctx.entry.store.snapshot());
+        await Promise.all([...createdAssets.entries()].map(([url, info]) => {
+          if (deps.assets.canDelete?.(info.path, info.claim) === false || serialized.includes(url)) return;
+          return rm(info.path, { force: true }).catch(err => {
+            console.warn(`chort sync_screens: failed to clean up orphan asset ${info.path}:`, err);
+          });
+        }));
+      }).catch(err => {
+        console.warn('chort sync_screens: failed to run orphan asset cleanup:', err);
+      });
+    };
+    const prepareOne = async (index: number) => {
+      const item = screensList[index];
+      let src = item.src, assetPath: string, mime: string;
+      if (src.startsWith('assets/')) {
+        const match = MEDIA_ASSET_PATH.exec(src);
+        if (!match) throw Error(`Invalid asset reference "${item.src}"; pass assets/<sha256>.<ext>, a workspace file path, data:image/... URL, or public https:// URL.`);
+        const resolved = await deps.assets.resolve(fileDir, match[1], match[2]);
+        assetPath = resolved.path; mime = resolved.mime;
+      } else {
+        let pending = ingestBySrc.get(src);
+        if (!pending) {
+          pending = deps.assets.ingest(src, fileDir, ctx.signal).then(res => {
+            if (res.created) createdAssets.set(res.url, { path: res.path, claim: res.claim });
+            return res;
+          });
+          ingestBySrc.set(src, pending);
+        }
+        const ingested = await pending;
+        src = ingested.url; assetPath = ingested.path; mime = ingested.mime;
+      }
+      if (!mime.startsWith('image/')) throw Error(`Screen "${item.name}" requires an image source, got ${mime}`);
+      let width = item.width, height = item.height;
+      if (width === undefined || height === undefined) {
+        const dims = imageDimensions(await readFile(assetPath));
+        const scale = item.scale ?? 2;
+        width = width ?? (dims ? Math.max(1, Math.round(dims.width / scale)) : 390);
+        height = height ?? (dims ? Math.max(1, Math.round(dims.height / scale)) : 844);
+      }
+      prepared[index] = { key: item.key, name: item.name, src, width, height, ...(item.note !== undefined ? { note: item.note } : {}), ...(item.alt !== undefined ? { alt: item.alt } : {}) };
+    };
+    let nextIdx = 0;
+    let firstError: unknown;
+    const workerCount = Math.min(INGEST_CONCURRENCY, screensList.length);
+    await Promise.allSettled(Array.from({ length: workerCount }, async () => {
+      while (firstError === undefined) {
+        const i = nextIdx++;
+        if (i >= screensList.length) break;
+        try { await prepareOne(i); }
+        catch (err) { firstError ??= err; break; }
+      }
+    }));
+    if (firstError !== undefined) {
+      await cleanupCreatedAssets();
+      throw firstError;
+    }
+    const NOOP = Symbol('noop');
+    let plan: ReturnType<typeof planScreenSync> | undefined;
+    try {
+      await ctx.commit(async doc => {
+        plan = planScreenSync(doc, prepared, { page: a.page, prune: a.prune, actor: ctx.actor });
+        if (!plan.operations.length) throw NOOP;
+        return plan.operations.length === 1 ? plan.operations[0] : { name: 'batch', args: { operations: plan.operations } };
+      }, undefined, { clonePlan: false, expectedRev: a.expectedRev });
+    } catch (error) {
+      if (error !== NOOP) {
+        await cleanupCreatedAssets();
+        throw error;
+      }
+    }
+    return resultFor(ctx.file, {
+      pageId: plan!.pageId,
+      pageName: plan!.pageName,
+      added: plan!.added,
+      updated: plan!.updated,
+      unchanged: plan!.unchanged,
+      removed: plan!.removed,
+      ...(plan!.keptWithComments.length ? { keptWithComments: plan!.keptWithComments } : {}),
+      rev: ctx.entry.store.rev,
+      boards: plan!.boards,
+    });
+  });
   const shaderDownsampleInput = z.union([z.literal(0.25), z.literal(0.5), z.literal(1)]);
   const shaderValInput = z.union([z.number().finite(), z.boolean(), z.string(), z.tuple([z.number().finite(), z.number().finite()])]);
   const shaderLayerInput = z.object({
@@ -1480,6 +1615,14 @@ export function createToolRegistry(deps: Deps) {
   add('move_nodes', 'write', 'write', 'Move nodes sequentially.', z.object({ ...file, ...expectedRev, moves: z.array(z.union([
     z.object({ nodeId: id, before: id }), z.object({ nodeId: id, after: id }), z.object({ nodeId: id, parentId: id, index: z.number().int().nonnegative().optional() })
   ])).min(1) }), async (a, ctx) => {
+    const checkThemeKey = (name: string) => {
+      if (themeName(name)) return;
+      const suggested = name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^[^a-z]+/, '').replace(/-+$/g, '').slice(0, 32) || 'dark';
+      throw Error(`Invalid theme name "${name}". Theme names must be lowercase letters, digits, or dashes starting with a letter (e.g. "${suggested}"), max 32 characters, and not "default".`);
+    };
+    for (const item of a.tokens ?? []) for (const t of Object.keys(item.themes ?? {})) checkThemeKey(t);
+    for (const t of (a.deleteThemes ?? []) as string[]) checkThemeKey(t);
+    if (a.applyTheme?.theme && a.applyTheme.theme !== 'default') checkThemeKey(a.applyTheme.theme);
     const commit = await ctx.commit(async snapshot => {
     const ops: Operation[] = [];
     const doc = structuredClone(snapshot);
@@ -1542,7 +1685,7 @@ export function createToolRegistry(deps: Deps) {
         if (widths.size) failed.set(a.nodeId,widths);
         else failed.delete(a.nodeId);
       }
-      return { issues, context: reviewContext(doc, a.nodeId) };
+      return { issues, context: reviewContext(doc, ctx.file, a.nodeId) };
     }, ctx.signal, () => { void ctx.worker.interrupt?.(); });
     // Grouped by rule with a count each, so a messy board reads as a summary before the list.
     const counts: Record<string, number> = {};
@@ -1585,7 +1728,12 @@ export function createToolRegistry(deps: Deps) {
     const doc = ctx.entry.store.snapshot();
     const comment = doc.comments[a.commentThreadId];
     if (!comment) throw Error(`Unknown comment thread: ${a.commentThreadId}`);
-    const base = doc.pages[comment.nodeId] ? { ...comment, nodeId: null as string | null, pageId: comment.nodeId } : { ...comment, ...(comment.region && { screenshot: { tool: 'get_screenshot', args: { fileId: ctx.file, nodeId: comment.nodeId, region: comment.region } } }) };
+    let boardNode: Node | undefined = doc.nodes[comment.nodeId];
+    while (boardNode && doc.nodes[boardNode.parent]) boardNode = doc.nodes[boardNode.parent];
+    const board = boardNode && doc.pages[boardNode.parent] ? boardNode : undefined;
+    const base = doc.pages[comment.nodeId]
+      ? { ...comment, nodeId: null as string | null, pageId: comment.nodeId }
+      : { ...comment, ...(board ? { board: { id: board.id, name: board.name, ...(board.note ? { note: board.note.slice(0, 600) } : {}) } } : {}), ...(comment.region && { screenshot: { tool: 'get_screenshot', args: { fileId: ctx.file, nodeId: comment.nodeId, region: comment.region } } }) };
     const messages = comment.messages.slice(a.offset);
     if (a.textOffset > (messages[0]?.text.length ?? 0)) throw Error('textOffset exceeds message length');
     if (!a.textOffset) {
@@ -1647,7 +1795,10 @@ export function createToolRegistry(deps: Deps) {
     if (a.format === 'json') { const result = (shown: typeof rest) => { const more = next(shown.length); const tokens = shown.map(([name, value]) => { const themes = themesOf(name); return { name, value, ...doc.tokenMeta[name], ...(themes ? { themes } : {}) }; }); return more ? { tokens, ...more } : tokens; }; return bounded(ctx.file, rest, result, result); }
     // CSS text stays valid CSS; a cut ends in a comment holding the JSON for the call that returns the rest (`*\/` is still valid JSON).
     const sheet = (rules: (shown: typeof rest) => string) => { const render = (n: number) => { const more = next(n); return `${rules(rest.slice(0, n))}${more ? `\n\n/* ${text(more).replaceAll('*/', '*\\/')} */` : ''}`; }; return { text: render(fitCount(rest.length, render)) }; };
-    if (a.format === 'css') return sheet(shown => [`:root {\n${shown.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes, undefined, { entries: allEntries, included: new Set(shown.map(([name]) => name)) })].join('\n\n'));
+    if (a.format === 'css') return sheet(shown => {
+      const safe = shown.filter(([name, value]) => isSafeTokenDeclaration(name, value));
+      return [`:root {\n${safe.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes, undefined, { entries: allEntries, included: new Set(safe.map(([name]) => name)) })].join('\n\n');
+    });
     if (a.format === 'shadcn') return sheet(shown => formatShadcnTokensCss(shown, doc.tokenMeta, allEntries, doc.themes).css);
     return sheet(shown => formatTailwindTokensCss(shown, doc.tokenMeta, allEntries, doc.themes).css);
   });
@@ -1668,6 +1819,14 @@ export function createToolRegistry(deps: Deps) {
       const kind = type ?? (/^--(?:spacing|space)-/.test(name) ? 'spacing' : /^--radius(?:-|$)/.test(name) ? 'radius' : /^--font-size-/.test(name) ? 'fontSize' : /^--breakpoint-/.test(name) ? 'breakpoint' : /^--container-/.test(name) ? 'container' : undefined);
       if (kind && LENGTH_TOKEN_TYPES.has(kind)) throw Error(`Token ${name} (${kind}) needs a CSS unit (e.g. "${trimmed}px"), got unitless "${trimmed}".`);
     };
+    const checkThemeKey = (name: string) => {
+      if (themeName(name)) return;
+      const suggested = name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^[^a-z]+/, '').replace(/-+$/g, '').slice(0, 32) || 'dark';
+      throw Error(`Invalid theme name "${name}". Theme names must be lowercase letters, digits, or dashes starting with a letter (e.g. "${suggested}"), max 32 characters, and not "default".`);
+    };
+    for (const item of a.tokens ?? []) for (const t of Object.keys(item.themes ?? {})) checkThemeKey(t);
+    for (const t of (a.deleteThemes ?? []) as string[]) checkThemeKey(t);
+    if (a.applyTheme?.theme && a.applyTheme.theme !== 'default') checkThemeKey(a.applyTheme.theme);
     const commit = await ctx.commit(async snapshot => {
       const doc = structuredClone(snapshot);
       const planned: Operation[] = [];
@@ -1823,7 +1982,7 @@ export function createToolRegistry(deps: Deps) {
       const uniqueIds = [...new Set(a.nodeIds as string[])];
       const built = await ctx.entry.store.run(async doc => {
         uniqueIds.forEach(nid => assertNode(doc, nid));
-        const tokenMap = a.format === 'shadcn' ? formatShadcnTokensCss(Object.entries(doc.tokens), doc.tokenMeta).map : undefined;
+        const tokenMap = a.format === 'shadcn' ? formatShadcnTokensCss(Object.entries(doc.tokens), doc.tokenMeta, undefined, doc.themes).map : undefined;
         const boards = [];
         for (const nid of uniqueIds) {
           ctx.signal.throwIfAborted();
@@ -1838,7 +1997,7 @@ export function createToolRegistry(deps: Deps) {
 
     const built = await ctx.entry.store.run(async doc => {
       const node = assertNode(doc, a.nodeId);
-      const tokenMap = a.format === 'shadcn' ? formatShadcnTokensCss(Object.entries(doc.tokens), doc.tokenMeta).map : undefined;
+      const tokenMap = a.format === 'shadcn' ? formatShadcnTokensCss(Object.entries(doc.tokens), doc.tokenMeta, undefined, doc.themes).map : undefined;
       const captured = await captureBoard(doc, a.nodeId, tokenMap);
       const rev = ctx.entry.store.rev;
       return { name: node.name, rev, ...await buildHandoff({ doc, nodeId: a.nodeId, file: baseName, fileId: ctx.file, rev, jsx: captured.jsx, format: a.format, exportedAt: new Date().toISOString(), measured: captured.measured, screenshot: captured.screenshot, readAsset, fontSource }) };
@@ -1865,7 +2024,7 @@ export function createToolRegistry(deps: Deps) {
     return resultFor(ctx.file, { imported: parsed.tokens.length, names: parsed.tokens.map(token => token.name), ...(themeNames.length ? { themes: themeNames } : {}), rev: commit.rev, ...bound, ...(parsed.warnings.length ? { warnings: parsed.warnings } : {}) });
   });
 
-  add('search_icons', 'read', 'read', 'Search local SVG icons for write_html. Defaults to outline (Lucide first). Use style or prefix to keep a consistent family. Explicit unknown packs or IDs can use Iconify when no style is locked.', z.object({ query: z.string().min(1).max(200).optional(), icons: z.array(z.string().min(1).max(120)).min(1).max(20).optional(), prefix: z.string().min(1).max(40).optional(), style: z.enum(iconStyles).optional(), limit: z.number().int().min(1).max(30).default(8), size: z.number().int().min(8).max(512).optional(), includeSvg: z.boolean().optional() }), async (a, ctx) => {
+  add('search_icons', 'read', 'read', 'Search local SVG icons for write_html. Defaults to outline (Lucide first). Use style or prefix to keep a consistent family. Explicit unknown packs or IDs can use Iconify when no style is locked.', z.object({ query: z.string().min(1).max(200).optional(), icons: z.array(z.string().min(1).max(120)).min(1).max(60).optional(), prefix: z.string().min(1).max(40).optional(), style: z.enum(iconStyles).optional(), limit: z.number().int().min(1).max(30).default(8), size: z.number().int().min(8).max(512).optional(), includeSvg: z.boolean().optional() }), async (a, ctx) => {
     if (!deps.icons) throw Error('Icon search is unavailable.');
     const found = await withAbort(deps.icons.lookup({ query: a.query, icons: a.icons, prefix: a.prefix, style: a.style, limit: a.limit, size: a.size, includeSvg: a.includeSvg }, ctx.signal), ctx.signal);
     return resultFor('workspace', found);
@@ -1883,11 +2042,19 @@ export function createToolRegistry(deps: Deps) {
     const targetHeight = a.height ?? Math.max(100, Math.min(16_000, Math.round(board.box.height)));
     const live = await deps.workers.captureUrl(a.url, targetWidth, targetHeight);
     const diff = pixelDiffPng(board.bytes, live.bytes);
+    const boardSize = imageDimensions(board.bytes)!;
+    const urlSize = imageDimensions(live.bytes)!;
+    const sizeMismatch = boardSize.width !== urlSize.width || boardSize.height !== urlSize.height;
     const image = typeof ctx.worker.encodeImage === 'function'
       ? await ctx.worker.encodeImage(diff.diffPng, 'webp', 1200).catch(() => null)
       : null;
     return {
-      text: `${ctx.file}\n${text({ nodeId: a.nodeId, url: a.url, diffPct: diff.diffPct, diffPixels: diff.diffPixels, totalPixels: diff.totalPixels, boardSize: { width: Math.round(board.box.width), height: Math.round(board.box.height) }, urlSize: { width: live.width, height: live.height }, ...(image && (image.width !== diff.width || image.height !== diff.height) ? { diffImageSize: { width: image.width, height: image.height } } : {}) })}`,
+      ...resultFor(ctx.file, {
+        nodeId: a.nodeId, url: a.url, boardSize, urlSize, sizeMismatch,
+        ...(sizeMismatch ? { warnings: [`Size mismatch: reference ${boardSize.width}x${boardSize.height} vs live ${urlSize.width}x${urlSize.height}. Pixel diff uses transparent padding.`] } : {}),
+        diffPct: diff.diffPct, diffPixels: diff.diffPixels, totalPixels: diff.totalPixels,
+        ...(image && (image.width !== diff.width || image.height !== diff.height) ? { diffImageSize: { width: image.width, height: image.height } } : {}),
+      }),
       images: [image ? { data: image.data, mimeType: image.mimeType } : { data: Buffer.from(diff.diffPng).toString('base64'), mimeType: 'image/png' }],
     };
   }, targets('nodeId'));

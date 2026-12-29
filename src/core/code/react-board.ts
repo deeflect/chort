@@ -11,7 +11,7 @@ import { declaration } from './astro-values.ts';
 // declarations in a scoped sheet and reuse its theme instead of arbitrary utilities.
 export function reactBoard(doc: Doc, nodeId: string, id: string, sanitized: Parameters<typeof getJsx>[2]) {
   const byParent = buildByParent(doc), names = new Map<string, string>(), used = new Set<string>();
-  const tokens = tailwindTokenMap(Object.keys(doc.tokens), doc.tokenMeta);
+  const tokens = tailwindTokenMap(doc.tokens, doc.tokenMeta, doc.themes);
   const colors = new Map(Object.entries(doc.tokens).map(([key, value]) => [value.toLowerCase(), tokens.get(key)!]));
   const palette = new Map<string, string>();
   const reserved = new Set(tokens.values());

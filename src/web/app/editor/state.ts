@@ -28,7 +28,8 @@ import { firstPage } from '../../../shared/pages.ts';
 import { mainAt, statesOf } from '../../../shared/states.ts';
 import type { Attachment, CommentRegion, Doc, Notice, Style } from '../../../shared/types.ts';
 import { client, dots, getUi, useClient, useUi } from '../store.ts';
-import { easeCamera, getCamera, setCamera, setPageResolver, syncCamera } from './camera.ts';
+import { easeCamera, getAppliedCamera, getCamera, setCamera, setPageResolver, syncCamera } from './camera.ts';
+import { watchDraftAnchors } from './draftAnchor.ts';
 import { messageFor, type Message } from './components.ts';
 import { setFillTokens } from '../../inspect/fill.ts';
 import { durationMs } from '../ui/motion.ts';
@@ -110,6 +111,7 @@ client.onCommit(({ file, label }) => {
   const back = own.past.filter(ids => ids.every(id => doc.nodes[id])).at(-1);
   if (back) select(back);
 });
+watchDraftAnchors(client, views, () => getAppliedCamera()?.zoom ?? getCamera()?.zoom ?? 0);
 
 export function setTool(tool: Tool): void {
   const { active: file, manualEditing } = getUi();

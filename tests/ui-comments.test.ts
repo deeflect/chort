@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { emptyDoc } from '../src/core/doc/migrate.ts';
 import type { Comment, Doc } from '../src/shared/types.ts';
+import { resolveDraftAnchor, snapshotDraft } from '../src/web/app/editor/draftAnchor.ts';
 import { areaBetween, attachmentName, clipboardImages, DEFAULT_PREFS, filterThreads, isCommentImage, nodeLabel, openCount, pageOfNode, panIntoView, readPrefs, replyLabel, threadAuthors, threads } from '../src/web/app/editor/logic.ts';
 
 const you = { kind: 'human' as const, id: 'local', name: 'You' };
@@ -124,5 +125,50 @@ describe('areaBetween', () => {
   it('normalises a drag in any direction to whole px with at least 1px sides', () => {
     expect(areaBetween({ x: 80.4, y: 40.6 }, { x: 20.2, y: 10 })).toEqual({ x: 20, y: 10, width: 60, height: 31 });
     expect(areaBetween({ x: 5, y: 5 }, { x: 5.2, y: 5 })).toEqual({ x: 5, y: 5, width: 1, height: 1 });
+  });
+});
+
+describe('draft comment reanchoring', () => {
+  const tree = () => {
+    const d = emptyDoc();
+    d.pages.p1 = { id: 'p1', name: 'Page', order: 'a' } as Doc['pages'][string];
+    d.pages.p2 = { id: 'p2', name: 'Other', order: 'b' } as Doc['pages'][string];
+    d.nodes.n1 = { id: 'n1', type: 'frame', name: 'Pulse dark', parent: 'p1', order: 'a', styles: [['left', '100px'], ['top', '50px']] };
+    d.nodes.n2 = { id: 'n2', type: 'frame', name: 'Card', parent: 'n1', order: 'a', styles: [['left', '20px'], ['top', '40px']] };
+    d.nodes.n3 = { id: 'n3', type: 'text', name: 'Label', parent: 'n2', order: 'a', styles: [['left', '10px'], ['top', '5px']] };
+    return d;
+  };
+
+  it('reanchors a replaced child onto its surviving ancestor using measured DOM offsets', () => {
+    const before = tree();
+    const rects: Record<string, { left: number; top: number; world?: { x: number; y: number } }> = {
+      n1: { left: 400, top: 200, world: { x: 100, y: 50 } },
+      n2: { left: 440, top: 360 },
+      n3: { left: 500, top: 440 },
+    };
+    const snap = snapshotDraft(before, 'p1', 'n3', id => rects[id] ?? null, 2)!;
+    const after = structuredClone(before);
+    delete after.nodes.n3;
+    delete after.nodes.n2;
+    expect(resolveDraftAnchor(snap, after, { x: 5, y: 5 })).toEqual({ nodeId: 'n1', offset: { x: 55, y: 125 } });
+
+    delete after.nodes.n1;
+    expect(resolveDraftAnchor(snap, after, { x: 5, y: 5 }, { x: 2, y: 3, width: 40, height: 20 })).toEqual({
+      nodeId: 'p1', offset: { x: 155, y: 175 }, region: { x: 152, y: 173, width: 40, height: 20 },
+    });
+  });
+
+  it('falls back to authored left/top when unmounted and handles hidden or moved nodes', () => {
+    const before = tree();
+    const snap = snapshotDraft(before, 'p1', 'n3')!;
+    expect(resolveDraftAnchor(snap, before, { x: 5, y: 5 })).toBeNull();
+
+    const hidden = structuredClone(before);
+    hidden.nodes.n2.styles.push(['display', 'none']);
+    expect(resolveDraftAnchor(snap, hidden, { x: 5, y: 5 })).toEqual({ nodeId: 'n1', offset: { x: 35, y: 50 } });
+
+    const moved = structuredClone(before);
+    moved.nodes.n3.parent = 'p2';
+    expect(resolveDraftAnchor(snap, moved, { x: 5, y: 5 })).toEqual({ nodeId: 'n2', offset: { x: 15, y: 10 } });
   });
 });

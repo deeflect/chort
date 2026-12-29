@@ -1,12 +1,147 @@
 ---
-import Article from '../layouts/Article.astro';
+// Download: the two ways to install, then the next step. Specs and agent details sit below as quiet reference.
+import { Check, ChevronDown, Copy, Download } from 'lucide-react';
+import Crumbs from '../components/Crumbs.astro';
+import Rows from '../components/Rows.astro';
+import { release } from '../fixtures.ts';
+import Doc from '../layouts/Doc.astro';
+import { links } from '../links.ts';
+
+const releases = `${links.repo}/releases/latest`;
+const brew = 'brew install --cask deeflect/tap/chort';
 ---
-<Article path="/download" title="Download chort for Mac" description="Download chort for macOS on Apple silicon: the local design canvas for AI agents. Free beta, open source under AGPL-3.0, auto-updated via GitHub Releases."
-  crumb={{ href: '/', label: 'chort', current: 'Download chort' }} h1="Download chort"
-  moreTitle="Meanwhile" more={[{ href: '/changelog', title: 'Changelog' }, { href: '/guides', title: 'Articles' }]}>
-  <p><strong>macOS (Apple silicon):</strong> <a href="https://github.com/deeflect/chort/releases/latest" data-umami-event="release_click">Download the latest beta DMG on GitHub Releases</a>.</p>
-  <p>With Homebrew, run <code>brew install --cask deeflect/tap/chort</code>.</p>
-  <p>First project? <a href="/guides/design-feedback-ai-agent-comments#try-a-broken-layout-at-two-widths">Fix two overflowing buttons with a pinned comment</a>.</p>
-  <p>To hear about new releases, add the <a href="https://github.com/deeflect/chort/releases.atom">release feed</a> to a feed reader, or choose Watch, Custom, Releases on <a href="https://github.com/deeflect/chort">GitHub</a>.</p>
-  <p>Free beta. Automatic updates run from GitHub Releases. Open source under <a href="https://github.com/deeflect/chort">AGPL-3.0 on GitHub</a>.</p>
-</Article>
+<Doc path="/download" title="Download chort for macOS — Local Design Canvas for AI Agents" description="Download chort for macOS (Apple silicon): the local HTML/CSS design canvas for Claude Code, Codex and MCP agents. Free beta, AGPL-3.0, Homebrew or DMG." call={false}>
+  <header class="head download-head">
+    <Crumbs href="/" label="chort" current="Download" />
+    <h1>Download chort</h1>
+    <p class="lead">A local design canvas for your Mac. Coding agents draw in real HTML and CSS, and you direct.</p>
+  </header>
+
+  <section class="install" aria-label="Install chort">
+    <a class="get interactive" href={releases} target="_blank" rel="noopener" data-umami-event="release_click"><Download size={18} strokeWidth={1.75} aria-hidden />Download for macOS</a>
+    <p class="get-note">Free beta for Apple silicon, notarized by Apple.<br />Opens GitHub Releases, where you pick the DMG.</p>
+    <p class="brew-label">Or install with Homebrew</p>
+    <div class="brew">
+      <code>{brew}</code>
+      <button class="copy interactive" type="button" data-copy={brew} aria-label="Copy the Homebrew command" hidden><Copy size={16} strokeWidth={1.5} aria-hidden /><Check size={16} strokeWidth={1.5} aria-hidden /></button>
+      <span class="sr" role="status"></span>
+    </div>
+  </section>
+
+  <section class="next" aria-label="After you install">
+    <Rows rows={[
+      { href: '/guides/design-feedback-ai-agent-comments#try-a-broken-layout-at-two-widths', title: 'Start your first project', description: 'Fix two overflowing buttons with a pinned comment.' },
+      { href: '/guides', title: 'Guides and comparisons', description: 'Connect your agent and get better designs from it.' },
+    ]} />
+  </section>
+
+  <section class="reference" aria-labelledby="reference-title">
+    <h2 id="reference-title">Details</h2>
+    <dl class="specs">
+      <div><dt>Platform</dt><dd>macOS on Apple silicon (arm64), signed and Apple-notarized</dd></div>
+      <div><dt>Version</dt><dd>{release.version} beta · <a class="text-link" href="/changelog">Changelog</a></dd></div>
+      <div><dt>Price</dt><dd>$0 during beta, with no account or call limits</dd></div>
+      <div><dt>License</dt><dd>Open source under <a class="text-link" href={links.repo} target="_blank" rel="noopener">AGPL-3.0</a></dd></div>
+      <div><dt>Your files</dt><dd>On your own disk in <code>~/Documents/chort</code></dd></div>
+    </dl>
+
+    <details>
+      <summary><h3>What’s included</h3><ChevronDown size={16} strokeWidth={1.5} aria-hidden /></summary>
+      <div class="answer">
+        <p><strong>Design mode.</strong> Agents draw HTML and CSS artboards over MCP while you watch, pin comments and edit directly. It has design tokens, components, JSX and Tailwind export, and <code>check_design</code> audits.</p>
+        <p><strong>Code (Beta) mode.</strong> Local React 19 and Tailwind v4 projects on Vite, with live boards.</p>
+        <p>The app bundles its own headless browser and runtime, so you don’t need Chrome, Node or npm. There is no hosted server, and your files work with Git.</p>
+      </div>
+    </details>
+    <details>
+      <summary><h3>Supported coding agents</h3><ChevronDown size={16} strokeWidth={1.5} aria-hidden /></summary>
+      <div class="answer">
+        <p>Claude Code, Codex, Antigravity, Grok Build, OpenCode, Gemini CLI and any other MCP client.</p>
+        <p>The MCP server runs locally inside the app. Its core profile (<code>?profile=core</code>) has {release.coreTools} tools in about 6k tokens of context.</p>
+      </div>
+    </details>
+    <details>
+      <summary><h3>Export formats</h3><ChevronDown size={16} strokeWidth={1.5} aria-hidden /></summary>
+      <div class="answer">
+        <p>PNG, JPG, WebP, AVIF, SVG, PDF and combined PDF. MP4 and WebM video export needs FFmpeg installed separately.</p>
+      </div>
+    </details>
+    <details>
+      <summary><h3>Other downloads and updates</h3><ChevronDown size={16} strokeWidth={1.5} aria-hidden /></summary>
+      <div class="answer">
+        <p>ZIP and MCPB files are also on <a class="text-link" href={releases} target="_blank" rel="noopener" data-umami-event="release_click">GitHub Releases</a>. The app updates itself from there.</p>
+        <p>To follow new versions, add the <a class="text-link" href={`${links.repo}/releases.atom`}>release feed</a> to a feed reader, or choose Watch → Custom → Releases on <a class="text-link" href={links.repo} target="_blank" rel="noopener">GitHub</a>.</p>
+      </div>
+    </details>
+  </section>
+</Doc>
+
+<script is:inline>
+  // The copy button only shows where the clipboard works.
+  (function () {
+    var button = document.querySelector('.copy'), status = document.querySelector('.brew [role="status"]'), timer;
+    if (!navigator.clipboard) return;
+    button.hidden = false;
+    button.addEventListener('click', function () {
+      navigator.clipboard.writeText(button.dataset.copy).then(function () {
+        button.classList.add('is-copied'); status.textContent = 'Copied';
+        clearTimeout(timer);
+        timer = setTimeout(function () { button.classList.remove('is-copied'); status.textContent = ''; }, 1600);
+        window.umami?.track?.('install_copy');
+      }, function () { status.textContent = 'Copy failed'; });
+    });
+  })();
+</script>
+
+<style>
+  .download-head { gap: 16px; padding-bottom: 32px; }
+  .download-head :global(.crumbs) { margin-bottom: 8px; }
+  .lead { max-width: 500px; margin: 0; color: var(--fg-2); }
+
+  .get { display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 52px; padding-inline: 24px; border-radius: 999px; background: var(--fg); color: var(--canvas); font-size: 16px; line-height: 24px; font-weight: 500; }
+  .get:hover { background: #FFFFFF; }
+  .get:active { background: #D4D4D4; }
+  .get-note { margin: 16px 0 0; font-size: 14px; line-height: 22px; color: var(--fg-3); }
+  .brew-label { margin: 32px 0 8px; font-size: 14px; line-height: 20px; color: var(--fg-2); }
+  .brew { position: relative; display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; min-height: 48px; padding: 4px 4px 4px 16px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
+  .brew code { min-width: 0; padding-right: 12px; font: 13px/20px var(--mono); font-variant-ligatures: none; overflow-wrap: anywhere; }
+  .copy { display: grid; flex: none; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--fg-2); cursor: pointer; }
+  .copy[hidden] { display: none; }
+  .copy:hover { background: var(--chip); color: var(--fg); }
+  .copy :global(svg) { grid-area: 1 / 1; }
+  .copy :global(svg:last-child), .copy.is-copied :global(svg:first-child) { visibility: hidden; }
+  .copy.is-copied :global(svg:last-child) { visibility: visible; color: var(--fg); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  .next { margin-top: 48px; border-top: 1px solid var(--line); }
+
+  /* Reference: one size down from the page, same hairlines */
+  .reference { padding-top: 72px; font-size: 14px; line-height: 22px; color: var(--fg-2); }
+  .reference h2 { margin: 0 0 8px; font-size: 17px; line-height: 24px; font-weight: 500; letter-spacing: -0.01em; color: var(--fg); }
+  .reference code { font-family: var(--mono); font-size: 0.9em; color: var(--fg); overflow-wrap: anywhere; }
+  .specs { margin: 0; }
+  .specs > div { display: grid; grid-template-columns: 160px 1fr; gap: 16px; padding-block: 12px; border-bottom: 1px solid var(--line); }
+  .specs dt { color: var(--fg-3); }
+  .specs dd { margin: 0; color: var(--fg); }
+  details { border-bottom: 1px solid var(--line); }
+  summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; border-radius: 4px; list-style: none; cursor: pointer; transition: color var(--fast) var(--ease); }
+  summary::-webkit-details-marker { display: none; }
+  summary h3 { margin: 0; font: inherit; }
+  summary :global(svg) { flex: none; color: var(--fg-3); transition: rotate var(--fast) var(--ease); }
+  summary:hover, details[open] summary { color: var(--fg); }
+  details[open] summary :global(svg) { rotate: 180deg; }
+  .answer { max-width: 580px; padding: 4px 0 20px; }
+  .answer p { margin: 0; }
+  .answer p + p { margin-top: 12px; }
+  .answer strong { color: var(--fg); font-weight: 500; }
+
+  @media (max-width: 759px) {
+    .download-head { padding-bottom: 28px; }
+    .get { width: 100%; }
+    .brew { width: 100%; }
+    .brew code { flex: 1; padding-right: 0; font-size: 12px; }
+    .next { margin-top: 40px; }
+    .reference { padding-top: 56px; }
+    .specs > div { grid-template-columns: 88px 1fr; }
+  }
+</style>

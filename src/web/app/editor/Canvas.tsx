@@ -375,17 +375,20 @@ export function Canvas({ panels, background, inset, onCanvas, onEscape }: { pane
     const roots = new Set(createdRoots(doc, commit.created));
     if (duration) for (const id of roots) renderer.element(id)?.animate([{ opacity: 0, offset: 0 }], { duration, easing: 'ease-out' });
     const boards = page ? childrenOf(doc, page) : [];
-    if (boards.length && boards.every(node => roots.has(node.id))) return requestAnimationFrame(() => fitBoards(undefined, true, true));
+    if (boards.length && boards.every(node => roots.has(node.id))) {
+      if (!latest.current.draft && !latest.current.thread) requestAnimationFrame(() => fitBoards(undefined, true, true));
+      return;
+    }
     // The turn's boards grew past the view: follow them, unless the person has the camera (shouldFollow).
     requestAnimationFrame(() => {
-      const { turns, selection, page } = latest.current, turn = turns.find(({ actor }) => actor.id === commit.actor.id), camera = getCamera(), box = viewport.current;
+      const { turns, selection, page, draft, thread } = latest.current, turn = turns.find(({ actor }) => actor.id === commit.actor.id), camera = getCamera(), box = viewport.current;
       if (!turn || !camera || !box || !page) return;
       const ids = turn.artboards.filter(id => doc.nodes[id]);
       const room = { width: box.clientWidth - inset.left - inset.right, height: box.clientHeight - inset.top - inset.bottom };
       if (shouldFollow({
         label: commit.label, board: boardsRect(ids), camera: getTargetCamera() ?? camera, fitted: autoFit.current,
         view: { x: (inset.left - camera.x) / camera.zoom, y: (inset.top - camera.y) / camera.zoom, width: room.width / camera.zoom, height: room.height / camera.zoom },
-        touched: touchedAt.current >= Date.parse(turn.startedAt), selected: selection.length > 0, editing: !!editing.current || !!points.current, dragging: !!drag.current,
+        touched: touchedAt.current >= Date.parse(turn.startedAt), selected: selection.length > 0, editing: !!editing.current || !!points.current || !!draft || !!thread, dragging: !!drag.current,
         onPage: ids.length > 0 && ids.every(id => doc.nodes[id].parent === page),
       })) fitBoards(ids, true);
     });

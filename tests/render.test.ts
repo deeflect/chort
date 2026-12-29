@@ -624,4 +624,157 @@ describe('render and check performance paths', () => {
     });
     expect(result).toEqual({ rootType: 'frame', childNames: ['Badge', 'Label'], badEscape: false });
   });
+
+  it('tracks usesMouse, unlistens pointer on clear/drop, batches pointer layout reads before draw, and keeps LRU programs + clean Renderer.kids', async () => {
+    const result = await page.evaluate(async () => {
+      const { ShaderPainter } = await (new Function('return import("/render/shaders.ts")'))();
+      const { Renderer } = await (new Function('return import("/render/apply.ts")'))();
+
+      let activeMoveListeners = 0;
+      const origAdd = window.addEventListener.bind(window);
+      const origRemove = window.removeEventListener.bind(window);
+      window.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+        if (type === 'pointermove') activeMoveListeners++;
+        return origAdd(type, listener, options);
+      }) as typeof window.addEventListener;
+      window.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) => {
+        if (type === 'pointermove') activeMoveListeners--;
+        return origRemove(type, listener, options);
+      }) as typeof window.removeEventListener;
+
+      const makeBox = (left: number) => {
+        const el = document.createElement('div');
+        el.style.cssText = `position:fixed;left:${left}px;top:0;width:40px;height:40px`;
+        document.body.append(el);
+        return el;
+      };
+      const elStatic = makeBox(0), elMouseA = makeBox(0), elMouseB = makeBox(0);
+      const painter = new ShaderPainter();
+      painter.editor = true;
+      try {
+        // Non-interactive static shader must not attach window pointermove listener.
+        painter.sync('s', elStatic, { kind: 'ascii', colors: ['#000000', '#ffffff'], speed: 0, scale: 1 });
+        const listenersForStatic = activeMoveListeners;
+
+        const interactive = {
+          kind: 'custom' as const,
+          colors: ['#000000', '#ffffff'],
+          speed: 0,
+          scale: 1,
+          passes: [{ fragment: 'vec4 shade(vec2 uv, vec2 q) { return vec4(u_mouse.xy, 0.0, 1.0); }' }],
+        };
+        painter.sync('a', elMouseA, interactive);
+        painter.sync('b', elMouseB, interactive);
+        const listenersForInteractive = activeMoveListeners;
+
+        // Verify updatePointer skips static non-mouse entries and batches all getBoundingClientRect() reads before any draw().
+        const events: string[] = [];
+        const origRectA = elMouseA.getBoundingClientRect.bind(elMouseA);
+        const origRectB = elMouseB.getBoundingClientRect.bind(elMouseB);
+        const origRectS = elStatic.getBoundingClientRect.bind(elStatic);
+        elStatic.getBoundingClientRect = () => { events.push('rect:s'); return origRectS(); };
+        elMouseA.getBoundingClientRect = () => { events.push('rect:a'); return origRectA(); };
+        elMouseB.getBoundingClientRect = () => { events.push('rect:b'); return origRectB(); };
+        const origDraw = painter.draw.bind(painter);
+        painter.draw = (id: string, measure?: boolean, dt?: number) => {
+          events.push(`draw:${id}`);
+          return origDraw(id, measure, dt);
+        };
+
+        painter.updatePointer(20, 10, false, false);
+        const batchedEvents = [...events];
+        painter.draw = origDraw;
+
+        painter.drop('a');
+        painter.drop('b');
+        const listenersAfterDropMouse = activeMoveListeners;
+        painter.sync('a', elMouseA, interactive);
+        const listenersReattached = activeMoveListeners;
+        painter.clear();
+        const listenersAfterClear = activeMoveListeners;
+
+        // Verify LRU program cache (MAX_PROGRAMS = 128): touching shader 0 keeps it alive when shader 128 is compiled.
+        const glOk = !!document.createElement('canvas').getContext('webgl2');
+        let lruKeptZero = true, lruEvictedOne = true;
+        if (glOk) {
+          const makeCustom = (i: number) => ({
+            kind: 'custom' as const,
+            colors: ['#000000', '#ffffff'],
+            speed: 0,
+            scale: 1,
+            passes: [{ fragment: `vec4 shade(vec2 uv, vec2 q) { return vec4(${(i / 256).toFixed(5)}, uv.x, uv.y, 1.0); }` }],
+          });
+          for (let i = 0; i < 128; i++) painter.compile(makeCustom(i));
+          const keysBefore = [...painter.programs.keys()];
+          const key0 = keysBefore[0], key1 = keysBefore[1];
+          // Touch shader 0 via compile() AND via render/program() so it moves to MRU.
+          painter.sync('lru', elMouseA, makeCustom(0));
+          painter.compile(makeCustom(128));
+          lruKeptZero = painter.programs.has(key0);
+          lruEvictedOne = !painter.programs.has(key1);
+        }
+
+        // Verify Renderer.kids deletes entries when nodes and pages are removed.
+        const container = document.createElement('div');
+        document.body.append(container);
+        const renderer = new Renderer(container);
+        const doc = {
+          schema: 2, nextId: 10,
+          pages: {
+            p1: { id: 'p1', name: 'P1', order: 'a', background: '#fff' },
+            p2: { id: 'p2', name: 'P2', order: 'b', background: '#fff' },
+          },
+          dividers: {}, tokens: {}, tokenMeta: {}, comments: {},
+          nodes: {
+            b1: { id: 'b1', type: 'frame', name: 'B1', parent: 'p1', order: 'a', styles: [['width', '100px'], ['height', '100px']] },
+            c1: { id: 'c1', type: 'frame', name: 'C1', parent: 'b1', order: 'a', styles: [] },
+            leaf: { id: 'leaf', type: 'text', name: 'L', parent: 'c1', order: 'a', styles: [], text: 'hi' },
+            b2: { id: 'b2', type: 'frame', name: 'B2', parent: 'p2', order: 'a', styles: [['width', '100px'], ['height', '100px']] },
+          },
+        };
+        renderer.mount(doc);
+        const kidsBefore = [...renderer.kids.keys()].sort();
+        renderer.apply([
+          { op: 'remove', path: ['nodes', 'leaf'] },
+          { op: 'remove', path: ['nodes', 'c1'] },
+          { op: 'remove', path: ['nodes', 'b2'] },
+          { op: 'remove', path: ['pages', 'p2'] },
+        ]);
+        const kidsAfter = [...renderer.kids.keys()].sort();
+        renderer.dispose();
+        container.remove();
+
+        return {
+          listenersForStatic,
+          listenersForInteractive,
+          batchedEvents,
+          listenersAfterDropMouse,
+          listenersReattached,
+          listenersAfterClear,
+          lruKeptZero,
+          lruEvictedOne,
+          kidsBefore,
+          kidsAfter,
+        };
+      } finally {
+        window.addEventListener = origAdd;
+        window.removeEventListener = origRemove;
+        painter.destroy();
+        elStatic.remove();
+        elMouseA.remove();
+        elMouseB.remove();
+      }
+    });
+
+    expect(result.listenersForStatic).toBe(0);
+    expect(result.listenersForInteractive).toBe(1);
+    expect(result.batchedEvents).toEqual(['rect:a', 'rect:b', 'draw:a', 'draw:b']);
+    expect(result.listenersAfterDropMouse).toBe(0);
+    expect(result.listenersReattached).toBe(1);
+    expect(result.listenersAfterClear).toBe(0);
+    expect(result.lruKeptZero).toBe(true);
+    expect(result.lruEvictedOne).toBe(true);
+    expect(result.kidsBefore).toEqual(['b1', 'c1', 'p1', 'p2']);
+    expect(result.kidsAfter).toEqual(['b1', 'p1']);
+  });
 });

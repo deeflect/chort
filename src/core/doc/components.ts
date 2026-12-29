@@ -10,7 +10,7 @@
 import type { ComponentNotice, DisabledStyle, Doc, Node, NodeId, Style } from '../../shared/types.ts';
 import type { Box } from '../../shared/worker.ts';
 import { authoredPx } from '../../shared/layout.ts';
-import { cloneShader } from '../../shared/shader.ts';
+import { canHaveShader, cloneShader } from '../../shared/shader.ts';
 import { canMove, cloneMotion } from '../../shared/motion.ts';
 import type { NewNode, Operation } from '../../shared/ops.ts';
 import type { OpResult } from './ops.ts';
@@ -62,13 +62,13 @@ export function cloneTree(doc: Doc, id: NodeId, meta = false, ofMain = false, in
     children: [...(index.get(id) ?? [])].sort(byOrder).map(child => cloneTree(doc, child.id, meta, main, index, sources)) };
 }
 
-// Moves the threads of nodes about to be removed to the nearest layer that stays (or `to`), or to the page, so a redraw never drops them.
+// Moves the threads of nodes about to be removed to the nearest layer that stays, or to the page, so a redraw never drops them.
 // Call it before the nodes are deleted. Measured boxes keep the pin where it was drawn; without them the authored left / top have to do.
-export function reanchor(doc: Doc, removed: ReadonlySet<NodeId>, result: OpResult, measured?: Boxes, to?: NodeId): void {
+export function reanchor(doc: Doc, removed: ReadonlySet<NodeId>, result: OpResult, measured?: Boxes): void {
   for (const comment of Object.values(doc.comments)) {
     if (!removed.has(comment.nodeId)) continue;
     let at = comment.nodeId, x = 0, y = 0;
-    while (to === undefined ? removed.has(at) : at !== to) {
+    while (removed.has(at)) {
       const { styles, parent } = doc.nodes[at];
       x += authoredPx(styles, 'left') ?? 0; y += authoredPx(styles, 'top') ?? 0;
       at = parent;
@@ -134,11 +134,20 @@ export function mirror(doc: Doc, rootId: NodeId, kids: Map<string, Set<string>>,
       changed.add(node.id);
     };
     set('type', from.type);
-    // An overridden move the main's new type cannot play goes, or the whole edit would be refused.
+    // Incompatible type-specific overrides on an instance must be dropped when the main changes type, or validation would reject the edit.
+    let overChanged = false;
     const moves = over.has('@motion') ? node.motion?.filter(item => canMove(from.type, item.effect)) : undefined;
     if (moves && moves.length < node.motion!.length) {
       set('motion', moves.length ? moves : undefined);
-      if (same(node.motion, from.motion)) { over.delete('@motion'); if (over.size) node.over = [...over]; else delete node.over; }
+      if (same(node.motion, from.motion)) overChanged = over.delete('@motion') || overChanged;
+    }
+    if (!canHaveShader(from.type) && over.delete('@shader')) overChanged = true;
+    if (from.type !== 'video' && over.delete('@video')) overChanged = true;
+    if (from.type !== 'frame' && over.delete('@theme')) overChanged = true;
+    if (from.type !== 'image' && over.delete('@depthSrc')) overChanged = true;
+    if (overChanged) {
+      if (over.size) node.over = [...over]; else delete node.over;
+      changed.add(node.id);
     }
     if (!top && !over.has('@name')) set('name', from.name);
     for (const field of FIELDS) {

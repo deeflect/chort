@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launchBrowser } from '../src/core/worker/browser.ts';
-import { SNAPSHOT_LIMIT, digestPage, snapshotPage } from '../src/core/worker/snapshot.ts';
+import { SNAPSHOT_LIMIT, digestPage, snapshotPage, withVettedPage } from '../src/core/worker/snapshot.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==', 'base64');
 // The fixture pages are served by the test itself; nothing leaves the machine.
@@ -166,4 +166,32 @@ describe('page snapshot', () => {
     expect(ctaHover?.changes.backgroundColor).toEqual(['rgb(47, 91, 255)', 'rgb(29, 68, 216)']);
     expect(browser.browserContexts()).toHaveLength(1);
   }, 30000);
+
+  it('aborts malformed intercepted http(s) URLs in withVettedPage instead of throwing or leaving requests hanging', async () => {
+    let handler: ((req: { url: () => string; continue: () => Promise<void>; abort: () => Promise<void> }) => void) | undefined;
+    let aborted = 0;
+    const stubBrowser = {
+      createBrowserContext: async () => ({
+        newPage: async () => ({
+          setRequestInterception: async () => undefined,
+          on: (event: string, fn: typeof handler) => { if (event === 'request') handler = fn; },
+          setViewport: async () => undefined,
+          emulateMediaFeatures: async () => undefined,
+          goto: async () => {
+            handler?.({
+              url: () => 'http://[::malformed',
+              continue: async () => { throw Error('must not continue'); },
+              abort: async () => { aborted++; },
+            });
+          },
+          waitForNetworkIdle: async () => undefined,
+        }),
+        close: async () => undefined,
+      }),
+    } as unknown as Parameters<typeof withVettedPage>[0];
+
+    const out = await withVettedPage(stubBrowser, `${base}/`, 1280, 900, async () => 'ok');
+    expect(out).toBe('ok');
+    expect(aborted).toBe(1);
+  });
 });

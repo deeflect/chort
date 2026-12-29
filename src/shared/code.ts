@@ -34,7 +34,7 @@ const board = z.object({
 const systemElement = z.object({
   id, name: z.string().min(1), group: z.string().min(1).max(60).optional(),
   module: sourcePath, export: z.string().regex(/^[A-Za-z_$][\w$]*$/),
-  source: sourcePath.optional(), height: z.int().min(80).max(1200).optional(),
+  source: sourcePath.optional(), height: z.int().min(24).max(1200).optional(),
   states: z.record(id, stepsSchema).optional(),
   origin: originSchema.optional(),
 });
@@ -43,7 +43,7 @@ const systemComponent = z.object({
   module: sourcePath, export: z.string().regex(/^[A-Za-z_$][\w$]*$/),
   source: sourcePath.optional(),
   widths: z.array(z.int().min(320).max(3840)).min(1).max(6).optional(),
-  height: z.int().min(80).max(1600).optional(),
+  height: z.int().min(24).max(1600).optional(),
   states: z.record(id, stepsSchema).optional(),
   origin: originSchema.optional(),
 });
@@ -121,7 +121,7 @@ export type Thread = Target & { call?: FrameCall; sourceHash?: string; id: strin
 type Inspect = Project & { boardId?: string; width?: number; height?: number; state?: string; steps?: Steps };
 type Call<P,R> = { params: P; result: R };
 type ThumbSize = { width: number; height: number };
-type Layout = Project & { shared?: Manifest['shared']; trusted: boolean; boards: (Board & { row: number; columns: View[] })[]; system?: Manifest['system']; systemUsage?: SystemUsage; boardThumbs?: Record<string, string>; boardThumbSizes?: Record<string, ThumbSize>; portRefs?: Record<string, string> };
+type Layout = Project & { shared?: Manifest['shared']; trusted: boolean; unlinked?: boolean; boards: (Board & { row: number; columns: View[] })[]; system?: Manifest['system']; systemUsage?: SystemUsage; boardThumbs?: Record<string, string>; boardThumbSizes?: Record<string, ThumbSize>; portRefs?: Record<string, string> };
 // changes: the last source files changed on disk, by whoever wrote them.
 export type Status = { revision?: number; changes?: { revision: number; path: string }[]; running: boolean; origin: string | null; error: string | null };
 export type CodeToken = { name: string; theme?: string; value: string; group: 'Colors' | 'Radius' | 'Type' | 'Spacing' | 'Motion' | 'Other'; uses: number };

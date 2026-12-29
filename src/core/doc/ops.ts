@@ -3,7 +3,7 @@ import { authoredPx, BOARD_GAP_X, BOARD_GAP_Y, FALLBACK_BOARD_HEIGHT, FALLBACK_B
 import { mainAt, mainOf, shownState } from '../../shared/states.ts';
 import { canHaveShader, cloneShader, mapShaderColors } from '../../shared/shader.ts';
 import { canMove, cloneMotion, isMotionList } from '../../shared/motion.ts';
-import { themeName } from '../../shared/tokens.ts';
+import { isSafeTokenValue, themeName, TOKEN_NAME } from '../../shared/tokens.ts';
 import type { NewNode, Operation } from '../../shared/ops.ts';
 import { childrenIndex, compareOrder, orderAfter, orderBetween, orderBetweenKeys, pageOrder } from './order.ts';
 import { cloneTree, noteReanchored, reanchor, unlink, type Boxes } from './components.ts';
@@ -11,7 +11,6 @@ import { cloneTree, noteReanchored, reanchor, unlink, type Boxes } from './compo
 export type OpResult = { touched: Record<NodeId, string[] | '*'>; created: NodeId[]; copies?: [NodeId, NodeId][][]; notices?: Notice[] };
 const own = (o: object, key: string) => Object.hasOwn(o, key);
 const safe = (id: string) => id !== '__proto__' && id !== 'constructor' && id !== 'prototype';
-const TOKEN_NAME = /^--[a-zA-Z0-9_-]+$/;
 const GENERIC_MEDIA_NAMES = new Set(['Image', 'Video', 'SVG']);
 const message = ({ author, text, at, attachments }: { author: Actor; text: string; at: string; attachments?: Attachment[] }) => ({ author, text, at, ...(attachments && { attachments }) });
 export const unknownNode = (id: string) => `Unknown node ${id}. Ids change after a delete or a replace; find the node with find_nodes or get_tree_summary.`;
@@ -167,7 +166,7 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
         doc.nodes[target.id] = { ...fields, ...(fields.shader ? { shader: cloneShader(fields.shader) } : {}), name, id: target.id, parent: target.parent, order: target.order, styles: styles.map(pair => [...pair]), ...retained(root, target) };
       }
       const dropped = new Set([...old].filter(id => !planned.has(id)));
-      reanchor(doc, dropped, result, measured, target.id);
+      reanchor(doc, dropped, result, measured);
       for (const id of dropped) { mark(result, id); delete doc.nodes[id]; }
       for (const [id, item] of planned) {
         const { input, parent, order } = item;
@@ -259,6 +258,15 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
         // An empty value clears the declaration, as style.setProperty(name, '') does.
         for (const [p, v] of set ?? []) { n.styles = n.styles.filter(([name]) => name !== p); if (n.off) n.off = n.off.filter(([name]) => name !== p); if (v.trim()) n.styles.push([p, v]); mark(result, id, p); }
         if (off !== undefined) { n.off = off.map(pair => [...pair]); mark(result, id, 'off'); }
+      }
+      if (op.screenPins) {
+        const { board, image, sx, sy } = op.screenPins;
+        for (const pin of Object.values(doc.comments)) {
+          if (pin.nodeId !== board && pin.nodeId !== image) continue;
+          pin.offset = { x: pin.offset.x * sx, y: pin.offset.y * sy };
+          const r = pin.region;
+          if (r) pin.region = { x: r.x * sx, y: r.y * sy, width: r.width * sx, height: r.height * sy };
+        }
       }
       break;
     }
@@ -451,7 +459,7 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
         if (doc.themes) for (const overrides of Object.values(doc.themes)) delete overrides[name];
       }
       for (const [name, value] of Object.entries(op.args.set ?? {})) {
-        if (!safe(name) || !name.startsWith('--')) throw new Error('Invalid token');
+        if (!safe(name) || !TOKEN_NAME.test(name) || !isSafeTokenValue(value)) throw new Error('Invalid token');
         if (op.args.createOnly && own(doc.tokens, name)) throw new Error(`Token already exists: ${name}`);
         doc.tokens[name] = value;
       }
@@ -467,8 +475,9 @@ export function applyOperation(doc: Doc, op: Operation, measured?: Boxes): OpRes
           doc.themes ??= {};
           const bucket = doc.themes[theme] ??= {};
           for (const [name, value] of Object.entries(overrides)) {
-            if (!safe(name) || !name.startsWith('--')) throw new Error(`Invalid token: ${name}`);
+            if (!safe(name) || !TOKEN_NAME.test(name)) throw new Error(`Invalid token: ${name}`);
             if (value === null) { delete bucket[name]; continue; }
+            if (!isSafeTokenValue(value)) throw new Error(`Invalid token: ${name}`);
             if (!own(doc.tokens, name)) throw new Error(`Unknown token: ${name}`);
             bucket[name] = value;
           }

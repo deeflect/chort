@@ -32,8 +32,8 @@ type Deps = { server: Server; open: ReturnType<typeof createOpenDocuments>; even
 export function createSocket(deps: Deps) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
   wss.on('error', () => {});
-  const clients = new Map<WebSocket, { watched: Set<string>; snapshot: (file: string) => Promise<void> }>();
-  const broadcast = (message: ServerMessage, filter?: (watched: Set<string>) => boolean) => {
+  const clients = new Map<WebSocket, { watched: Map<string, number>; snapshot: (file: string, expectedToken?: number) => Promise<void> }>();
+  const broadcast = (message: ServerMessage, filter?: (watched: Map<string, number>) => boolean) => {
     let payload: string | undefined;
     for (const [ws, client] of clients) {
       if (ws.readyState !== ws.OPEN || (filter && !filter(client.watched))) continue;
@@ -47,7 +47,14 @@ export function createSocket(deps: Deps) {
     deps.events.on('agents', ({ list }) => broadcast({ type: 'agents', list })),
     deps.events.on('files', () => broadcast({ type: 'files' })),
     deps.events.on('fileMoved', ({ from, to }) => {
-      for (const client of clients.values()) if (client.watched.delete(from)) { if (to) client.watched.add(to); else deps.open.release(from); }
+      for (const client of clients.values()) {
+        const token = client.watched.get(from);
+        if (token !== undefined) {
+          client.watched.delete(from);
+          if (to) { if (!client.watched.has(to)) client.watched.set(to, token); }
+          else deps.open.release(from);
+        }
+      }
       broadcast({ type: 'fileMoved', from, to });
     }),
     deps.events.on('history', ({ file, undo, redo }) => broadcast({ type: 'history', file, undo, redo }, watched => watched.has(file))),
@@ -60,10 +67,13 @@ export function createSocket(deps: Deps) {
   });
   wss.on('connection', ws => {
     ws.on('error', () => ws.terminate());
-    const watched = new Set<string>();
-    const send = (message: ServerMessage) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message)); };
-    async function snapshot(file: string) {
+    const watched = new Map<string, number>();
+    let nextWatchToken = 0;
+    let closed = false;
+    const send = (message: ServerMessage) => { if (!closed && ws.readyState === ws.OPEN) ws.send(JSON.stringify(message)); };
+    async function snapshot(file: string, expectedToken?: number) {
       const entry = await deps.open.get(file);
+      if (closed || !watched.has(file) || (expectedToken !== undefined && watched.get(file) !== expectedToken)) return;
       const turns = deps.turns.running(file);
       send({ type: 'snapshot', file, doc: entry.store.snapshot(), rev: entry.store.rev, turn: turns[0] ?? deps.turns.get(file).at(-1) ?? null, turns });
       // Also follows a watch and an external reload, which clears the stacks without a commit.
@@ -74,16 +84,27 @@ export function createSocket(deps: Deps) {
     send({ type: 'saveErrors', list: deps.open.saveErrors() });
     ws.on('message', bytes => {
       void (async () => {
+        if (closed) return;
         let message: z.infer<typeof simple>;
         try { message = simple.parse(JSON.parse(bytes.toString())); }
         catch { send({ type: 'result', id: '', ok: false, error: 'Invalid message' }); return; }
         try {
           switch (message.type) {
             case 'watch': {
-              const added = !watched.has(message.file);
-              if (added) { watched.add(message.file); deps.open.retain(message.file); }
-              try { await snapshot(message.file); }
-              catch (error) { if (added && watched.delete(message.file)) deps.open.release(message.file); throw error; }
+              if (closed) break;
+              const existing = watched.get(message.file);
+              const added = existing === undefined;
+              const token = added ? ++nextWatchToken : existing;
+              if (added) { watched.set(message.file, token); deps.open.retain(message.file); }
+              try {
+                await snapshot(message.file, token);
+              } catch (error) {
+                if (added && watched.get(message.file) === token) {
+                  watched.delete(message.file);
+                  deps.open.release(message.file);
+                }
+                throw error;
+              }
               break;
             }
             case 'unwatch': if (watched.delete(message.file)) deps.open.release(message.file); break;
@@ -139,7 +160,14 @@ export function createSocket(deps: Deps) {
         } catch (error) { send({ type: 'result', id: message.type === 'op' ? message.id : ['undo', 'redo', 'undoTurn'].includes(message.type) ? message.type : '', ok: false, error: plainError(error) }); }
       })();
     });
-    ws.on('close', () => { clients.delete(ws); deps.focus.clearSelection(ws); for (const file of watched) deps.open.release(file); });
+    ws.on('close', () => {
+      closed = true;
+      clients.delete(ws);
+      deps.focus.clearSelection(ws);
+      const openFiles = [...watched.keys()];
+      watched.clear();
+      for (const file of openFiles) deps.open.release(file);
+    });
   });
   return { wss, getFocus: deps.focus.get, close: () => new Promise<void>(resolve => { for (const off of subscriptions) off(); for (const client of wss.clients) client.terminate(); clients.clear(); wss.close(() => resolve()); }) };
 }

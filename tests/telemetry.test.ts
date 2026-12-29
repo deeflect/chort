@@ -271,18 +271,25 @@ describe('core telemetry consent, privacy, and resilience', () => {
     }
   });
 
-  it('respects DO_NOT_TRACK without clobbering disk and caps shutdown time on hanging network', async () => {
+  it('respects DO_NOT_TRACK without clobbering disk, never hits prod under Vitest, and caps shutdown time on hanging network', async () => {
     const { configPath } = await tempConfig();
     await writeFile(configPath, JSON.stringify({ installId, enabled: true, decided: true }), { mode: 0o600 });
-    const dnt = createTelemetry({ system, dev: false, packaged: true, configPath, env: { DO_NOT_TRACK: '1' } });
-    await dnt.init();
-    expect(dnt.state()).toEqual({ enabled: false, decided: true, lockedByEnv: true });
-    await dnt.close();
-    // Disk still holds the user's own setting rather than being overwritten by a one-off env var.
-    const next = createTelemetry({ system, dev: false, packaged: true, configPath, env: {} });
-    await next.init();
-    expect(next.state()).toEqual({ enabled: true, decided: true, lockedByEnv: false });
-    await next.close();
+    const globalFetch = vi.spyOn(globalThis, 'fetch');
+    try {
+      const dnt = createTelemetry({ system, dev: false, packaged: true, configPath, env: { DO_NOT_TRACK: '1' } });
+      await dnt.init();
+      expect(dnt.state()).toEqual({ enabled: false, decided: true, lockedByEnv: true });
+      await dnt.close();
+      // Disk still holds the user's own setting rather than being overwritten by a one-off env var.
+      // Even with env: {} (stripping VITEST) and no url/fetch override, Vitest must never hit the default production URL.
+      const next = createTelemetry({ system, dev: false, packaged: true, configPath, env: {} });
+      await next.init();
+      expect(next.state()).toEqual({ enabled: true, decided: true, lockedByEnv: false });
+      await next.close();
+      expect(globalFetch).not.toHaveBeenCalled();
+    } finally {
+      globalFetch.mockRestore();
+    }
 
     // Hanging fetch: close() must finish within ~1.2s (never triggering Electron's 5s quit warning).
     const hanging = createTelemetry({
@@ -302,9 +309,54 @@ describe('core telemetry consent, privacy, and resilience', () => {
     expect(Date.now() - t0).toBeLessThan(1_800);
   });
 
+  it('deduplicates file_opened per file and actor kind within a session', async () => {
+    const receiver = await stubReceiver();
+    const { configPath } = await tempConfig();
+    try {
+      const telemetry = createTelemetry({ system, dev: false, packaged: true, configPath, url: receiver.url, env: {} });
+      await telemetry.init();
+      await telemetry.decide(true);
+      telemetry.trackFileOpenedOnce('App.chort', 'draft', 'agent');
+      telemetry.trackFileOpenedOnce('App.chort', 'draft', 'agent');
+      telemetry.trackFileOpenedOnce('App.chort', 'draft', 'editor');
+      telemetry.trackFileOpenedOnce('Site.chort-code', 'code', 'agent');
+      telemetry.trackFileOpenedOnce('Site.chort-code', 'code', 'agent');
+      await telemetry.flush();
+      expect(receiver.batches).toHaveLength(1);
+      const events = (receiver.batches[0] as { events: { event: string; props?: Record<string, unknown> }[] }).events;
+      expect(events.map(e => ({ event: e.event, props: e.props }))).toEqual([
+        { event: 'file_opened', props: { kind: 'draft', by: 'agent' } },
+        { event: 'file_opened', props: { kind: 'draft', by: 'editor' } },
+        { event: 'file_opened', props: { kind: 'code', by: 'agent' } },
+      ]);
+      expect(receiver.rawBodies.join('')).not.toContain('App.chort');
+      expect(receiver.rawBodies.join('')).not.toContain('Site.chort-code');
+      await telemetry.close();
+    } finally {
+      await receiver.close();
+    }
+  });
+
+  it('classifies conflicts, validation, trust, not-found, and browser errors into existing ERROR_KINDS', () => {
+    expect(classifyErrorKind(new Error('Write conflict: unseen edits to the same fields'))).toBe('ConflictError');
+    expect(classifyErrorKind(new Error('Stale write: expectedRev 3 was refused'))).toBe('ConflictError');
+    expect(classifyErrorKind(new Error('Document revision conflict: expected rev 2'))).toBe('ConflictError');
+    expect(classifyErrorKind(new Error('Link the trusted repo checkout first'))).toBe('TrustError');
+    expect(classifyErrorKind(new Error('write_html did not run: its arguments do not match.'))).toBe('ValidationError');
+    expect(classifyErrorKind(new Error('Not a text node: n2. Find a child text ID'))).toBe('ValidationError');
+    expect(classifyErrorKind(new Error('Unknown board "hero". Available: main'))).toBe('NotFoundError');
+    const proto = new Error('Runtime.callFunctionOn timed out');
+    proto.name = 'ProtocolError';
+    expect(classifyErrorKind(proto)).toBe('TimeoutError');
+    const closed = new Error('Session closed.');
+    closed.name = 'ProtocolError';
+    expect(classifyErrorKind(closed)).toBe('BrowserError');
+  });
+
   it('requires browser Origin on telemetry.set, telemetry.decide, and telemetry.track', async () => {
     const { configPath } = await tempConfig();
-    const telemetry = createTelemetry({ system, dev: false, packaged: true, configPath, env: {} });
+    const receiver = await stubReceiver();
+    const telemetry = createTelemetry({ system, dev: false, packaged: true, configPath, url: receiver.url, env: {} });
     await telemetry.init();
     const api = createApi({ root: process.cwd(), port: 1, system, telemetry } as Parameters<typeof createApi>[0]);
     const server = await createHttp({ port: 0, api });
@@ -331,6 +383,7 @@ describe('core telemetry consent, privacy, and resilience', () => {
       expect(await ok.json()).toEqual({ enabled: false, decided: true, lockedByEnv: false });
     } finally {
       await telemetry.close();
+      await receiver.close();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });

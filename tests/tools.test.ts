@@ -17,7 +17,7 @@ import { createAgents } from '../src/core/agents.ts';
 import { createToolRegistry } from '../src/core/tools/registry.ts';
 import { createJsonPager } from '../src/core/tools/contract.ts';
 import { parseOperation } from '../src/core/doc/parse.ts';
-import { createMcp } from '../src/core/mcp.ts';
+import { createMcp, published } from '../src/core/mcp.ts';
 import { createAssets } from '../src/core/assets.ts';
 import { createExporter } from '../src/core/export.ts';
 import { defaultLayer } from '../src/shared/shader.ts';
@@ -172,7 +172,7 @@ test('Paper-shaped tools execute against one workspace and writes publish throug
   await call('restore_checkpoint', { turnId });
   await call('archive_nodes', { nodeIds: [board] });
   expect(seen.size).toBeGreaterThan(20);
-  expect(h.registry.tools).toHaveLength(52);
+  expect(h.registry.tools).toHaveLength(53);
   expect(h.stage.apply).toHaveBeenCalled();
   h.turns.close(); await h.open.close();
 });
@@ -196,11 +196,11 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
     expect(initialized.result.result.serverInfo.version).toBe('0.2.6');
     const legacy = await send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, '2025-11-25');
     expect(legacy.status).toBe(200);
-    expect(legacy.result.result.tools).toHaveLength(52);
+    expect(legacy.result.result.tools).toHaveLength(53);
     const coreList = await send({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} }, '2025-11-25', '?profile=core');
     expect(coreList.status).toBe(200);
     const coreNames = coreList.result.result.tools.map((t: { name: string }) => t.name);
-    expect(coreNames).toHaveLength(43); // Draft-only registry, without code_project
+    expect(coreNames).toHaveLength(44); // Draft-only registry, without code_project
     expect(coreNames).toContain('export');
     // Tools named by truncation `next`, the skill or HANDOFF.md stay in the core profile.
     expect(coreNames).toEqual(expect.arrayContaining(['get_selection', 'get_children', 'archive_nodes', 'compare_url']));
@@ -209,7 +209,7 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
     const modernMeta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'Claude Code', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} };
     const modern = await send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: modernMeta } }, '2026-07-28');
     expect(modern.status, JSON.stringify(modern.result)).toBe(200);
-    expect(modern.result.result.tools).toHaveLength(52);
+    expect(modern.result.result.tools).toHaveLength(53);
     const tools = modern.result.result.tools as { name: string; annotations: Record<string, boolean> }[];
     // Only hints that differ from the MCP defaults (readOnly false, destructive true, idempotent false, openWorld true) go on the wire.
     const hints = Object.fromEntries(tools.map(t => [t.name, t.annotations]));
@@ -1092,7 +1092,7 @@ test('check_design and get_tokens stay inside the read budget and name the call 
   }
   expect(seen.length).toBe(600);
   expect(new Set(seen).size).toBe(600);
-  for (let i = 0; i < 6; i++) await h.registry.call('set_tokens', { fileId, tokens: Array.from({ length: 100 }, (_, j) => ({ type: 'color' as const, name: `--c-${i}-${j}`, value: `color-mix(in srgb, red ${j}%, blue) /* ${'y'.repeat(40)} */` })) }, 'Codex');
+  for (let i = 0; i < 6; i++) await h.registry.call('set_tokens', { fileId, tokens: Array.from({ length: 100 }, (_, j) => ({ type: 'color' as const, name: `--c-${i}-${j}`, value: `color-mix(in srgb, red ${j}%, var(--${'y'.repeat(40)}, blue))` })) }, 'Codex');
   for (const format of ['css', 'tailwind'] as const) {
     const names: string[] = [];
     let call: Record<string, unknown> | undefined = { fileId, format };
@@ -1689,4 +1689,47 @@ describe('video export', () => {
       expect(timeout).toHaveBeenCalledWith(60_000);
     } finally { timeout.mockRestore(); await t.close(); }
   });
+});
+
+test('published() memoizes JSON schema generation across repeated MCP registrations and requests', () => {
+  type JsonSchemaOut = { type: string; properties: { name: { type: string }; target: { type: string; const: string } } };
+  type StandardWrapped = { '~standard': { jsonSchema: { input: (options: unknown) => JsonSchemaOut } } };
+  const inputSpy = vi.fn((options: unknown) => ({
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      name: { type: 'string', minLength: 1, maxLength: 100 },
+      target: { type: 'string', const: (options as { target?: string; nested?: { v?: string } })?.nested?.v ?? (options as { target?: string })?.target ?? 'default' },
+    },
+  }));
+  const fakeSchema = {
+    '~standard': {
+      version: 1,
+      vendor: 'test',
+      jsonSchema: { input: inputSpy },
+    },
+  };
+  const firstWrap = published(fakeSchema) as unknown as StandardWrapped;
+  const secondWrap = published(fakeSchema) as unknown as StandardWrapped;
+  const out1 = firstWrap['~standard'].jsonSchema.input({ target: 'draft-2020-12' });
+  const out2 = secondWrap['~standard'].jsonSchema.input({ target: 'draft-2020-12' });
+  expect(out2).toBe(out1);
+  expect(inputSpy).toHaveBeenCalledTimes(1);
+  expect(out1).toEqual({
+    type: 'object',
+    properties: {
+      name: { type: 'string' },
+      target: { type: 'string', const: 'draft-2020-12' },
+    },
+  });
+  const outDraft7 = secondWrap['~standard'].jsonSchema.input({ target: 'draft-07' });
+  expect(inputSpy).toHaveBeenCalledTimes(2);
+  expect(outDraft7.properties.target.const).toBe('draft-07');
+  // Nested object options bypass cache instead of colliding on top-level key serialization.
+  const nestedA = secondWrap['~standard'].jsonSchema.input({ nested: { v: 'a' } });
+  const nestedB = secondWrap['~standard'].jsonSchema.input({ nested: { v: 'b' } });
+  expect(nestedA.properties.target.const).toBe('a');
+  expect(nestedB.properties.target.const).toBe('b');
+  expect(inputSpy).toHaveBeenCalledTimes(4);
 });

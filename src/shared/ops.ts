@@ -13,7 +13,7 @@ export type Operation =
   | { name: 'duplicateNodes'; args: { ids: NodeId[]; parent?: string; before?: string; styles?: { set?: Style[]; remove?: string[] }[] } } // styles[i] is set on the copy of ids[i] (⌥ drag)
   | { name: 'lockNodes'; args: { ids: NodeId[]; locked: boolean } }
   | { name: 'groupNodes'; args: { ids: NodeId[]; name: string; styles: Style[]; updates?: { id: NodeId; set?: Style[]; remove?: string[] }[] } }
-  | { name: 'setStyles'; args: { ids?: NodeId[]; set?: Style[]; remove?: string[]; off?: DisabledStyle[]; updates?: { id: NodeId; set?: Style[]; remove?: string[]; off?: DisabledStyle[] }[]; state?: string } } // state: write into node.states[state] on a main
+  | { name: 'setStyles'; screenPins?: { board: NodeId; image: NodeId; sx: number; sy: number }; args: { ids?: NodeId[]; set?: Style[]; remove?: string[]; off?: DisabledStyle[]; updates?: { id: NodeId; set?: Style[]; remove?: string[]; off?: DisabledStyle[] }[]; state?: string } } // state: write into node.states[state] on a main
   | { name: 'setText'; args: { id: NodeId; text: string } }
   | { name: 'setSvg'; args: { id: NodeId; svg: string } }
   | { name: 'setImage'; args: { updates: { id: NodeId; src: string; alt?: string }[] } }

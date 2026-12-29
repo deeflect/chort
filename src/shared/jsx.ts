@@ -98,28 +98,35 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
   const write = (item: Node, isRoot = false, depth = 0): string => { const out = render(item, isRoot, depth); options.sizes?.set(item.id, out.length); return out; };
   // Component states: a main or instance root inside the exported tree scopes its nodes' state deltas (a nested one keeps its own scope).
   const tailwind = options.format === 'tailwind';
-  const tokenMap = options.tokenMap ?? (tailwind ? tailwindTokenMap(Object.keys(doc.tokens), doc.tokenMeta) : undefined);
+  const tokenMap = options.tokenMap ?? (tailwind ? tailwindTokenMap(doc.tokens, doc.tokenMeta, doc.themes) : undefined);
   const rewriteTokens = (value: string) => tokenMap ? value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, tokenMap.get(token) ?? token)) : value;
   const up = (item: Node) => { for (let at: Node | undefined = item; at; at = at.id === nodeId ? undefined : doc.nodes[at.parent]) if (isBoundary(doc.nodes, at)) return at.id; };
-  const rules = new Map<string, string[]>(); // scope root -> its state classes were used (tailwind) or its CSS rules (inline styles)
+  const rules = new Map<string, string[]>(); // scope root -> ordered CSS rules, empty for utility-only scopes
   const skipped = new Map<string, string[]>(); // scope root -> one JSX comment per state declaration this format cannot carry
-  const states = (item: Node, scope: string, picked: string | undefined): { classes: string[]; data: boolean } => {
+  const states = (item: Node, scope: string, picked: string | undefined, ruled: string[]): { classes: string[]; data: boolean } => {
     const classes: string[] = [];
     let data = false;
     // Fixed order (hover, focus, pressed, disabled, then custom names): a later rule wins at equal specificity.
     for (const [name, pairs] of Object.entries(item.states ?? {}).sort(([a], [b]) => stateRank(a) - stateRank(b) || (a < b ? -1 : a > b ? 1 : 0))) {
       if (name === picked) continue;
-      const safe: [string, string][] = [];
+      const ordered: [string, string][] = [], utilities: [string, string][] = [];
       for (const [property, raw] of pairs) {
         const bare = rewriteTokens(raw.replace(/\s*!important\s*$/i, '')), value = tailwind && !bare.includes("'") ? bare.replace(/"/g, "'") : bare; // className="..." cannot hold "
-        if (stateDeclaration(property, value) && !(tailwind && value.includes('"'))) safe.push([property, value]);
-        else (skipped.get(scope) ?? skipped.set(scope, []).get(scope)!).push(`{/* ${commentText(`state ${name} of ${JSON.stringify(item.name)} (${item.id}): ${property} is not exported`)} */}`);
+        // Tailwind sorts utilities. Keep competing declarations in the same cascade across states.
+        if (!stateDeclaration(property, value) || tailwind && value.includes('"')) (skipped.get(scope) ?? skipped.set(scope, []).get(scope)!).push(`{/* ${commentText(`state ${name} of ${JSON.stringify(item.name)} (${item.id}): ${property} is not exported`)} */}`);
+        else if (tailwind && !ruled.some(other => shorthandsOverlap(property, other))) utilities.push([property, value]);
+        else ordered.push([property, value]);
       }
-      if (!safe.length) continue;
+      if (!ordered.length && !utilities.length) continue;
       const [onRoot, onGroup, css] = variants(name), root = item.id === scope;
       const found = rules.get(scope) ?? rules.set(scope, []).get(scope)!;
-      if (tailwind) for (const prefix of root ? onRoot : onGroup.map(group => `${group}/c${scope}`)) for (const [property, value] of safe) classes.push(`${prefix}:[${property}:${encode(value)}]!`);
-      else { found.push(`${css.map(selector => `[data-c="${scope}"]${selector}${root ? '' : ` [data-n="${item.id}"]`}`).join(',')}{${safe.map(([property, value]) => `${property}:${value} !important`).join(';')}}`); data = !root; }
+      if (utilities.length) for (const prefix of root ? onRoot : onGroup.map(group => `${group}/c${scope}`)) for (const [property, value] of utilities) classes.push(`${prefix}:[${property}:${encode(value)}]!`);
+      if (ordered.length) {
+        const selectors = css.map(selector => `[data-c="${scope}"]${selector}${root ? '' : ` [data-n="${item.id}"]`}`).join(',');
+        const rule = `${selectors}{${ordered.map(([property, value]) => `${property}:${value} !important`).join(';')}}`;
+        found.push(tailwind && name === 'hover' ? `@media (hover: hover){${rule}}` : rule);
+        data = !root;
+      }
     }
     return { classes, data };
   };
@@ -127,18 +134,18 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
     const children = kids(item);
     const tag = item.type === 'svg' ? 'div' : safeTag(item.tag, item.type === 'image' ? 'img' : item.type === 'video' ? 'video' : 'div');
     const scope = up(item), picked = shownState(doc.nodes, item.id); // the canvas pick, also from a boundary above the exported node
-    const own = scope && !options.styleClass ? states(item, scope, picked) : { classes: [], data: false };
     // A property a state rule sets drops a base !important: on the canvas the state replaces the base pair, and an inline !important would beat the rule.
     const ruled = scope ? Object.values(item.states ?? {}).flatMap(pairs => pairs.map(([property]) => property)) : [];
+    const own = scope && !options.styleClass ? states(item, scope, picked, ruled) : { classes: [], data: false };
     const base = { ...item, styles: stateStyles(item.styles, item.states, picked).map(([property, value]) => [property, rewriteTokens(ruled.some(p => p === property || shorthandsOverlap(p, property)) ? value.replace(/\s*!important\s*$/i, '') : value)] as [string, string]) };
     const inner = item.type === 'frame' ? list(item, children, 0, depth + 1) : '';
-    const group = scope === item.id && rules.has(item.id), css = group && !tailwind ? rules.get(item.id)!.join('') : '', notes = scope === item.id ? skipped.get(item.id)?.join('') ?? '' : '';
+    const group = scope === item.id && rules.has(item.id), css = group ? rules.get(item.id)!.join('') : '', notes = scope === item.id ? skipped.get(item.id)?.join('') ?? '' : '';
     // A shader frame exports a static gradient fallback (when it has no fill of its own) and its params as data-shader; media nodes keep their source and export data-shader.
     const hasShader = !!item.shader && (item.type === 'frame' || item.type === 'image' || item.type === 'video');
     const exportedShader = hasShader ? (tokenMap ? mapShaderColors(item.shader!, rewriteTokens) : item.shader!) : undefined;
     const shaded = base.type === 'frame' && exportedShader ? { ...base, styles: base.styles.some(([name]) => ['background', 'background-color', 'background-image'].includes(name)) ? base.styles : [['background', shaderFallback(exportedShader)] as [string, string], ...base.styles] } : base;
     const theme = isRoot ? rootTheme : item.theme;
-    const data = `${group && !tailwind ? ` data-c="${item.id}"` : ''}${own.data ? ` data-n="${item.id}"` : ''}${scope === item.id && item.state ? ` data-state="${item.state}"` : ''}${theme ? ` data-theme="${theme}"` : ''}`;
+    const data = `${css ? ` data-c="${item.id}"` : ''}${own.data ? ` data-n="${item.id}"` : ''}${scope === item.id && item.state ? ` data-state="${item.state}"` : ''}${theme ? ` data-theme="${theme}"` : ''}`;
     const overrides = theme && doc.themes?.[theme];
     const rootTokens: [string, string][] = (isRoot || overrides) && options.includeTokens !== false
       ? Object.entries(isRoot ? { ...doc.tokens, ...overrides } : themeDeclarations(Object.entries(doc.tokens), overrides || {}))

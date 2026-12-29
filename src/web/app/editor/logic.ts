@@ -1,7 +1,6 @@
 import { projectPages } from '../../../shared/project-nav.ts';
 // Pure editor maths: camera, fit, layer rows, drop targets, resize. No DOM, so tests import it directly.
 import { BOARD_BACKGROUND, type NewNode, type Operation } from '../../../shared/ops.ts';
-import { isShadcnColorToken, isShadcnRadiusToken } from '../../../shared/tokens.ts';
 import type { Actor, Comment, Doc, LayoutGrid, Node, Page, Style, Turn } from '../../../shared/types.ts';
 import type { GlyphState } from '../ui/glyph/Glyph.tsx';
 
@@ -121,8 +120,17 @@ export function childrenOf(doc: Doc, parent: string, rev?: number): Node[] {
 
 // These layers in the order the layers list shows them, whatever order they were picked in.
 export function inLayerOrder(doc: Doc, page: string, ids: readonly string[]): string[] {
-  const rows = flattenLayers(doc, page, new Set(Object.keys(doc.nodes))).map(row => row.node.id);
-  return [...ids].sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
+  if (ids.length <= 1) return [...ids];
+  const kids = childMap(doc);
+  const rank = new Map<string, number>();
+  const walk = (parent: string) => {
+    for (const node of kids.get(parent) ?? []) {
+      rank.set(node.id, rank.size);
+      if (node.type === 'frame' && kids.get(node.id)?.length) walk(node.id);
+    }
+  };
+  walk(page);
+  return [...ids].sort((a, b) => (rank.get(a) ?? -1) - (rank.get(b) ?? -1));
 }
 
 // Every parent's children in childrenOf order, built in one pass (cached per revision when rev is known).
@@ -768,78 +776,7 @@ export const addDividerArgs = (doc: Doc, pageId: string) => ({ order: pageItems(
 export const removeDividerArgs = (doc: Doc, id: string) => ({ order: pageItems(doc).map(itemId).filter(item => item !== id), removeDividerIds: [id] });
 
 // Theme tab: token types matching TAILWIND_TOKEN_NAMESPACE. A token's type is its tokenMeta type, else its name prefix.
-export const TOKEN_TYPES = [
-  { type: 'color', label: 'Color', prefix: '--color-', value: '#FFFFFF' },
-  { type: 'spacing', label: 'Spacing', prefix: '--spacing-', value: '8px' },
-  { type: 'radius', label: 'Radius', prefix: '--radius-', value: '8px' },
-  { type: 'fontFamily', label: 'Font family', prefix: '--font-', value: 'Inter' },
-  { type: 'fontSize', label: 'Font size', prefix: '--text-', value: '13px' },
-  { type: 'fontWeight', label: 'Font weight', prefix: '--font-weight-', value: '400' },
-  { type: 'lineHeight', label: 'Line height', prefix: '--leading-', value: '20px' },
-  { type: 'letterSpacing', label: 'Letter spacing', prefix: '--tracking-', value: '0em' },
-  { type: 'shadow', label: 'Shadow', prefix: '--shadow-', value: '0 4px 12px #00000066' },
-  { type: 'opacity', label: 'Opacity', prefix: '--opacity-', value: '50%' },
-  { type: 'breakpoint', label: 'Breakpoint', prefix: '--breakpoint-', value: '768px' },
-  { type: 'container', label: 'Container', prefix: '--container-', value: '1200px' },
-] as const;
-export type TokenType = typeof TOKEN_TYPES[number]['type'] | 'other';
-// Longest prefix first, so --font-weight- wins over --font-.
-const BY_PREFIX = [...TOKEN_TYPES].sort((a, b) => b.prefix.length - a.prefix.length);
-const COLOR_TOKEN_VALUE = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(|transparent$|currentcolor$)/i;
-function resolveTokenValue(doc: Doc, name: string): string {
-  const seen = new Set<string>();
-  let current = name;
-  while (!seen.has(current)) {
-    seen.add(current);
-    const value = (doc.tokens[current] ?? '').trim();
-    const ref = /^var\(\s*(--[a-zA-Z0-9_-]+)\s*\)$/.exec(value);
-    if (!ref || !Object.hasOwn(doc.tokens, ref[1])) return value;
-    current = ref[1];
-  }
-  return '';
-}
-export function tokenType(doc: Doc, name: string): TokenType {
-  const meta = doc.tokenMeta[name]?.type;
-  const explicit = TOKEN_TYPES.find(item => item.type === meta)?.type;
-  if (explicit) return explicit;
-  if (name.endsWith('--line-height')) return 'lineHeight';
-  if (name.endsWith('--letter-spacing')) return 'letterSpacing';
-  if (name.endsWith('--font-weight')) return 'fontWeight';
-  if (name.startsWith('--text-') && COLOR_TOKEN_VALUE.test(resolveTokenValue(doc, name))) return 'color';
-  return BY_PREFIX.find(item => name.startsWith(item.prefix))?.type
-    ?? (isShadcnColorToken(name) ? 'color' : isShadcnRadiusToken(name) ? 'radius' : 'other');
-}
-// The prefix hidden in the list and kept on rename: the type's prefix when the name has it, else "--".
-export function tokenPrefix(doc: Doc, name: string): string {
-  const prefix = TOKEN_TYPES.find(item => item.type === tokenType(doc, name))?.prefix;
-  return prefix && name.startsWith(prefix) && name.length > prefix.length ? prefix : '--';
-}
-export type TokenRow = { name: string; short: string; value: string };
-export type TokenGroup = { type: TokenType; label: string; rows: TokenRow[] };
-export function tokenGroups(doc: Doc, query: string): TokenGroup[] {
-  const q = query.trim().toLowerCase();
-  const groups: TokenGroup[] = [...TOKEN_TYPES.map(({ type, label }) => ({ type, label, rows: [] as TokenRow[] })), { type: 'other', label: 'Other', rows: [] }];
-  for (const [name, value] of Object.entries(doc.tokens).sort(([a], [b]) => a.localeCompare(b))) {
-    const short = name.slice(tokenPrefix(doc, name).length);
-    if (q && !name.toLowerCase().includes(q) && !value.toLowerCase().includes(q)) continue;
-    groups.find(group => group.type === tokenType(doc, name))!.rows.push({ name, short, value });
-  }
-  // Scales read small to large (4px … 64px); colours and anything non-numeric keep name order.
-  for (const group of groups) if (group.type !== 'color') group.rows.sort((a, b) => (parseFloat(a.value) - parseFloat(b.value)) || 0);
-  return groups.filter(group => group.rows.length);
-}
-// Full token name for an edited short name, or null when it is empty, malformed or taken by another token.
-export function tokenName(doc: Doc, prefix: string, short: string, current?: string): string | null {
-  const name = `${prefix}${short.trim()}`;
-  if (!/^[A-Za-z0-9_-]+$/.test(short.trim()) || name !== current && Object.hasOwn(doc.tokens, name)) return null;
-  return name;
-}
-// New token of a type: "<prefix>new", then new-2, new-3...
-export function newTokenName(doc: Doc, prefix: string): string {
-  let n = 1;
-  while (Object.hasOwn(doc.tokens, `${prefix}new${n > 1 ? `-${n}` : ''}`)) n++;
-  return `${prefix}new${n > 1 ? `-${n}` : ''}`;
-}
+export { TOKEN_TYPES, type TokenType, tokenType, tokenPrefix, type TokenRow, type TokenGroup, tokenGroups, tokenName, newTokenName } from './tokenLogic.ts';
 
 // Live state of an agent turn: the footer word, the changed dots, the page colour.
 export const WORDS = { drawing: 'Drawing', reading: 'Reading', checking: 'Checking', waiting: 'Thinking', working: 'Working' };
@@ -915,12 +852,81 @@ export function pageColor(value: string, tokens: Record<string, string>): string
 // Board labels sit 20px tall, 24px above their board (screen px). A label hides when it would lie on another board's artwork,
 // or overlaps a label kept before it, so the first in `boards` wins. `label` is the label's width.
 export function coveredLabels(boards: { id: string; x: number; y: number; width: number; height: number; label: number }[]): Set<string> {
-  const kept: typeof boards = [], hidden = new Set<string>();
+  const hidden = new Set<string>();
+  if (boards.length <= 1) return hidden;
+  if (boards.some(b => !Number.isFinite(b.x) || !Number.isFinite(b.y) || !Number.isFinite(b.width) || !Number.isFinite(b.height) || !Number.isFinite(b.label))) {
+    const kept: typeof boards = [];
+    for (const box of boards) {
+      const across = (x: number, width: number) => box.x < x + width && x < box.x + box.label;
+      if (boards.some(other => other !== box && across(other.x, other.width) && box.y - 24 < other.y + other.height && other.y < box.y - 4)
+        || kept.some(other => across(other.x, other.label) && Math.abs(box.y - other.y) < 20)) hidden.add(box.id);
+      else kept.push(box);
+    }
+    return hidden;
+  }
+  const byX = [...boards].sort((a, b) => a.x - b.x);
+  const maxRight = new Float64Array(byX.length);
+  let runningMax = -Infinity;
+  for (let i = 0; i < byX.length; i++) {
+    const right = byX[i].x + byX[i].width;
+    if (right > runningMax) runningMax = right;
+    maxRight[i] = runningMax;
+  }
+  const upperBoundLt = <T extends { x: number }>(list: T[], limit: number): number => {
+    let lo = 0, hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid].x < limit) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo - 1;
+  };
+  const upperBoundLe = <T extends { x: number }>(list: T[], limit: number): number => {
+    let lo = 0, hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid].x <= limit) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const onArtwork = (box: (typeof boards)[number]): boolean => {
+    for (let i = upperBoundLt(byX, box.x + box.label); i >= 0; i--) {
+      if (maxRight[i] <= box.x) break;
+      const other = byX[i];
+      if (other !== box && box.x < other.x + other.width && box.y - 24 < other.y + other.height && other.y < box.y - 4) return true;
+    }
+    return false;
+  };
+  const bands = new Map<number, { list: typeof boards; maxEnd: number[] }>();
+  const onKeptLabel = (box: (typeof boards)[number]): boolean => {
+    const band = Math.floor(box.y / 20), limit = box.x + box.label;
+    for (let b = band - 1; b <= band + 1; b++) {
+      const row = bands.get(b);
+      if (!row) continue;
+      for (let i = upperBoundLt(row.list, limit); i >= 0; i--) {
+        if (row.maxEnd[i] <= box.x) break;
+        const other = row.list[i];
+        if (box.x < other.x + other.label && Math.abs(box.y - other.y) < 20) return true;
+      }
+    }
+    return false;
+  };
   for (const box of boards) {
-    const across = (x: number, width: number) => box.x < x + width && x < box.x + box.label;
-    if (boards.some(other => other !== box && across(other.x, other.width) && box.y - 24 < other.y + other.height && other.y < box.y - 4)
-      || kept.some(other => across(other.x, other.label) && Math.abs(box.y - other.y) < 20)) hidden.add(box.id);
-    else kept.push(box);
+    if (onArtwork(box) || onKeptLabel(box)) {
+      hidden.add(box.id);
+      continue;
+    }
+    const band = Math.floor(box.y / 20);
+    let row = bands.get(band);
+    if (!row) bands.set(band, row = { list: [], maxEnd: [] });
+    const at = upperBoundLe(row.list, box.x);
+    row.list.splice(at, 0, box);
+    row.maxEnd.splice(at, 0, 0);
+    for (let i = at; i < row.list.length; i++) {
+      const prev = i > 0 ? row.maxEnd[i - 1] : -Infinity;
+      row.maxEnd[i] = Math.max(prev, row.list[i].x + row.list[i].label);
+    }
   }
   return hidden;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import './Slider.css';
 
 // The value a slider key asks for: arrows step (Shift: ×10), Home and End go to the ends; null for any other key.
@@ -14,6 +14,8 @@ export function Slider({ label, value, min, max, step = 1, onCommit, onPreview, 
   label: string; value: number; min: number; max: number; step?: number; onCommit: (value: number) => void; onPreview?: (value: number | null) => void; disabled?: boolean; className?: string;
 }) {
   const [drag, setDrag] = useState<number | null>(null);
+  const cancelDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelDrag.current?.(), []);
   // Released but not yet echoed: the thumb holds the committed value until `value` moves off `from`, so it never snaps back meanwhile.
   const [held, setHeld] = useState<{ value: number; from: number } | null>(null);
   const fit = (n: number) => Math.min(max, Math.max(min, Math.round((n - min) / step) * step + min));
@@ -25,20 +27,35 @@ export function Slider({ label, value, min, max, step = 1, onCommit, onPreview, 
     return fit(min + (max - min) * Math.min(1, Math.max(0, (event.clientX - box.left - thumb / 2) / (box.width - thumb || 1))));
   };
   const down = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (disabled || event.button !== 0) return;
-    const el = event.currentTarget;
-    el.setPointerCapture(event.pointerId);
+    if (disabled || event.button !== 0 || cancelDrag.current) return;
+    const { currentTarget: el, pointerId } = event;
+    el.setPointerCapture(pointerId);
     el.focus();
     let last = at(event);
-    setDrag(last); onPreview?.(last);
-    const move = (e: PointerEvent) => { last = at({ clientX: e.clientX, currentTarget: el }); setDrag(last); onPreview?.(last); };
-    const up = () => {
-      el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
-      setDrag(null); onPreview?.(null);
-      setHeld(last !== value ? { value: last, from: value } : null);
-      if (last !== value) onCommit(last);
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      last = at({ clientX: e.clientX, currentTarget: el });
+      setDrag(last); onPreview?.(last);
     };
-    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    const finish = (e?: PointerEvent) => {
+      if (e && e.pointerId !== pointerId) return;
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', finish);
+      el.removeEventListener('pointercancel', finish);
+      cancelDrag.current = null;
+      const commit = e?.type === 'pointerup' && last !== value;
+      setDrag(null);
+      setHeld(commit ? { value: last, from: value } : null);
+      // The adjacent number field keeps the last numeric preview after the canvas preview clears.
+      if (!commit && last !== value) onPreview?.(value);
+      onPreview?.(null);
+      if (commit) onCommit(last);
+    };
+    cancelDrag.current = finish;
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', finish);
+    el.addEventListener('pointercancel', finish);
+    setDrag(last); onPreview?.(last);
   };
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
     const to = sliderKey(event, shown, min, max, step);

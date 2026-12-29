@@ -81,7 +81,8 @@ export function OriginReview({ file, id, state, onClose }: { file: string; id: s
       <DialogHead title="Review draft changes" onClose={close} />
       <DialogBody>
         {page?.origin && <p className="code-review-hint">{page.origin.file} · Reference rev {page.origin.rev}</p>}
-        {page && !total && <p className="code-review-hint">No changes since the reference.</p>}
+        {page?.warnings?.map(warning => <p className="code-review-hint" key={warning}>{warning}</p>)}
+        {page && !total && !page.warnings?.length && <p className="code-review-hint">No changes since the reference.</p>}
         {changes.length > 0 && <div className="code-review-list">
           {changes.map(change => (
             <Checkbox

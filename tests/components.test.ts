@@ -765,4 +765,49 @@ describe('motion on components', () => {
     }
     expect((await swap({ type: 'frame', shader: defaultLayer('glass-ribbon') }, [move('control', { control: 'twist', from: 0 })], 'text')).motion).toBeUndefined();
   });
+
+  it('strips incompatible @shader, @video, @theme, and @depthSrc overrides when a main layer changes type, and restores on undo', async () => {
+    const t = await setup(1);
+    await t.commit({ name: 'setTokens', args: { set: { '--bg': '#ffffff' }, themes: { dark: { '--bg': '#111111' } } } });
+    const depthAsset = `assets/${'c'.repeat(64)}.png`;
+    const replaceIcon = (node: Partial<NewNode> & Pick<NewNode, 'type'>) =>
+      t.commit({ name: 'replaceNodes', args: { target: t.icon, nodes: [{ id: t.icon, name: 'Media', styles: [], ...node }] } });
+
+    // 1. Frame with @theme + @shader on instance -> main changes to 'text' -> both @theme and @shader stripped.
+    const copyId = t.part(t.roots[0], t.icon).id;
+    await t.commit({ name: 'setTheme', args: { ids: [copyId], theme: 'dark' } });
+    await t.commit({ name: 'setShader', args: { ids: [copyId], shader: defaultLayer('aurora') } });
+    expect(t.doc().nodes[copyId].over).toEqual(expect.arrayContaining(['@theme', '@shader']));
+    await replaceIcon({ type: 'text', text: 'Caption' });
+    validate(t.doc());
+    expect(t.doc().nodes[copyId]).toMatchObject({ type: 'text', text: 'Caption' });
+    expect(t.doc().nodes[copyId].theme).toBeUndefined();
+    expect(t.doc().nodes[copyId].shader).toBeUndefined();
+    expect(t.doc().nodes[copyId].over).toBeUndefined();
+    await t.store.undo();
+    expect(t.doc().nodes[copyId].theme).toBe('dark');
+    expect(t.doc().nodes[copyId].shader).toBeDefined();
+
+    // 2. Video with @video + @shader on instance -> main changes to 'image' -> @video stripped, compatible @shader kept; then 'svg' -> @shader stripped.
+    await replaceIcon({ type: 'video', src: `assets/${'d'.repeat(64)}.mp4`, video: { loop: true, muted: true, autoplay: false } });
+    await t.commit({ name: 'setVideo', args: { ids: [copyId], video: { loop: false, muted: true, autoplay: true } } });
+    await t.commit({ name: 'setShader', args: { ids: [copyId], shader: defaultLayer('mesh') } });
+    expect(t.doc().nodes[copyId].over).toEqual(expect.arrayContaining(['@video', '@shader']));
+    await replaceIcon({ type: 'image', src: `assets/${'e'.repeat(64)}.png` });
+    validate(t.doc());
+    expect(t.doc().nodes[copyId].type).toBe('image');
+    expect(t.doc().nodes[copyId].video).toBeUndefined();
+    expect(t.doc().nodes[copyId].shader).toBeDefined();
+    expect(t.doc().nodes[copyId].over).toEqual(['@shader']);
+
+    // 3. Image with @depthSrc + @shader on instance -> main changes to 'svg' -> both @depthSrc and @shader stripped.
+    await t.commit({ name: 'setDepth', args: { id: copyId, depthSrc: depthAsset } });
+    expect(t.doc().nodes[copyId].over).toEqual(expect.arrayContaining(['@depthSrc', '@shader']));
+    await replaceIcon({ type: 'svg', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"/>' });
+    validate(t.doc());
+    expect(t.doc().nodes[copyId].type).toBe('svg');
+    expect(t.doc().nodes[copyId].depthSrc).toBeUndefined();
+    expect(t.doc().nodes[copyId].shader).toBeUndefined();
+    expect(t.doc().nodes[copyId].over).toBeUndefined();
+  });
 });

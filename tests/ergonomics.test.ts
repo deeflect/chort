@@ -540,4 +540,52 @@ describe('chort wait & CLI parity', () => {
       await h.close();
     }
   });
+
+  it('normalizes workspace fileId paths, aliases common agent arguments, explains theme casing, and accepts small system element heights', async () => {
+    const { join } = await import('node:path');
+    const { manifestSchema } = await import('../src/shared/code.ts');
+    const h = await setupTools();
+    try {
+      await h.call('open_file', { name: 'PathTest' });
+      const absPath = join(h.root, 'PathTest.chort');
+      // Absolute path inside workspace resolves cleanly; path outside workspace is rejected.
+      const info = json((await h.call('get_basic_info', { fileId: absPath })).text);
+      expect(info.pages).toHaveLength(1);
+      await expect(h.call('open_file', { fileId: '/etc/Outside.chort' })).rejects.toThrow('Invalid file path');
+
+      // get_screenshot aliases maxSize -> maxLongEdge.
+      const boardId = json((await h.call('create_artboard', { fileId: absPath, name: 'Card', styles: { width: '320px', height: '180px' } })).text).created[0].id as string;
+      await h.call('get_screenshot', { fileId: absPath, nodeId: boardId, maxSize: 430 });
+      expect(h.stage.capture).toHaveBeenLastCalledWith(boardId, 'webp', 1, expect.objectContaining({ maxLongEdge: 430 }));
+
+      // update_pages aliases flat { pageId, name } into updates: [{ ... }].
+      const pageId = info.pages[0].id as string;
+      const renamed = json((await h.call('update_pages', { fileId: absPath, pageId, name: 'Main' })).text);
+      expect(renamed.updated).toEqual([pageId]);
+
+      // manage_resources accepts singular resourceId for archive/unarchive.
+      await h.call('manage_resources', { action: 'create_file', name: 'ArchiveMe' });
+      const archived = json((await h.call('manage_resources', { action: 'archive', resourceId: 'ArchiveMe.chort' })).text);
+      expect(archived.moved).toEqual(['archive/ArchiveMe.chort']);
+
+      // set_tokens gives an actionable lowercase hint for capitalized theme names.
+      await expect(h.call('set_tokens', {
+        fileId: absPath,
+        tokens: [{ name: '--bg', value: '#fff', themes: { Night: '#111' } }],
+      })).rejects.toThrow(/Invalid theme name "Night".*e\.g\. "night"/);
+
+      // Missing image inside the workspace does not claim it is a root-relative web path.
+      await expect(h.assets.ingest(join(h.root, 'missing.png'), absPath)).rejects.toThrow(/not found\. Use a file path/);
+      await expect(h.assets.ingest('/images/missing.png', absPath)).rejects.toThrow(/root-relative web paths do not resolve in chort/);
+
+      // Small system elements (e.g., 32px badge/chip) parse cleanly in chort.json.
+      expect(manifestSchema.parse({
+        version: 1,
+        boards: [],
+        system: { elements: [{ id: 'badge', name: 'Badge', module: 'ui/badge.tsx', export: 'Badge', height: 32 }] },
+      }).system?.elements?.[0].height).toBe(32);
+    } finally {
+      await h.close();
+    }
+  });
 });

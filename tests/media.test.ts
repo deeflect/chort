@@ -700,5 +700,183 @@ test('assets ingest data:image URIs, ICO, and sanitized SVGs and serve SVGs sand
     const getIco = await fetch(`${base}/files/embed.chort/${icoRes.url}`);
     expect([getIco.status, getIco.headers.get('content-type'), getIco.headers.get('content-security-policy')]).toEqual([200, 'image/x-icon', expect.not.stringContaining('sandbox')]);
     await getIco.arrayBuffer();
+
+    // Early magic-byte rejection + socket destruction on invalid or oversize streams without draining 100 MB.
+    const { connect: tcpConnect } = await import('node:net');
+    const serverPort = (server.address() as AddressInfo).port;
+    const rawBad = await new Promise<{ head: string; closed: boolean }>((resolve, reject) => {
+      const sock = tcpConnect(serverPort, '127.0.0.1', () => {
+        sock.write(
+          `POST /files/embed.chort/assets HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${serverPort}\r\n` +
+          `Content-Type: video/mp4\r\n` +
+          `Content-Length: 52428800\r\n\r\n` +
+          'NOT_AN_MP4_HEADER_GARBAGE_STREAM_PAYLOAD',
+        );
+      });
+      let received = '';
+      sock.setEncoding('utf8');
+      sock.on('data', chunk => { received += chunk; });
+      sock.on('error', err => {
+        if (received) resolve({ head: received, closed: true });
+        else reject(err);
+      });
+      sock.on('close', () => resolve({ head: received, closed: true }));
+    });
+    expect(rawBad.closed).toBe(true);
+    expect(rawBad.head).toContain('HTTP/1.1 400');
+    expect(rawBad.head).toContain('Unsupported image or video');
+
+    const rawOversize = await new Promise<{ head: string; closed: boolean }>((resolve, reject) => {
+      const sock = tcpConnect(serverPort, '127.0.0.1', () => {
+        sock.write(
+          `POST /files/embed.chort/assets HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${serverPort}\r\n` +
+          `Content-Type: image/png\r\n` +
+          `Content-Length: 20971520\r\n\r\n`,
+        );
+      });
+      let received = '';
+      sock.setEncoding('utf8');
+      sock.on('data', chunk => { received += chunk; });
+      sock.on('error', err => {
+        if (received) resolve({ head: received, closed: true });
+        else reject(err);
+      });
+      sock.on('close', () => resolve({ head: received, closed: true }));
+    });
+    expect(rawOversize.closed).toBe(true);
+    expect(rawOversize.head).toContain('HTTP/1.1 400');
+    expect(rawOversize.head).toContain('Image exceeds 10 MB');
+
+    // Parallel multi-image upload burst queues cleanly under the concurrency cap without failing Promise.all.
+    const burst = await Promise.all(Array.from({ length: 8 }, async () => {
+      const res = await fetch(`${base}/files/embed.chort/assets`, { method: 'POST', headers: { 'content-type': 'image/png' }, body: Buffer.from(png) });
+      expect(res.status).toBe(200);
+      return (await res.json() as { url: string }).url;
+    }));
+    expect(new Set(burst).size).toBe(1);
+
+    // SVG with >4096 bytes of leading whitespace before <svg succeeds, while >4096 spaces + garbage rejects early without draining Content-Length.
+    const paddedSvg = `${' '.repeat(5000)}<svg viewBox="0 0 8 8"><rect width="8" height="8"/></svg>`;
+    const upPaddedSvg = await fetch(`${base}/files/embed.chort/assets`, { method: 'POST', headers: { 'content-type': 'image/svg+xml' }, body: paddedSvg });
+    expect(upPaddedSvg.status).toBe(200);
+    expect(((await upPaddedSvg.json()) as { url: string }).url).toMatch(/^assets\/[a-f0-9]{64}\.svg$/);
+
+    const rawPaddedGarbage = await new Promise<{ head: string; closed: boolean }>((resolve, reject) => {
+      const sock = tcpConnect(serverPort, '127.0.0.1', () => {
+        sock.write(
+          `POST /files/embed.chort/assets HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${serverPort}\r\n` +
+          `Content-Type: image/svg+xml\r\n` +
+          `Content-Length: 5242880\r\n\r\n` +
+          `${' '.repeat(5000)}NOT_AN_SVG_STREAM`,
+        );
+      });
+      let received = '';
+      sock.setEncoding('utf8');
+      sock.on('data', chunk => { received += chunk; });
+      sock.on('error', err => {
+        if (received) resolve({ head: received, closed: true });
+        else reject(err);
+      });
+      sock.on('close', () => resolve({ head: received, closed: true }));
+    });
+    expect(rawPaddedGarbage.closed).toBe(true);
+    expect(rawPaddedGarbage.head).toContain('HTTP/1.1 400');
+    expect(rawPaddedGarbage.head).toContain('Unsupported image or video');
   } finally { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
+});
+
+test('upload queue keeps buffered small PNGs healthy behind held uploads and unblocks behind disconnected heavy uploads', async () => {
+  const { connect: tcpConnect } = await import('node:net');
+  const boxMp4 = Uint8Array.from([0, 0, 0, 20, ...Buffer.from('ftypisom'), 0, 0, 2, 0, 0, 0, 0, 0]);
+  let holdUploads = true;
+  let inFlight = 0;
+  const gates: (() => void)[] = [];
+  let badSerialize = false;
+
+  const server = await createHttp({
+    port: 0,
+    upload: async (_file, bytes, mime) => {
+      inFlight++;
+      if (holdUploads) await new Promise<void>(resolve => { gates.push(resolve); });
+      inFlight--;
+      if (badSerialize) return { unserializable: 1n };
+      return { url: `assets/${'c'.repeat(64)}.png`, size: bytes.byteLength, mime };
+    },
+  });
+
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const endpoint = `http://127.0.0.1:${port}/files/queue.chort/assets`;
+
+    // 1. Hold a full-weight video upload (weight 4 == UPLOAD_CAPACITY), queue a small PNG whose body finishes buffering in Node 22, then release.
+    const heldVideo = fetch(endpoint, { method: 'POST', headers: { 'content-type': 'video/mp4' }, body: Buffer.from(boxMp4) });
+    await vi.waitFor(() => expect(inFlight).toBe(1));
+
+    const queuedSmall = fetch(endpoint, { method: 'POST', headers: { 'content-type': 'image/png' }, body: Buffer.from(png) });
+    await new Promise(resolve => setTimeout(resolve, 40));
+    expect(inFlight).toBe(1);
+
+    holdUploads = false;
+    while (gates.length) gates.shift()!();
+    const [heldRes, smallRes] = await Promise.all([heldVideo, queuedSmall]);
+    expect(heldRes.status).toBe(200);
+    expect(smallRes.status).toBe(200);
+    expect(await smallRes.json()).toMatchObject({ size: png.byteLength, mime: 'image/png' });
+
+    // 2. Hold 2 small uploads (weight 2/4), queue a heavy video (weight 4) ahead of a small PNG (weight 1), disconnect the heavy video, and verify the small PNG proceeds immediately while the 2 held uploads remain held.
+    holdUploads = true;
+    const heldA = fetch(endpoint, { method: 'POST', headers: { 'content-type': 'image/png' }, body: Buffer.from(png) });
+    const heldB = fetch(endpoint, { method: 'POST', headers: { 'content-type': 'image/png' }, body: Buffer.from(png) });
+    await vi.waitFor(() => expect(inFlight).toBe(2));
+
+    const videoClosed = new Promise<void>(resolve => {
+      const sock = tcpConnect(port, '127.0.0.1', () => {
+        sock.write(
+          `POST /files/queue.chort/assets HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${port}\r\n` +
+          `Content-Type: video/mp4\r\n` +
+          `Content-Length: ${boxMp4.byteLength}\r\n\r\n`,
+        );
+        sock.write(Buffer.from(boxMp4));
+      });
+      sock.on('close', () => resolve());
+      setTimeout(() => sock.destroy(), 50);
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 20));
+    let behindEntered = false;
+    const origHold = holdUploads;
+    void origHold;
+    // Allow the next upload that enters deps.upload to finish without waiting on gates, while keeping heldA & heldB parked on existing gates.
+    holdUploads = false;
+    const behindSmall = fetch(endpoint, { method: 'POST', headers: { 'content-type': 'image/png' }, body: Buffer.from(png) }).then(async res => {
+      behindEntered = true;
+      return res;
+    });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    expect(behindEntered).toBe(false);
+
+    await videoClosed;
+    const behindRes = await behindSmall;
+    expect(behindRes.status).toBe(200);
+    expect(gates).toHaveLength(2);
+
+    while (gates.length) gates.shift()!();
+    const [resA, resB] = await Promise.all([heldA, heldB]);
+    expect([resA.status, resB.status]).toEqual([200, 200]);
+
+    // 3. Serialization failure before writeHead(200) returns clean 400 JSON instead of ERR_HTTP_HEADERS_SENT.
+    badSerialize = true;
+    const errRes = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'image/png' }, body: Buffer.from(png) });
+    expect(errRes.status).toBe(400);
+    expect(((await errRes.json()) as { error: string }).error).toMatch(/BigInt/i);
+  } finally {
+    holdUploads = false;
+    while (gates.length) gates.shift()!();
+    server.closeAllConnections();
+    await new Promise<void>(done => server.close(() => done()));
+  }
 });

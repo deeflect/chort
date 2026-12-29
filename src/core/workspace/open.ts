@@ -178,7 +178,15 @@ export function createOpenDocuments(deps: Deps) {
     get,
     retain: (file: string) => { watchers.set(file, (watchers.get(file) ?? 0) + 1); const timer = timers.get(file); if (timer) clearTimer(timer); timers.delete(file); },
     release: (file: string) => { const count = watchers.get(file) ?? 0; if (count <= 1) watchers.delete(file); else watchers.set(file, count - 1); touch(file); },
-    async flush(file: string) { try { const entry = await loaded.get(file); await entry?.disk.flush(); await entry?.history.close(); } catch (error) { report(file, error); throw error; } },
+    async flush(file: string) {
+      try {
+        const pending = loaded.get(file);
+        const entry = await pending;
+        if (!entry || loaded.get(file) !== pending) return;
+        await entry.disk.flush();
+        await entry.history.close();
+      } catch (error) { report(file, error); throw error; }
+    },
     async retrySave(file: string) { try { await (await get(file)).disk.retry(); } catch (error) { report(file, error); throw error; } },
     async preflightClose() { for (const file of [...loaded.keys()]) { try { await (await loaded.get(file))?.disk.retry(); } catch (error) { report(file, error); throw error; } if (saveErrors.has(file)) throw Error(`Unresolved save/watch error for ${file}: ${saveErrors.get(file)!.message}`); } },
     saveError: (file: string) => saveErrors.get(file) ?? null,
@@ -186,6 +194,7 @@ export function createOpenDocuments(deps: Deps) {
     async exclusive<T>(file: string, fn: () => Promise<T>) { const entry = await loaded.get(file); return entry ? entry.store.exclusive(fn) : fn(); },
     unload,
     async move(from: string, to: string | null) {
+      if (to === from) return;
       const pending = loaded.get(from);
       if (pending) {
         const entry = await pending;
@@ -195,8 +204,8 @@ export function createOpenDocuments(deps: Deps) {
           ready.delete(from); ready.set(to, entry);
           const error = saveErrors.get(from); saved(from);
           if (error) { saveErrors.set(to, error); deps.events.emit('saveError', { file: to, state: error }); }
-          const count = watchers.get(from); if (count) { watchers.delete(from); watchers.set(to, count); }
-          const act = activity.get(from); if (act !== undefined) { activity.delete(from); activity.set(to, act); }
+          const count = watchers.get(from); if (count) { watchers.delete(from); watchers.set(to, (watchers.get(to) ?? 0) + count); }
+          const act = activity.get(from); if (act !== undefined) { activity.delete(from); activity.set(to, (activity.get(to) ?? 0) + act); }
           const timer = timers.get(from); if (timer) clearTimer(timer); timers.delete(from);
           touch(to);
         } else {
@@ -204,6 +213,15 @@ export function createOpenDocuments(deps: Deps) {
           loaded.delete(from); ready.delete(from); watchers.delete(from); activity.delete(from);
           const timer = timers.get(from); if (timer) clearTimer(timer); timers.delete(from);
           saved(from);
+        }
+      } else {
+        const count = watchers.get(from);
+        if (count) {
+          watchers.delete(from);
+          if (to) {
+            watchers.set(to, (watchers.get(to) ?? 0) + count);
+            const timer = timers.get(to); if (timer) clearTimer(timer); timers.delete(to);
+          }
         }
       }
     },

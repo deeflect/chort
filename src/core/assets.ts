@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -21,9 +22,69 @@ const mimeAliases: Record<string, keyof typeof mimeByExt> = {
   'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
 };
 export const isSupportedMediaMime = (mime: string) => Object.hasOwn(mimeAliases, mime.split(';')[0].trim().toLowerCase());
+
+// Early magic-byte prefix check for streaming uploads: true once header matches, false once invalid, null when more bytes are needed.
+export function matchesMediaHeader(head: Uint8Array, mime: string): boolean | null {
+  const clean = mime.split(';')[0].trim().toLowerCase();
+  if (!Object.hasOwn(mimeAliases, clean)) return false;
+  const ext = mimeAliases[clean];
+  if (ext === 'png') {
+    const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+    for (let i = 0; i < Math.min(head.length, 8); i++) if (head[i] !== sig[i]) return false;
+    return head.length >= 8 ? true : null;
+  }
+  if (ext === 'jpg') {
+    const sig = [255, 216, 255];
+    for (let i = 0; i < Math.min(head.length, 3); i++) if (head[i] !== sig[i]) return false;
+    return head.length >= 3 ? true : null;
+  }
+  if (ext === 'gif') {
+    if (head.length < 6) return null;
+    return /^GIF8[79]a$/.test(String.fromCharCode(...head.subarray(0, 6)));
+  }
+  if (ext === 'webp') {
+    if (head.length >= 4 && String.fromCharCode(...head.subarray(0, 4)) !== 'RIFF') return false;
+    if (head.length < 12) return null;
+    return String.fromCharCode(...head.subarray(8, 12)) === 'WEBP';
+  }
+  if (ext === 'ico') {
+    if (head.length >= 4 && !(head[0] === 0 && head[1] === 0 && head[2] === 1 && head[3] === 0)) return false;
+    if (head.length < 22) return null;
+    return (head[4] | (head[5] << 8)) >= 1;
+  }
+  if (ext === 'mp4' || ext === 'mov') {
+    if (head.length < 12) return null;
+    if (String.fromCharCode(...head.subarray(4, 8)) !== 'ftyp') return false;
+    return (String.fromCharCode(...head.subarray(8, 12)) === 'qt  ' ? 'mov' : 'mp4') === ext;
+  }
+  if (ext === 'webm') {
+    if (head.length < 4) return null;
+    if (!(head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3)) return false;
+    if (String.fromCharCode(...head.subarray(4, Math.min(head.length, 64))).includes('webm')) return true;
+    return head.length >= 64 ? false : null;
+  }
+  // svg
+  if (head.includes(0)) return false;
+  let i = 0;
+  if (head.length >= 1 && head[0] === 0xef) {
+    if (head.length < 2) return null;
+    if (head[1] !== 0xbb) return false;
+    if (head.length < 3) return null;
+    if (head[2] !== 0xbf) return false;
+    i = 3;
+  }
+  while (i < head.length && (head[i] === 0x20 || head[i] === 0x09 || head[i] === 0x0a || head[i] === 0x0d)) i++;
+  if (i >= head.length) return null;
+  if (head[i] !== 0x3c) return false;
+  const start = Buffer.from(head.subarray(i, Math.min(head.length, i + 16))).toString('utf8');
+  if (/^<(?:svg[\s>/]|!--|\?xml[\s?]|!doctype[\s>])/i.test(start)) return true;
+  const lower = start.toLowerCase();
+  if (['<svg', '<!--', '<?xml', '<!doctype'].some(p => p.startsWith(lower))) return null;
+  return false;
+}
 const STYLE_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi;
 // Size cap by kind: video files get the larger one; the message names the cap that was hit.
-export const assetLimit = (video: boolean) => video ? { max: VIDEO_MAX_BYTES, error: 'Video exceeds 100 MB' } : { max: ASSET_MAX_BYTES, error: 'Image exceeds 10 MB' };
+export const assetLimit = (video: boolean) => video ? { max: VIDEO_MAX_BYTES, error: 'Video exceeds 100 MB' } : { max: ASSET_MAX_BYTES, error: 'Image exceeds 10 MB; convert large PNGs to WebP/JPEG or resize before importing' };
 type Fetch = typeof fetch;
 
 function pinnedFetch(url: URL, addresses: string[], signal: AbortSignal): Promise<Response> {
@@ -62,8 +123,47 @@ function isSvgBytes(bytes: Uint8Array): boolean {
   return /<\/svg\s*>/i.test(head) || /^<svg\b[^>]*\/>/i.test(head);
 }
 
+const isXmlChar = (cp: number) => cp === 0x9 || cp === 0xA || cp === 0xD || (cp >= 0x20 && cp <= 0xD7FF) || (cp >= 0xE000 && cp <= 0xFFFD) || (cp >= 0x10000 && cp <= 0x10FFFF);
+
+const CHAR_REF = /&#(?:x([0-9a-f]+)|(\d+));?/gi;
+const charRefCodePoint = (hex?: string, dec?: string) => hex ? parseInt(hex, 16) : parseInt(dec!, 10);
+
+// A high surrogate written as a reference, then any reference: `&#xD83D;&#xDE00;` is how some exporters write one emoji.
+const SURROGATE_PAIR_REF = /&#(?:x0*(d[89ab][0-9a-f]{2})|0*(5529[6-9]|55[3-9]\d\d|56[0-2]\d\d|563[01]\d));?&#(?:x([0-9a-f]+)|(\d+));?/gi;
+
+// A reference to a character XML forbids (`&#0;`, a lone surrogate such as `&#xD83D;`) is dropped from element text; valid ones stay as written.
+// A surrogate pair written as two references becomes one reference to the character it names first, so the emoji is kept.
+const dropForbiddenRefs = (text: string) => text
+  .replace(SURROGATE_PAIR_REF, (ref, hh?: string, hd?: string, lh?: string, ld?: string) => {
+    const hi = charRefCodePoint(hh, hd), lo = charRefCodePoint(lh, ld);
+    return lo >= 0xDC00 && lo <= 0xDFFF ? `&#x${(0x10000 + (hi - 0xD800) * 0x400 + (lo - 0xDC00)).toString(16).toUpperCase()};` : ref;
+  })
+  .replace(CHAR_REF, (ref, hex?: string, dec?: string) => isXmlChar(charRefCodePoint(hex, dec)) ? ref : '');
+
+// Numeric character references, with or without ';' as a browser reads them, until none are left (`&#38;#117;` → `u`).
+// Each pass peels one link of a `&#38;#38;…` chain, so a long chain is refused after a few passes instead of costing one pass per link.
+function decodeCharRefs(text: string): string {
+  for (let pass = 0; pass < 4; pass++) {
+    const next = text.replace(CHAR_REF, (_, hex?: string, dec?: string) => {
+      const cp = charRefCodePoint(hex, dec);
+      return isXmlChar(cp) ? String.fromCodePoint(cp) : '';
+    });
+    if (next === text) return text;
+    text = next;
+  }
+  if (/&#(?:x[0-9a-f]|\d)/i.test(text)) throw new Error('Unsupported image or video');
+  return text;
+}
+
 function sanitizeSvgCss(css: string): string {
-  return css
+  // CDATA markers, character references, comments and escapes are removed first so `@imp<![CDATA[]]>ort`, `&#64;import`, `@\69 mport` or `u\72 l(` cannot hide from the rules below; no '<' may end the style element.
+  return decodeCharRefs(css.replace(/<!\[CDATA\[|\]\]>/g, ''))
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex: string) => {
+      const cp = parseInt(hex, 16);
+      return isXmlChar(cp) ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/[\\<]/g, '')
     .replace(/@import[^;]*;?/gi, '')
     .replace(/expression\s*\([^)]*\)/gi, 'none')
     .replace(/(?:javascript|vbscript)\s*:/gi, '')
@@ -71,7 +171,12 @@ function sanitizeSvgCss(css: string): string {
     .replace(STYLE_URL, (full, q1?: string, q2?: string, q3?: string) => {
       const target = (q1 ?? q2 ?? q3 ?? '').trim();
       return /^#[\w-]+$/.test(target) ? full : 'none';
-    });
+    })
+    // `]]>` is not allowed in XML text; an escaped one (`]]]]><![CDATA[>`) or a decoded one is kept as text.
+    .replace(/\]\]>/g, ']]&gt;')
+    // Text that was inside CDATA, or a decoded `\26` or `&#38;`, may hold a bare '&', which is not well-formed XML.
+    // Numeric references were all decoded above, so one left now (`\26#117;`) is text, not a reference.
+    .replace(/&(?![a-z][\w.-]*;)/gi, '&amp;');
 }
 
 const FORBIDDEN_SVG_TAGS = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed', 'applet', 'base', 'meta', 'link', 'handler', 'listener']);
@@ -104,14 +209,18 @@ function sanitizeSvgTag(tag: string, rawAttrs: string, close: string): string {
   for (const match of rawAttrs.matchAll(/([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
     const name = match[1], lower = name.toLowerCase();
     const val = match[2] ?? match[3] ?? match[4];
+    // Checks run on the decoded value, so `&#117;rl(` and `&#106;avascript:` are seen as the parser will see them.
+    const plain = val === undefined ? undefined : decodeCharRefs(val);
     if (/^on[\w-]*$/.test(lower)) continue;
     if (lower === 'style' && val !== undefined) { attrs += ` style="${sanitizeSvgCss(val).replace(/"/g, '&quot;')}"`; continue; }
+    // The value is written out as the author wrote it, so `&#0;` would leave the SVG unparseable.
+    if (val !== undefined && [...val.matchAll(CHAR_REF)].some(m => !isXmlChar(charRefCodePoint(m[1], m[2])))) continue;
     if (['href', 'xlink:href', 'src', 'action', 'formaction'].includes(lower)) {
-      const trimmed = (val ?? '').trim();
+      const trimmed = (plain ?? '').trim();
       const safeRef = /^#[\w-]+$/.test(trimmed) || /^data:image\/(?:png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon|ico|icon);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed);
       if (!safeRef) continue;
-    } else if (val !== undefined && /url\s*\(/i.test(val)) {
-      const urls = [...val.matchAll(STYLE_URL)];
+    } else if (plain !== undefined && /url\s*\(/i.test(plain)) {
+      const urls = [...plain.matchAll(STYLE_URL)];
       if (!urls.length || !urls.every(m => /^#[\w-]+$/.test((m[1] ?? m[2] ?? m[3] ?? '').trim()))) continue;
     }
     attrs += val === undefined ? ` ${name}` : ` ${name}="${val.replace(/"/g, '&quot;')}"`;
@@ -119,7 +228,7 @@ function sanitizeSvgTag(tag: string, rawAttrs: string, close: string): string {
   return `<${tag}${attrs}${close}>`;
 }
 
-function sanitizeSvgBytes(bytes: Uint8Array): Uint8Array {
+export function sanitizeSvgBytes(bytes: Uint8Array): Uint8Array {
   let svg = Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, '');
   if (/<!entity\b/i.test(svg) || /<!doctype\b[^>\[]*\[/i.test(svg)) throw new Error('Unsupported image or video');
   // Single linear pass: strip non-xml PIs, doctypes, comments, forbidden elements, dangerous animate/set, and sanitize style + attrs.
@@ -130,18 +239,35 @@ function sanitizeSvgBytes(bytes: Uint8Array): Uint8Array {
   let inStyle = false, styleStart = 0;
   while (pos < svg.length) {
     const lt = svg.indexOf('<', pos);
-    if (lt < 0) { if (!skipTag && !inStyle) out += svg.slice(pos); break; }
-    if (!skipTag && !inStyle && lt > pos) out += svg.slice(pos, lt);
+    if (lt < 0) { if (!skipTag && !inStyle) out += dropForbiddenRefs(svg.slice(pos)); break; }
+    if (!skipTag && !inStyle && lt > pos) out += dropForbiddenRefs(svg.slice(pos, lt));
     if (svg.startsWith('<!--', lt)) {
       const end = svg.indexOf('-->', lt + 4);
       pos = end < 0 ? svg.length : end + 3;
+      continue;
+    }
+    if (!inStyle && svg.startsWith('<![CDATA[', lt)) {
+      const end = svg.indexOf(']]>', lt + 9);
+      if (end < 0) throw new Error('Unsupported image or video');
+      const body = svg.slice(lt + 9, end);
+      if (skipTag) {
+        if (new RegExp(`<\\/(?:[\\w-]+:)?${skipTag}[\\s/>]`, 'i').test(body)) throw new Error('Unsupported image or video');
+        pos = end + 3;
+        continue;
+      }
+      if (body.includes('<')) throw new Error('Unsupported image or video');
+      const cleaned = [...body].filter(ch => isXmlChar(ch.codePointAt(0)!)).join('');
+      if (cleaned.includes(']]>')) throw new Error('Unsupported image or video');
+      out += `<![CDATA[${cleaned}]]>`;
+      pos = end + 3;
       continue;
     }
     if (svg[lt + 1] === '?') {
       const end = svg.indexOf('?>', lt + 2);
       if (end < 0) throw new Error('Unsupported image or video');
       const token = svg.slice(lt, end + 2);
-      if (!skipTag && !inStyle && /^<\?xml(?:\s|\?>)/i.test(token)) out += token;
+      // An HTML parser ends `<?…` at the first '>', so a declaration holding one (`<?xml a="?" ><img onerror=x>?>`) would let the rest through as markup.
+      if (!skipTag && !inStyle && /^<\?xml(?:\s|\?>)/i.test(token) && token.indexOf('>') === token.length - 1) out += token;
       pos = end + 2;
       continue;
     }
@@ -149,7 +275,8 @@ function sanitizeSvgBytes(bytes: Uint8Array): Uint8Array {
     if (gt < 0) { if (!skipTag && !inStyle) out += svg.slice(lt); break; }
     const nextLt = svg.indexOf('<', lt + 1);
     if (nextLt >= 0 && nextLt < gt) {
-      if (!skipTag && !inStyle) out += svg.slice(lt, nextLt);
+      // A bare '<' is not well-formed XML, and inside a quoted value it would pass the tag before it through unsanitized.
+      if (!skipTag && !inStyle) throw new Error('Unsupported image or video');
       pos = nextLt;
       continue;
     }
@@ -164,15 +291,27 @@ function sanitizeSvgBytes(bytes: Uint8Array): Uint8Array {
         continue;
       }
       if (inStyle) {
-        if (lower === 'style') { out += sanitizeSvgCss(svg.slice(styleStart, lt)) + raw; inStyle = false; }
+        if (lower === 'style') {
+          const css = svg.slice(styleStart, lt);
+          out += sanitizeSvgCss(css) + raw;
+          inStyle = false;
+          // A `</style>` inside an open CDATA section ends the style here; the rest of that section is dropped, not left as broken text.
+          if (css.lastIndexOf('<![CDATA[') > css.lastIndexOf(']]>')) {
+            const end = svg.indexOf(']]>', pos);
+            pos = end < 0 ? svg.length : end + 3;
+          }
+        }
         continue;
       }
+      // Every matched `</style>` is consumed above, so this one has no open tag in the output.
+      if (lower === 'style') continue;
       if (FORBIDDEN_SVG_TAGS.has(lower)) { out += ' '; continue; }
       out += raw;
       continue;
     }
     const openMatch = /^<((?:[\w-]+:)?([a-zA-Z][\w-]*))((?:\s+[^<>]*?)?)(\s*\/?)>$/.exec(raw);
-    if (!openMatch) { if (!skipTag && !inStyle) out += raw; continue; }
+    // A tag the pattern rejects (`<g/onload=x>`) is never well-formed XML but HTML parsers read it as attributes, so drop it.
+    if (!openMatch) continue;
     const [, fullTag, localName, rawAttrs = '', selfClose] = openMatch;
     const lower = localName.toLowerCase();
     const isSelfClosing = selfClose.trim() === '/';
@@ -181,6 +320,8 @@ function sanitizeSvgBytes(bytes: Uint8Array): Uint8Array {
       continue;
     }
     if (inStyle) continue;
+    // A '>' inside a quoted value splits the tag here, leaving an unclosed quote.
+    if (!/^(?:[^"']|"[^"]*"|'[^']*')*$/.test(rawAttrs)) throw new Error('Unsupported image or video');
     const dangerousAnim = (lower === 'animate' || lower === 'set') && isDangerousAnimation(rawAttrs);
     if (FORBIDDEN_SVG_TAGS.has(lower) || dangerousAnim) {
       if (!isSelfClosing && (lastClose.get(lower) ?? -1) >= pos) { skipTag = lower; skipDepth = 1; }
@@ -394,13 +535,16 @@ export function createAssets({ root, fetch: request, resolveHost }: { root: stri
     if (/^file:/i.test(src)) {
       try { localSrc = fileURLToPath(src); }
       catch { throw new Error(`Unsupported image source "${src}"; use a file path inside the chort workspace (${workspace}), a data:image/... URL, or a public https:// URL`); }
+    } else if (src.startsWith('~/')) {
+      localSrc = join(homedir(), src.slice(2));
     } else if (/^[a-z][a-z0-9+.-]*:/i.test(src) && !isAbsolute(src)) {
       throw new Error(`Unsupported image source "${src}"; use a file path inside the chort workspace (${workspace}), a data:image/... URL, or a public https:// URL`);
     }
     const ws = await realWorkspace;
     const dir = await fileDirectory(fileDir);
+    const looksWebRootRelative = localSrc.startsWith('/') && !localSrc.startsWith(`${ws}${sep}`) && !localSrc.startsWith(`${workspace}${sep}`);
     const missing = () => new Error(
-      `Image "${src}" not found${localSrc.startsWith('/') ? '; root-relative web paths do not resolve in chort' : ''}. Use a file path inside the chort workspace (${workspace}), a data:image/... URL, or a public https:// URL`,
+      `Image "${src}" not found${looksWebRootRelative ? '; root-relative web paths do not resolve in chort' : ''}. Use a file path inside the chort workspace (${workspace}), a data:image/... URL, or a public https:// URL`,
     );
     let source: string;
     try {

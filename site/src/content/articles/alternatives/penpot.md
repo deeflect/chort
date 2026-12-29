@@ -23,7 +23,7 @@ An official MCP server lets coding agents read and edit components, styles and t
 
 ### chort
 
-chort is a native macOS app for Apple silicon that bundles its own browser and runtime, so there is no Docker, Chrome, Node or npm install. The MCP server is part of the app: start chort and your agent connects. The core profile has 44 tools in about 6k tokens, cut down from 75,953 real agent calls.
+chort is a native macOS app for Apple silicon that bundles its own browser and runtime, so there is no Docker, Chrome, Node or npm install. The MCP server is part of the app: start chort and your agent connects. The core profile has 45 tools in about 6k tokens, cut down from 75,953 real agent calls.
 
 The agent writes boards in HTML it already knows, edits nodes with tools such as `update_styles` and `move_nodes`, and checks its own work with `check_design`. You [pin comments](/guides/design-feedback-ai-agent-comments), the agent resolves them, and one undo reverts its whole turn. Tokens are CSS custom properties in Tailwind v4 namespaces, with themes you can export to shadcn. Files are plain folders in ~/Documents/chort with Git as the history. It is $0 under AGPL-3.0, with no account and no call limits.
 

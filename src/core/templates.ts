@@ -338,20 +338,17 @@ export function importFromDoc(target: Doc, source: Doc, options: ImportFromDocOp
     }
     const themes: Record<string, Record<string, string>> = {};
     for (const [theme, overrides] of Object.entries(source.themes ?? {})) {
-      const existing = target.themes?.[theme];
       const merged: Record<string, string> = {};
       for (const [name, value] of Object.entries(overrides)) {
-        if (!Object.hasOwn(target.tokens, name) && !Object.hasOwn(set, name)) continue;
-        if (existing && Object.hasOwn(existing, name) && !options.overwriteTokens) continue;
-        merged[name] = value;
+        if (Object.hasOwn(set, name)) merged[name] = value;
       }
       if (Object.keys(merged).length) themes[theme] = merged;
     }
-    if (tokensImported > 0 || Object.keys(themes).length > 0) {
+    if (tokensImported > 0) {
       operations.push({
         name: 'setTokens',
         args: {
-          ...(tokensImported > 0 ? { set } : {}),
+          set,
           ...(Object.keys(meta).length ? { meta } : {}),
           ...(Object.keys(themes).length ? { themes } : {}),
         },

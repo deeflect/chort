@@ -27,10 +27,20 @@ const thread = selection.extend({
   edit: z.object({ prop: z.string(), from: z.string(), to: z.string() }).optional(),
 });
 
-async function loadComments(dir: string) {
+export const MAX_COMMENTS_BYTES = 8 * 1024 * 1024;
+const MAX_RECOVERY_BYTES = 32 * 1024 * 1024;
+
+function serializeComments(threads: unknown[], maxBytes = MAX_COMMENTS_BYTES) {
+  const data = JSON.stringify(threads, null, 2) + '\n';
+  if (Buffer.byteLength(data, 'utf8') > maxBytes) throw Error('Comment storage exceeds 8 MB limit');
+  return data;
+}
+
+async function loadComments(dir: string, allowOversize = false) {
   const path = join(dir,'comments.json');
   const info = await lstat(path).catch(e => { if (e.code !== 'ENOENT') throw e; });
-  if (info && (!info.isFile() || info.size > 8*1024*1024)) throw Error('Invalid comment storage');
+  const maxBytes = allowOversize ? MAX_RECOVERY_BYTES : MAX_COMMENTS_BYTES;
+  if (info && (!info.isFile() || info.size > maxBytes)) throw Error('Invalid comment storage');
   const previous = info ? await readFile(path,'utf8') : undefined;
   // Stored threads keep fields this build does not know; new ones take only the known shape.
   const threads = z.array(thread.loose()).parse(previous ? JSON.parse(previous) : []);
@@ -45,20 +55,24 @@ export async function appendComments(dir: string, items: Record<string,unknown>[
     return thread.parse({ ...args, id: crypto.randomUUID(), offset: args.offset ?? { x:0,y:0 }, status: 'open', messages: [message] });
   });
   threads.push(...created);
-  if (!await replaceFile(path,JSON.stringify(threads,null,2)+'\n',previous)) throw Error('Comment thread changed');
+  const data = serializeComments(threads);
+  if (!await replaceFile(path,data,previous)) throw Error('Comment thread changed');
   return created;
 }
 
 // `read` returns a project file. With it, saved comments first move to where their elements stand now.
 export async function comments(dir: string, action: string, args: Record<string,unknown>, read?: (file: string) => Promise<string>) {
-  let { path, previous, threads } = await loadComments(dir);
-  if (read && threads.length) {
+  const isDelete = action === 'delete-comment';
+  let { path, previous, threads } = await loadComments(dir, isDelete);
+  if (read && threads.length && (!isDelete || (previous ? Buffer.byteLength(previous, 'utf8') <= MAX_COMMENTS_BYTES : true))) {
     const moved = await follow(dir, threads, read);
     if (moved.changed) {
-      threads = moved.threads;
-      const data = JSON.stringify(threads,null,2)+'\n';
-      if (await replaceFile(path,data,previous)) previous = data;
-      else ({ path, previous, threads } = await loadComments(dir)); // someone else just wrote; the next read moves these
+      const data = JSON.stringify(moved.threads,null,2)+'\n';
+      if (Buffer.byteLength(data, 'utf8') <= MAX_COMMENTS_BYTES) {
+        threads = moved.threads;
+        if (await replaceFile(path,data,previous)) previous = data;
+        else ({ path, previous, threads } = await loadComments(dir, isDelete)); // someone else just wrote; the next read moves these
+      }
     }
   }
   if (action === 'comments') return threads.filter(t => !args.boardId || t.boardId === args.boardId);
@@ -77,9 +91,12 @@ export async function comments(dir: string, action: string, args: Record<string,
       if (typeof args.note === 'string' && args.note.trim()) item.messages.push({ text: z.string().trim().max(16000).parse(args.note), at: new Date().toISOString() });
     }
     else if (action === 'reply') item.messages.push(message());
-    else if (action === 'delete-comment') threads.splice(index,1);
+    else if (isDelete) threads.splice(index,1);
     else throw Error('Unknown comment action');
   }
-  if (!await replaceFile(path,JSON.stringify(threads,null,2)+'\n',previous)) throw Error('Comment thread changed');
+  const previousBytes = previous ? Buffer.byteLength(previous, 'utf8') : 0;
+  const writeCap = isDelete && previousBytes > MAX_COMMENTS_BYTES ? previousBytes : MAX_COMMENTS_BYTES;
+  const data = serializeComments(threads, writeCap);
+  if (!await replaceFile(path,data,previous)) throw Error('Comment thread changed');
   return item;
 }

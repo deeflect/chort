@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Check, type LucideIcon } from 'lucide-react';
 import { SelectTrigger } from '../../../ui/controls.tsx';
 import { client } from '../../../store.ts';
@@ -34,6 +34,8 @@ export type NumberFieldProps = {
   autoFocus?: boolean; onLeave?: () => void;
 };
 
+let scrubActive = false;
+
 // Text field that commits on Enter or blur, reverts on Escape, steps with arrows and scrubs from its leading mark.
 export function NumberField({ label, lead, value, mixed, dot, trailing, className = '', disabled, format = formatNumber, parse = text => parseNumber(text), stepBy, min, onCommit, onPreview, token, onToken, tokenValue, autoFocus, onLeave }: NumberFieldProps) {
   const shown = mixed ? '' : format(value);
@@ -41,6 +43,8 @@ export function NumberField({ label, lead, value, mixed, dot, trailing, classNam
   const skip = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   const moved = useRef(false);
+  const cancelScrub = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelScrub.current?.(), []);
   const stepped = (css: string, delta: number) => stepBy ? stepBy(css, delta) : step(css, delta, min);
 
   const commit = (text: string) => {
@@ -62,27 +66,41 @@ export function NumberField({ label, lead, value, mixed, dot, trailing, classNam
   const scrub = (event: React.PointerEvent) => {
     if (event.button !== 0 || disabled || mixed) return;
     event.preventDefault();
-    const x = event.clientX;
+    if (scrubActive) return;
+    const { clientX: x, pointerId } = event;
     let last: string | null = null;
     moved.current = false;
     const move = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
       moved.current ||= Math.abs(e.clientX - x) > 2;
       last = stepped(value, scrubDelta(e.clientX - x, e.shiftKey));
       if (last === null) return;
       setDraft(format(last));
       onPreview?.(last);
     };
-    const up = () => {
+    const stop = () => {
       window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      window.removeEventListener('blur', stop);
+      cancelScrub.current = null;
+      scrubActive = false;
       document.body.classList.remove('is-scrubbing');
       onPreview?.(null);
       setDraft(null);
-      if (last !== null && last !== value) onCommit(last);
     };
+    const end = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      stop();
+      if (e.type === 'pointerup' && last !== null && last !== value) onCommit(last);
+    };
+    cancelScrub.current = stop;
+    scrubActive = true;
     document.body.classList.add('is-scrubbing');
     window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    window.addEventListener('blur', stop);
   };
 
   // A label would forward clicks on its padding to the lead button, so a token field is a plain box.
@@ -97,7 +115,7 @@ export function NumberField({ label, lead, value, mixed, dot, trailing, classNam
           onClick={event => onToken?.(event.currentTarget)}><span className="mono">{token}</span></button>
       : <input ref={input} className="mono" aria-label={label} value={draft ?? shown} placeholder={mixed ? 'Mixed' : undefined} disabled={disabled} spellCheck={false} autoFocus={autoFocus}
           onChange={event => setDraft(event.currentTarget.value)} onKeyDown={key}
-          onBlur={event => { if (skip.current) skip.current = false; else commit(event.currentTarget.value); onLeave?.(); }} />}
+          onBlur={event => { if (skip.current) skip.current = false; else if (!cancelScrub.current) commit(event.currentTarget.value); onLeave?.(); }} />}
     {dot === true ? <span className="mark-dot" role="img" aria-label="Changed by agent" /> : dot}
     {trailing}
   </Box>;

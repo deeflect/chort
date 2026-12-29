@@ -40,6 +40,7 @@ export class WorkspaceClient {
   error = '';
   readonly saveErrors = new Map<string, { message: string; conflict: boolean }>();
   private listeners = new Set<(file?: string) => void>();
+  private updateListeners = new Set<(file: string, doc: Doc) => (() => void) | void>();
   private dropped = false;
   private commitListeners = new Set<(commit: CommitMessage) => void>();
   private fontRules = new Map<string, { css: string; weights?: Set<number> }>();
@@ -63,6 +64,8 @@ export class WorkspaceClient {
 
   // file: the change concerns only that open file; without it, anything may have changed.
   onChange(listener: (file?: string) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  // Runs right before a document's nodes and DOM update; the returned callback runs right after, before onChange.
+  onBeforeUpdate(listener: (file: string, doc: Doc) => (() => void) | void): () => void { this.updateListeners.add(listener); return () => this.updateListeners.delete(listener); }
   // Each commit applied to the open file, after it is rendered.
   onCommit(listener: (commit: CommitMessage) => void): () => void { this.commitListeners.add(listener); return () => this.commitListeners.delete(listener); }
   open(file: string): void {
@@ -94,7 +97,7 @@ export class WorkspaceClient {
   async refreshFiles(): Promise<void> { try { const [files, folders] = await Promise.all([api('files.list', {}), api('folders.list', {})]); this.files = files; this.folders = folders.filter(folder => !folder.archived).map(folder => folder.id); this.filesLoaded = true; this.emit(); } catch (error) { this.fail(error); } }
   async refreshAgents(): Promise<void> { try { this.agents = await api('agents.list', {}); this.emit(); } catch (error) { this.fail(error); } }
   async refreshHistory(file: string): Promise<void> { try { this.history.set(file, await api('history.list', { file })); this.emit(file); } catch (error) { this.fail(error); } }
-  destroy(): void { this.socket.close(); this.mirror.dispose(); this.listeners.clear(); this.commitListeners.clear(); for (const { timer } of this.throttled.values()) clearTimeout(timer); this.throttled.clear(); }
+  destroy(): void { this.socket.close(); this.mirror.dispose(); this.listeners.clear(); this.updateListeners.clear(); this.commitListeners.clear(); for (const { timer } of this.throttled.values()) clearTimeout(timer); this.throttled.clear(); }
   // At most one request per key a second; calls inside that second run once at its end, so the result is still current.
   private throttle(key: string, run: () => Promise<void>): void {
     const pending = this.throttled.get(key);
@@ -110,25 +113,37 @@ export class WorkspaceClient {
         const known = this.documents.get(message.file);
         // A restarted server counts revisions from the start again, so an equal rev alone does not mean an equal document.
         const same = known?.rev === message.rev && JSON.stringify(known.doc) === JSON.stringify(message.doc);
-        const doc = same ? known!.doc : structuredClone(message.doc);
-        setDocRev(doc, message.rev);
-        this.documents.set(message.file, { doc, rev: message.rev, turn: shownTurn(known?.turn, message.turn, message.turns), turns: message.turns, undo: false, redo: false });
-        this.fontFailures.clear();
-        if (this.current === message.file) {
-          if (!same || this.mirror.file !== message.file || this.mirror.rev !== message.rev) this.mirror.snapshot(message.file, message.doc, message.rev);
-          void this.loadFonts();
+        const finish = !same && known ? this.beforeUpdate?.(message.file, known.doc) : null;
+        try {
+          const doc = same ? known!.doc : structuredClone(message.doc);
+          setDocRev(doc, message.rev);
+          this.documents.set(message.file, { doc, rev: message.rev, turn: shownTurn(known?.turn, message.turn, message.turns), turns: message.turns, undo: false, redo: false });
+          this.fontFailures.clear();
+          if (this.current === message.file) {
+            if (!same || this.mirror.file !== message.file || this.mirror.rev !== message.rev) this.mirror.snapshot(message.file, message.doc, message.rev);
+            void this.loadFonts();
+          }
+        } finally {
+          finish?.();
         }
         break;
       }
       case 'commit': {
         const state = this.documents.get(message.file);
-        if (!state || message.rev !== state.rev + 1 || this.current === message.file && !this.mirror.commit(message.rev, message.patches)) { this.socket.watch(message.file); break; }
-        // Same gate as fontsMayChange in src/core/worker/bridge.ts, which the web side cannot import.
-        const before = new Map(message.patches.filter(({ path }) => path[0] === 'nodes' && path.length > 2).map(({ path }) => [path[1], fontKey(state.doc.nodes[path[1]])]));
-        for (const patch of message.patches) patchDoc(state.doc, patch);
-        state.rev = message.rev;
-        setDocRev(state.doc, message.rev);
-        if (this.current === message.file && message.patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'themes' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : before.get(path[1]) !== fontKey(state.doc.nodes[path[1]])))) void this.loadFonts();
+        if (!state || message.rev !== state.rev + 1 || this.current === message.file && this.mirror.rev !== undefined && message.rev !== this.mirror.rev + 1) { this.socket.watch(message.file); break; }
+        const finish = this.beforeUpdate?.(message.file, state.doc);
+        let before: Map<string | number, string | undefined> | undefined;
+        try {
+          if (this.current === message.file && !this.mirror.commit(message.rev, message.patches)) { this.socket.watch(message.file); break; }
+          // Same gate as fontsMayChange in src/core/worker/bridge.ts, which the web side cannot import.
+          before = new Map(message.patches.filter(({ path }) => path[0] === 'nodes' && path.length > 2).map(({ path }) => [path[1], fontKey(state.doc.nodes[path[1]])]));
+          for (const patch of message.patches) patchDoc(state.doc, patch);
+          state.rev = message.rev;
+          setDocRev(state.doc, message.rev);
+        } finally {
+          finish?.();
+        }
+        if (this.current === message.file && message.patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'themes' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : before!.get(path[1]) !== fontKey(state.doc.nodes[path[1]])))) void this.loadFonts();
         if (this.current === message.file) for (const listener of this.commitListeners) listener(message);
         break;
       }
@@ -171,6 +186,15 @@ export class WorkspaceClient {
       case 'saveErrors': this.saveErrors.clear(); for (const { file, state } of message.list) this.saveErrors.set(file, state); break;
     }
     this.emit(message.type === 'snapshot' || message.type === 'commit' || message.type === 'turn' || message.type === 'history' ? message.file : undefined);
+  }
+  private beforeUpdate(file: string, doc: Doc): () => void {
+    if (!this.updateListeners?.size) return () => {};
+    const after: (() => void)[] = [];
+    for (const listener of this.updateListeners) {
+      const done = listener(file, doc);
+      if (done) after.push(done);
+    }
+    return () => { for (const done of after) done(); };
   }
   private fail(error: unknown): void { this.error = error instanceof Error ? error.message : String(error); this.emit(); }
   private emit(file?: string): void { for (const listener of this.listeners) listener(file); }

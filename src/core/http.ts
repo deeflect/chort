@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { appRoot } from './root.ts';
 import { MAX_MESSAGE_BYTES } from '../shared/config.ts';
 import { TELEMETRY_MAX_BODY } from '../shared/telemetry.ts';
-import { assetLimit, isSupportedMediaMime } from './assets.ts';
+import { assetLimit, isSupportedMediaMime, matchesMediaHeader } from './assets.ts';
 import { MCP_PATHS } from './agents.ts';
 import { errorText } from './tools/contract.ts';
 
@@ -17,6 +17,25 @@ type Api = (method: string, args: unknown, signal?: AbortSignal) => Promise<{ bo
 type Bytes = { bytes: Uint8Array; mime: string };
 type AssetResult = Bytes | { path: string; mime: string; size?: number };
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+const UPLOAD_CAPACITY = 4;
+const MAX_QUEUED_UPLOADS = 32;
+const MAX_HEADER_PROBE_BYTES = 65_536;
+const PREALLOC_THRESHOLD_BYTES = 1024 * 1024;
+
+function endJsonError(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, status: number, message: string): void {
+  const drop = () => { if (!req.destroyed) req.destroy(); };
+  const scheduleDrop = () => { setImmediate(drop); };
+  if (res.headersSent || res.writableEnded || res.destroyed) {
+    if (!res.destroyed) res.destroy();
+    drop();
+    return;
+  }
+  res.once('finish', scheduleDrop);
+  res.once('close', drop);
+  res.once('error', drop);
+  res.writeHead(status, { 'content-type': 'application/json', connection: 'close' });
+  res.end(JSON.stringify({ error: message }));
+}
 function parseByteRange(range: string, size: number): { start: number; end: number } | null {
   const parts = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
   let start = NaN, end = size - 1;
@@ -51,6 +70,58 @@ export function guard(req: { headers: Record<string, string | string[] | undefin
 }
 
 export function createHttp(deps: { port: number; frameOrigins?: () => string[]; root?: string; vite?: ViteDevServer; api?: Api; browserOrigin?: string; thumb?: (file: string, board?: string) => Promise<Bytes>; portRef?: (file: string, id: string) => Promise<Bytes>; asset?: (file: string, hash: string, ext?: string) => Promise<AssetResult>; upload?: (file: string, bytes: Uint8Array, mime: string) => Promise<unknown>; font?: (name: string) => Promise<Bytes>; depthModel?: (name: string) => Promise<AssetResult>; mcp?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void> }): Promise<Server> {
+  let uploadWeight = 0;
+  const uploadQueue: { weight: number; wake: () => void; cancelled: boolean }[] = [];
+  const pumpUploads = () => {
+    while (uploadQueue.length) {
+      if (uploadQueue[0].cancelled) { uploadQueue.shift(); continue; }
+      if (uploadWeight + uploadQueue[0].weight > UPLOAD_CAPACITY) break;
+      const next = uploadQueue.shift()!;
+      uploadWeight += next.weight;
+      next.wake();
+    }
+  };
+  const acquireUpload = (video: boolean, res: import('node:http').ServerResponse): Promise<() => void> | null => {
+    if (res.destroyed || res.closed) return Promise.reject(Error('Client disconnected'));
+    const weight = video ? UPLOAD_CAPACITY : 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      uploadWeight -= weight;
+      pumpUploads();
+    };
+    if (!uploadQueue.length && uploadWeight + weight <= UPLOAD_CAPACITY) {
+      uploadWeight += weight;
+      return Promise.resolve(release);
+    }
+    let waiting = 0;
+    for (const item of uploadQueue) if (!item.cancelled) waiting++;
+    if (waiting >= MAX_QUEUED_UPLOADS) return null;
+    return new Promise<() => void>((resolve, reject) => {
+      if (res.destroyed || res.closed) {
+        reject(Error('Client disconnected'));
+        return;
+      }
+      const entry = {
+        weight,
+        cancelled: false,
+        wake: () => {
+          res.off('close', onAbort);
+          resolve(release);
+        },
+      };
+      const onAbort = () => {
+        if (entry.cancelled || res.writableEnded) return;
+        entry.cancelled = true;
+        res.off('close', onAbort);
+        pumpUploads();
+        reject(Error('Client disconnected'));
+      };
+      res.once('close', onAbort);
+      uploadQueue.push(entry);
+    });
+  };
   const server = createServer((req, res) => {
     if (!guard(req, (server.address() as AddressInfo)?.port ?? deps.port, deps.browserOrigin)) { res.writeHead(403); res.end('Forbidden'); return; }
     res.setHeader('x-content-type-options', 'nosniff');
@@ -71,18 +142,112 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
     if (MCP_PATHS.has((req.url ?? '').split('?')[0]) && deps.mcp) { void deps.mcp(req, res).catch(error => { if (!res.headersSent) res.writeHead(500); res.end((error as Error).message); }); return; }
     if (req.method === 'POST' && /^\/files\/[^/]+\/assets$/.test(req.url ?? '')) {
       void (async () => {
+        const mime = req.headers['content-type'];
+        const type = typeof mime === 'string' ? mime.split(';')[0].trim().toLowerCase() : '';
+        if (typeof mime !== 'string' || !isSupportedMediaMime(type)) {
+          endJsonError(req, res, 400, 'Unsupported image or video content type');
+          return;
+        }
+        const isVideo = type.startsWith('video/');
+        const limit = assetLimit(isVideo);
+        const rawLen = req.headers['content-length'];
+        const declared = typeof rawLen === 'string' && /^\d+$/.test(rawLen.trim()) ? Number(rawLen.trim()) : NaN;
+        if (Number.isFinite(declared) && declared > limit.max) {
+          endJsonError(req, res, 400, limit.error);
+          return;
+        }
+        const slot = acquireUpload(isVideo, res);
+        if (!slot) {
+          endJsonError(req, res, 429, 'Too many concurrent uploads');
+          return;
+        }
+        let release: (() => void) | undefined;
         try {
-          const mime = req.headers['content-type'];
-          const type = typeof mime === 'string' ? mime.split(';')[0].trim().toLowerCase() : '';
-          if (typeof mime !== 'string' || !isSupportedMediaMime(type)) throw Error('Unsupported image or video content type');
-          const limit = assetLimit(type.startsWith('video/'));
-          const chunks: Buffer[] = []; let size = 0;
-          for await (const chunk of req) { size += chunk.length; if (size > limit.max) throw Error(limit.error); chunks.push(chunk); }
+          release = await slot;
+          if (res.destroyed || res.closed) throw Error('Client disconnected');
+          let chunks: Buffer[] = [];
+          let target: Buffer | null = null;
+          let headBuf: Buffer | null = null;
+          let headLen = 0;
+          let headerOk = false;
+          let size = 0;
+          for await (const raw of req) {
+            const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+            const prevSize = size;
+            size += chunk.length;
+            if (size > limit.max) throw Error(limit.error);
+            if (!headerOk) {
+              let probe: Uint8Array;
+              if (headLen === 0) {
+                probe = chunk.length > MAX_HEADER_PROBE_BYTES ? chunk.subarray(0, MAX_HEADER_PROBE_BYTES) : chunk;
+              } else {
+                if (headLen < MAX_HEADER_PROBE_BYTES) {
+                  const take = Math.min(chunk.length, MAX_HEADER_PROBE_BYTES - headLen);
+                  if (!headBuf || headLen + take > headBuf.length) {
+                    let cap = headBuf ? headBuf.length : 256;
+                    while (cap < headLen + take) cap *= 2;
+                    const next = Buffer.allocUnsafe(Math.min(MAX_HEADER_PROBE_BYTES, cap));
+                    if (headBuf) headBuf.copy(next, 0, 0, headLen);
+                    headBuf = next;
+                  }
+                  chunk.copy(headBuf, headLen, 0, take);
+                  headLen += take;
+                }
+                probe = headBuf!.subarray(0, headLen);
+              }
+              const check = matchesMediaHeader(probe, type);
+              if (check === false || (check === null && size > MAX_HEADER_PROBE_BYTES)) throw Error('Unsupported image or video');
+              if (check === true) {
+                headerOk = true;
+                headBuf = null;
+                headLen = 0;
+              } else if (headLen === 0 && probe.length > 0) {
+                let cap = 256;
+                while (cap < probe.length) cap *= 2;
+                headBuf = Buffer.allocUnsafe(Math.min(MAX_HEADER_PROBE_BYTES, cap));
+                Buffer.from(probe.buffer, probe.byteOffset, probe.byteLength).copy(headBuf, 0, 0, probe.length);
+                headLen = probe.length;
+              }
+            }
+            if (type === 'image/svg+xml' && chunk.includes(0)) throw Error('Unsupported image or video');
+            if (target) {
+              if (size <= target.length) {
+                target.set(chunk, prevSize);
+              } else {
+                chunks = [target.subarray(0, prevSize), chunk];
+                target = null;
+              }
+            } else {
+              chunks.push(chunk);
+              if (headerOk && Number.isSafeInteger(declared) && declared > 0 && declared <= limit.max && size >= Math.min(declared, PREALLOC_THRESHOLD_BYTES) && size < declared) {
+                target = Buffer.allocUnsafe(declared);
+                let offset = 0;
+                for (const part of chunks) { target.set(part, offset); offset += part.length; }
+                chunks = [];
+              }
+            }
+          }
+          if (!headerOk) {
+            const probe = headBuf ? headBuf.subarray(0, headLen) : Buffer.alloc(0);
+            if (matchesMediaHeader(probe, type) !== true) throw Error('Unsupported image or video');
+          }
+          headBuf = null;
+          const bytes = target
+            ? (size === target.length ? target : target.subarray(0, size))
+            : (chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size));
+          target = null;
+          chunks = [];
           const file = decodeURIComponent(req.url!.split('/')[2]);
-          const result = await deps.upload?.(file, Buffer.concat(chunks), mime);
+          const result = await deps.upload?.(file, bytes, mime);
           if (!result) throw Error('Upload unavailable');
-          res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result));
-        } catch (error) { res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: plainError(error) })); }
+          const payload = JSON.stringify(result);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(payload);
+        } catch (error) {
+          endJsonError(req, res, 400, plainError(error));
+        } finally {
+          release?.();
+        }
       })(); return;
     }
     if (req.method === 'GET' && (req.url?.startsWith('/api/thumb?') || req.url?.startsWith('/api/port-ref?') || req.url?.startsWith('/files/') || req.url?.startsWith('/fonts/') || req.url?.startsWith('/models/depth-anything-v2-small/'))) {
@@ -144,13 +309,18 @@ export function createHttp(deps: { port: number; frameOrigins?: () => string[]; 
             const result = await deps.api?.(method, args, ac.signal);
             if (!result) throw Error('API unavailable');
             if (res.writableEnded || ac.signal.aborted) return;
+            const payload = result.mime ? Buffer.from(result.body as Uint8Array) : JSON.stringify(result.body);
             res.writeHead(200, { 'content-type': result.mime ?? 'application/json' });
-            res.end(result.mime ? Buffer.from(result.body as Uint8Array) : JSON.stringify(result.body));
+            res.end(payload);
           } finally { res.off('close', onClose); }
         } catch (error) {
-          if (!res.writableEnded) {
-            res.writeHead(400, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ error: errorText(error) }));
+          if (!res.writableEnded && !res.headersSent) {
+            if (!req.complete) {
+              endJsonError(req, res, 400, errorText(error));
+            } else {
+              res.writeHead(400, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ error: errorText(error) }));
+            }
           }
         }
       })();

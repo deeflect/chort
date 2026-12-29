@@ -41,11 +41,19 @@ export async function withVettedPage<T>(browser: Browser, url: string, width: nu
     context = await browser.createBrowserContext({ proxyServer: proxy.url, proxyBypassList: livePreview && target.hostname === '127.0.0.1' ? ['<-loopback>', target.host] : ['<-loopback>'] });
     const page = await context.newPage();
     await page.setRequestInterception(true);
+    const settle = (p: Promise<unknown>) => { void p.then(undefined, (err) => { void err; }); };
     page.on('request', request => {
       const requested = request.url();
-      if (/^data:image\//i.test(requested)) { void request.continue().catch(() => {}); return; }
-      if (!/^https?:/i.test(requested)) { void request.abort().catch(() => {}); return; }
-      void assertPublicUrl(new URL(requested), allowedLocalOrigin).then(() => request.continue(), () => request.abort()).catch(() => {});
+      if (/^data:image\//i.test(requested)) { settle(request.continue()); return; }
+      if (!/^https?:/i.test(requested)) { settle(request.abort()); return; }
+      let parsed: URL;
+      try {
+        parsed = new URL(requested);
+      } catch {
+        settle(request.abort());
+        return;
+      }
+      settle(assertPublicUrl(parsed, allowedLocalOrigin).then(() => request.continue(), () => request.abort()));
     });
     await page.setViewport({ width, height: viewportHeight, deviceScaleFactor: 1 });
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]); // the page's default look, not the host's dark mode

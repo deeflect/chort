@@ -1,5 +1,31 @@
 export const THEME_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 export const themeName = (name: string) => THEME_NAME.test(name) && name !== 'default';
+export const TOKEN_NAME = /^--[a-zA-Z0-9_-]+$/;
+export const UNSAFE_TOKEN_VALUE = /[;{}<>\\\x00-\x1f\x7f]|\/\*|\*\/|(?:expression|image-set|image|src|paint)\s*\(|@import|(?:javascript|vbscript)\s*:/i;
+const TOKEN_URL_CALL = /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi;
+const SAFE_TOKEN_ASSET = /^\/?assets\/[a-f0-9]{64}\.(?:png|jpg|webp|gif|svg|ico|mp4|webm|mov)$/;
+
+function hasBalancedQuotes(value: string): boolean {
+  let quote = '';
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    }
+  }
+  return quote === '';
+}
+
+export function isSafeTokenValue(value: string): boolean {
+  if (typeof value !== 'string' || !value.trim() || UNSAFE_TOKEN_VALUE.test(value) || !hasBalancedQuotes(value)) return false;
+  if (!/url\s*\(/i.test(value)) return true;
+  const urls = [...value.matchAll(TOKEN_URL_CALL)];
+  return (value.match(/url\s*\(/gi)?.length ?? 0) === urls.length
+    && urls.every(m => SAFE_TOKEN_ASSET.test((m[1] ?? m[2] ?? m[3] ?? '').trim()));
+}
+export const isSafeTokenDeclaration = (name: string, value: string): boolean => TOKEN_NAME.test(name) && isSafeTokenValue(value);
 
 export const TAILWIND_TOKEN_NAMESPACE: Record<string, string> = {
   breakpoint: 'breakpoint', color: 'color', container: 'container', fontFamily: 'font', fontSize: 'text',
@@ -39,11 +65,19 @@ export const tailwindTokenName = (name: string, type?: string) => {
   return `--${prefix}-${body}`;
 };
 
+function alwaysAliases(name: string, value: string, base: string, themes?: Record<string, Record<string, string>>) {
+  return isSelfAlias(base, value) && Object.values(themes ?? {}).every(overrides =>
+    !Object.hasOwn(overrides, name) || isSelfAlias(base, overrides[name]));
+}
+
 export function tailwindTokenMap(
-  names: string[],
+  tokens: string[] | Record<string, string>,
   tokenMeta: Record<string, { type?: string }>,
+  themes?: Record<string, Record<string, string>>,
 ): Map<string, string> {
-  const taken = new Set(names);
+  const names = Array.isArray(tokens) ? tokens : Object.keys(tokens);
+  const declared = new Set(names);
+  const taken = new Set(declared);
   for (const name of names) {
     const type = tokenMeta[name]?.type;
     const prefix = type ? TAILWIND_TOKEN_NAMESPACE[type] : undefined;
@@ -61,7 +95,10 @@ export function tailwindTokenMap(
       ? unstripped
       : candidate;
     taken.add(target);
-    map.set(name, target);
+    // An explicit namespaced token can diverge from its base in a theme.
+    const collision = target !== name && declared.has(target);
+    const alias = collision && !Array.isArray(tokens) && alwaysAliases(target, tokens[target], name, themes);
+    map.set(name, collision && !alias ? name : target);
   }
   return map;
 }
@@ -125,17 +162,23 @@ export function formatThemeBlocksCss(
   options: { shadcn?: boolean; entries?: [string, string][]; included?: Set<string> } = {},
 ): string[] {
   if (!themes) return [];
+  const safeEntries = (options.entries ?? []).filter(([name, value]) => isSafeTokenDeclaration(name, value));
   const rewrite = (value: string) => map
-    ? value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, map.get(token) ?? token))
+    ? value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, () => map.get(token) ?? token))
     : value;
   const blocks: string[] = [];
   for (const [theme, overrides] of Object.entries(themes).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    if (!themeName(theme) || !overrides || typeof overrides !== 'object') continue;
+    const safeOverrides: Record<string, string> = {};
+    for (const [name, value] of Object.entries(overrides)) {
+      if (isSafeTokenDeclaration(name, value)) safeOverrides[name] = value;
+    }
     const lines: string[] = [];
-    for (const [name, value] of Object.entries(themeDeclarations(options.entries ?? [], overrides)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    for (const [name, value] of Object.entries(themeDeclarations(safeEntries, safeOverrides)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
       if (options.included && !options.included.has(name)) continue;
       const target = map?.get(name) ?? name;
       const val = rewrite(value);
-      if (isSelfAlias(target, val)) continue;
+      if (!isSafeTokenDeclaration(target, val) || isSelfAlias(target, val)) continue;
       lines.push(`  ${target}: ${val};`);
     }
     if (!lines.length) continue;
@@ -151,16 +194,18 @@ export function formatTailwindTokensCss(
   allEntries: [string, string][] = entries,
   themes?: Record<string, Record<string, string>>,
 ): { css: string; map: Map<string, string> } {
-  const map = tailwindTokenMap(allEntries.map(([name]) => name), tokenMeta);
-  const rewrite = (value: string) => value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, map.get(token) ?? token));
+  const safeEntries = entries.filter(([name, value]) => isSafeTokenDeclaration(name, value));
+  const safeAll = allEntries === entries ? safeEntries : allEntries.filter(([name, value]) => isSafeTokenDeclaration(name, value));
+  const map = tailwindTokenMap(Object.fromEntries(safeAll), tokenMeta, themes);
+  const rewrite = (value: string) => value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, () => map.get(token) ?? token));
   const lines: string[] = [];
-  for (const [name, value] of entries) {
+  for (const [name, value] of safeEntries) {
     const mapped = map.get(name) ?? name;
     const next = rewrite(value);
-    if (isSelfAlias(mapped, next)) continue;
+    if (!isSafeTokenDeclaration(mapped, next) || isSelfAlias(mapped, next)) continue;
     lines.push(`  ${mapped}: ${next};`);
   }
-  const blocks = [`@theme {\n${lines.join('\n')}\n}`, ...formatThemeBlocksCss(themes, map, { entries: allEntries, included: new Set(entries.map(([name]) => name)) })];
+  const blocks = [`@theme {\n${lines.join('\n')}\n}`, ...formatThemeBlocksCss(themes, map, { entries: safeAll, included: new Set(safeEntries.map(([name]) => name)) })];
   return { css: blocks.join('\n\n'), map };
 }
 
@@ -212,25 +257,26 @@ export function formatShadcnTokensCss(
   allEntries: [string, string][] = entries,
   themes?: Record<string, Record<string, string>>,
 ): { css: string; map: Map<string, string> } {
-  const all = new Map(allEntries);
+  const safeEntries = entries.filter(([name, value]) => isSafeTokenDeclaration(name, value));
+  const safeAll = allEntries === entries ? safeEntries : allEntries.filter(([name, value]) => isSafeTokenDeclaration(name, value));
+  const all = new Map(safeAll);
   const isRedundantColorAlias = (name: string, value: string) => {
     if (!name.startsWith('--color-')) return false;
     const base = `--${name.slice(8)}`;
-    const match = /^var\(\s*(--[a-zA-Z0-9_-]+)\s*\)$/.exec(value.trim());
-    return !!match && match[1] === base && all.has(base);
+    return all.has(base) && alwaysAliases(name, value, base, themes);
   };
 
   const map = new Map<string, string>();
   const takenRoot = new Set<string>();
   const takenTheme = new Set<string>(all.keys());
-  for (const [name, value] of allEntries) {
+  for (const [name, value] of safeAll) {
     const type = classifyShadcnToken(name, tokenMeta[name]?.type, value, all);
     const prefix = type ? TAILWIND_TOKEN_NAMESPACE[type] : undefined;
     if (!prefix || type === 'color' || type === 'fontSize' || isTextSubToken(name) || name === '--radius' || name.startsWith(`--${prefix}-`)) continue;
     const unstripped = `--${prefix}-${name.slice(2)}`;
     if (tailwindTokenName(name, type) === unstripped) takenTheme.add(unstripped);
   }
-  for (const [name, value] of allEntries) {
+  for (const [name, value] of safeAll) {
     if (isRedundantColorAlias(name, value)) {
       map.set(name, `--${name.slice(8)}`);
       continue;
@@ -238,7 +284,7 @@ export function formatShadcnTokensCss(
     const type = classifyShadcnToken(name, tokenMeta[name]?.type, value, all);
     if (type === 'color') {
       const bare = name.startsWith('--color-') ? `--${name.slice(8)}` : name;
-      const rootName = bare !== name && !all.has(bare) && !takenRoot.has(bare) ? bare : name;
+      const rootName = bare !== name && TOKEN_NAME.test(bare) && !all.has(bare) && !takenRoot.has(bare) ? bare : name;
       takenRoot.add(rootName);
       map.set(name, rootName);
     } else if (type === 'fontSize' || isTextSubToken(name) || type === undefined || name === '--radius') {
@@ -254,23 +300,24 @@ export function formatShadcnTokensCss(
     }
   }
 
-  const rewrite = (value: string) => value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, map.get(token) ?? token));
+  const rewrite = (value: string) => value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)/g, (match, token: string) => match.replace(token, () => map.get(token) ?? token));
   const rootLines: string[] = [];
   const fontSizeLines: string[] = [];
   const themeInlineLines: string[] = [];
   const themeStaticLines: string[] = [];
-  const hasExplicitRadiusSteps = allEntries.some(([name]) => name.startsWith('--radius-'));
+  const hasExplicitRadiusSteps = safeAll.some(([name]) => name.startsWith('--radius-'));
 
-  for (const [name, value] of entries) {
+  for (const [name, value] of safeEntries) {
     if (isRedundantColorAlias(name, value)) continue;
     const type = classifyShadcnToken(name, tokenMeta[name]?.type, value, all);
     const val = rewrite(value);
+    if (!isSafeTokenValue(val)) continue;
     if (type === 'color') {
       const rootName = map.get(name) ?? name;
-      if (isSelfAlias(rootName, val)) continue;
+      if (!TOKEN_NAME.test(rootName) || isSelfAlias(rootName, val)) continue;
       rootLines.push(`  ${rootName}: ${val};`);
-      const themeName = rootName.startsWith('--color-') ? rootName : `--color-${rootName.slice(2)}`;
-      if (themeName !== rootName) themeInlineLines.push(`  ${themeName}: var(${rootName});`);
+      const mappedThemeName = rootName.startsWith('--color-') ? rootName : `--color-${rootName.slice(2)}`;
+      if (mappedThemeName !== rootName && TOKEN_NAME.test(mappedThemeName)) themeInlineLines.push(`  ${mappedThemeName}: var(${rootName});`);
     } else if (name === '--radius') {
       rootLines.push(`  --radius: ${val};`);
       if (!hasExplicitRadiusSteps) {
@@ -281,16 +328,16 @@ export function formatShadcnTokensCss(
       }
     } else if (type === 'shadow') {
       const target = map.get(name) ?? name;
-      if (!isSelfAlias(target, val)) themeStaticLines.push(`  ${target}: ${val};`);
+      if (TOKEN_NAME.test(target) && !isSelfAlias(target, val)) themeStaticLines.push(`  ${target}: ${val};`);
     } else if (type === 'fontSize' || isTextSubToken(name)) {
-      fontSizeLines.push(`  ${name}: ${val};`);
+      if (TOKEN_NAME.test(name)) fontSizeLines.push(`  ${name}: ${val};`);
     } else if (type && type in TAILWIND_TOKEN_NAMESPACE) {
       const target = map.get(name) ?? name;
-      if (isSelfAlias(target, val)) continue;
+      if (!TOKEN_NAME.test(target) || isSelfAlias(target, val)) continue;
       if (/\bvar\(/.test(val)) themeInlineLines.push(`  ${target}: ${val};`);
       else themeStaticLines.push(`  ${target}: ${val};`);
     } else {
-      if (!isSelfAlias(name, val)) rootLines.push(`  ${name}: ${val};`);
+      if (TOKEN_NAME.test(name) && !isSelfAlias(name, val)) rootLines.push(`  ${name}: ${val};`);
     }
   }
 
@@ -302,7 +349,7 @@ export function formatShadcnTokensCss(
     ];
     blocks.push(`:root {\n${body.join('\n')}\n}`);
   }
-  blocks.push(...formatThemeBlocksCss(themes, map, { shadcn: true, entries: allEntries, included: new Set(entries.map(([name]) => name)) }));
+  blocks.push(...formatThemeBlocksCss(themes, map, { shadcn: true, entries: safeAll, included: new Set(safeEntries.map(([name]) => name)) }));
   if (themeInlineLines.length) blocks.push(`@theme inline {\n${themeInlineLines.join('\n')}\n}`);
   if (themeStaticLines.length) blocks.push(`@theme {\n${themeStaticLines.join('\n')}\n}`);
   return { css: blocks.join('\n\n'), map };

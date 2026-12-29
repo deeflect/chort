@@ -1,32 +1,32 @@
 {
-  "version": "0.2.6",
-  "date": "2026-12-24",
-  "title": "Calmer boards and comments anywhere",
-  "summary": "Code boards no longer flash when you zoom, pan or when an agent saves. You can also comment on System pieces, hovers, pop-ups and saved states.",
-  "headline": "Calmer boards and comments anywhere",
+  "version": "0.2.7",
+  "date": "2026-12-29",
+  "title": "Xcode screen sync, steadier pins and faster checks",
+  "summary": "Sync SwiftUI previews from Xcode straight to Draft boards, keep comment pins anchored through agent edits, and run Code checks in parallel.",
+  "headline": "Xcode screen sync and faster checks",
   "highlights": [
     {
-      "icon": "light",
-      "title": "Steady boards",
-      "text": "No flash on zoom, pan or save"
-    },
-    {
       "icon": "code",
-      "title": "Comments in System",
-      "text": "Press C and click any piece"
+      "title": "Xcode screen sync",
+      "text": "Sync SwiftUI previews straight to Draft"
     },
     {
       "icon": "light",
-      "title": "Hovers and pop-ups",
-      "text": "They stay open while you comment"
+      "title": "Steadier pins",
+      "text": "Comments stay put through agent redraws"
+    },
+    {
+      "icon": "light",
+      "title": "Faster checks",
+      "text": "Parallel Code checks and steadier workers"
     }
   ],
   "items": [
-    "Code boards stay on screen while you zoom and pan, and keep their height. When an agent saves, the board updates without going blank.",
-    "Comments work in System. Press C, click any element or component and type.",
-    "Comment on things that only show on hover or click. Open them in Interact, press C, and they stay open while you write.",
-    "Each board’s menu lists its saved states. A comment made in one remembers it, so opening the comment brings that state back for you, and your agent’s capture shows it too.",
-    "A comment you are typing stays open while an agent edits the board, and stays with its element when the code moves.",
-    "Smaller fixes: quick changes across color sliders are all kept, you can replace an image or video in place, and you can delete empty folders from Home."
+    "Sync SwiftUI screens from Xcode 27 with chort xcode sync or the sync_screens MCP tool. iOS and macOS previews (or exported snapshot folders) update artboards in place without moving layouts or dropping comment pins.",
+    "Comment pins and open comment drafts stay anchored to the nearest surviving layer when an agent redraws a board, keeping exact fractional offsets even at 800% zoom.",
+    "Code checks now run TypeScript or Astro checks and up to four board renders in parallel, cutting wait times on multi-board projects.",
+    "Hung Draft worker tabs recover on timeout instead of stalling writes for minutes, idle headless Chrome closes after 60 seconds with no open files, and unlinked Code projects stop repeating status errors.",
+    "MCP tool calls now accept full workspace and tilde file paths, batch up to 60 icons in search_icons, allow small 24px System elements in chort.json, and return clearer theme, image, and finish errors.",
+    "Tailwind and shadcn handoffs preserve hover timing, theme values, and CSS shorthand order; repeated shader moves play cleanly; SVG and URL sanitizers are stricter; and telemetry drops noisy duplicates."
   ]
 }

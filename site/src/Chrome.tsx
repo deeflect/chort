@@ -18,7 +18,7 @@ export function Nav({ glyph = <span className="nav-glyph"><GlyphMark size={NAV_G
       <a className="nav-link nav-github" href={links.repo} target="_blank" rel="noreferrer" aria-label="chort on GitHub"><GitHubMark /><span>GitHub</span></a>
       <a className="nav-link nav-text" href={href(links.changelog)}>Changelog</a>
       <a className="nav-link nav-text" href={href(links.guides)}>Guides</a>
-      <a className="nav-download" href={href(links.download)} data-umami-event="download">Download</a>
+      <a className="nav-download" href={href(links.download)} data-umami-event="cta" data-umami-event-target="download">Download</a>
     </nav>
   </header>;
 }

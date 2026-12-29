@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { ALargeSmall, AlignCenter, ArrowRightToLine, Hash, Ligature, Equal, WrapText, SlidersHorizontal, AlignJustify, AlignLeft, AlignRight, ArrowDownToLine, ArrowUpToLine, FoldVertical, Baseline, BetweenVerticalStart, CaseUpper, Grid2x2, Italic, Pencil, Strikethrough, TextWrap, Type, Underline, Unlink } from 'lucide-react';
+import { isSystemFontFamily } from '../../../../../shared/font-family.ts';
 import { api } from '../../../../client/api.ts';
 import { clamped, decoration, FEATURES, readFeatures, truncated, writeDecoration, writeFeature, writeLines, writeTruncate, writeWrap } from '../../../../inspect/box.ts';
 import { authored, FRAME_TEXT, OPTIONS, shownExtras, write } from '../../../../inspect/model.ts';
@@ -41,9 +42,20 @@ function FontFamily({ ctx, put }: { ctx: Ctx; put: Put }) {
 
 function FontWeight({ ctx, put }: { ctx: Ctx; put: Put }) {
   const value = field(ctx, 'fontWeight');
-  const name = family(field(ctx, 'fontFamily').value);
+  const familyField = field(ctx, 'fontFamily');
+  const raw = familyField.mixed ? '' : family(resolved(ctx.doc, familyField.value));
+  const name = raw && !/^var\(/i.test(raw) && !isSystemFontFamily(raw) ? raw : '';
   const [weights, setWeights] = useState<number[]>([400, 700]);
-  useEffect(() => { if (name) api('fonts.info', { family: name }).then(info => { const list = (info as Font).weights; if (list?.length) setWeights(list); }).catch(() => setWeights([400, 700])); }, [name]);
+  useEffect(() => {
+    if (!name) { setWeights([400, 700]); return; }
+    let live = true;
+    api('fonts.info', { family: name }).then(info => {
+      if (!live) return;
+      const list = (info as Font).weights;
+      setWeights(list?.length ? list : [400, 700]);
+    }).catch(() => { if (live) setWeights([400, 700]); });
+    return () => { live = false; };
+  }, [name]);
   return <Select label="Font weight" value={value.mixed ? 'Mixed' : WEIGHTS[value.value] ?? value.value} dot={value.byAgent}
     items={() => weights.map(weight => choice(WEIGHTS[weight] ?? String(weight), String(weight) === value.value, () => put('fontWeight', String(weight)), undefined, { style: { fontWeight: weight } }))} />;
 }

@@ -184,6 +184,7 @@ describe('layers', () => {
     expect(layerRange(rows, null, 'nav')).toEqual(['nav']);
     // A drag moves layers in list order, whatever order they were picked in.
     expect(inLayerOrder(doc, 'p', ['footer', 'title', 'nav'])).toEqual(['nav', 'title', 'footer']);
+    expect(inLayerOrder(doc, 'p', ['mobile', 'missing', 'title', 'home'])).toEqual(['missing', 'home', 'title', 'mobile']);
   });
 
   it('computes drop targets and refuses drops into the dragged subtree', () => {

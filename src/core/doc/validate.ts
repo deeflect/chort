@@ -34,18 +34,32 @@ export function validate(doc: Doc): void {
     pageOrders.add(divider.order);
   }
   let maxId = 0;
+  const cycleState = new Map<string, 1 | 2>();
   for (const [id, node] of Object.entries(doc.nodes)) {
     if (!key(id) || !/^n[0-9a-z]+$/.test(id) || !record(node) || node.id !== id || !['frame', 'text', 'svg', 'image', 'video'].includes(node.type) || typeof node.name !== 'string' || typeof node.parent !== 'string' || typeof node.order !== 'string' || !/^[0-9A-Za-z]+$/.test(node.order) || !Array.isArray(node.styles)) throw new Error(`Invalid node ${id}`);
     maxId = Math.max(maxId, parseInt(id.slice(1), 36));
     if (!own(doc.pages, node.parent) && !own(doc.nodes, node.parent)) throw new Error(`Missing parent of ${id}`);
     if (own(doc.pages, node.parent) && node.type !== 'frame') throw new Error(`Non-frame artboard ${id}`);
-    if (own(doc.nodes, node.parent) && doc.nodes[node.parent].type !== 'frame') throw new Error(`Non-frame parent of ${id}`);
-    const seen = new Set<string>();
-    let current = node.parent;
-    while (own(doc.nodes, current)) {
-      if (current === id || seen.has(current)) throw new Error(`Cycle at ${id}`);
-      seen.add(current);
-      current = doc.nodes[current].parent;
+    if (own(doc.nodes, node.parent) && (!record(doc.nodes[node.parent]) || doc.nodes[node.parent].type !== 'frame')) throw new Error(`Non-frame parent of ${id}`);
+    if (cycleState.get(id) !== 2) {
+      const chain: string[] = [];
+      let current: string = id;
+      let cleanExit = false;
+      while (own(doc.nodes, current)) {
+        const state = cycleState.get(current);
+        if (state === 2) { cleanExit = true; break; }
+        if (state === 1) throw new Error(`Cycle at ${id}`);
+        const curNode = doc.nodes[current];
+        if (!record(curNode) || typeof curNode.parent !== 'string') break;
+        cycleState.set(current, 1);
+        chain.push(current);
+        current = curNode.parent;
+      }
+      if (!own(doc.nodes, current)) cleanExit = true;
+      for (const visited of chain) {
+        if (cleanExit) cycleState.set(visited, 2);
+        else cycleState.delete(visited);
+      }
     }
     const order = `${node.parent}\0${node.order}`;
     if (siblingOrders.has(order)) throw new Error(`Duplicate sibling order at ${id}`);

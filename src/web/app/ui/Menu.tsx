@@ -55,8 +55,9 @@ export function Menu({ anchor, items, align = 'start', onClose, onBack, label, c
     if (event.target !== root.current && event.key !== 'Escape') return;
     const at = enabled.indexOf(active);
     if (event.key === 'Escape') { event.stopPropagation(); if (onBack) onBack(); else onClose(); }
+    else if (!enabled.length && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return event.preventDefault();
     else if (event.key === 'ArrowDown') move(enabled[(at + 1) % enabled.length]);
-    else if (event.key === 'ArrowUp') move(enabled[(at - 1 + enabled.length) % enabled.length]);
+    else if (event.key === 'ArrowUp') move(enabled[at <= 0 ? enabled.length - 1 : at - 1]);
     else if (event.key === 'Home') move(enabled[0]);
     else if (event.key === 'End') move(enabled[enabled.length - 1]);
     else if (event.key === 'Enter' || event.key === ' ') pick(active);

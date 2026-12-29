@@ -1,11 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { create } from 'fontkitten';
+import type { HandoffFont } from '../handoff.ts';
 import type { createFonts } from '../fonts.ts';
 import { isSystemFontFamily } from '../../shared/font-family.ts';
 
 type Fonts = Pick<ReturnType<typeof createFonts>, 'info' | 'read'>;
-type Used = { family: string; weights: string[]; styles: string[]; source?: string };
+const faceStyle = (style: string) => style === 'normal' ? 'normal' : 'italic';
 
 // Bundle only faces for which we ship the full licence and can identify the copyright owner.
 function copyright(data: Uint8Array) {
@@ -49,12 +50,12 @@ const interFile = (style: string) => `inter-latin-wght-${style}.woff2`;
 
 // Self-hosts the Fontsource files the Draft already cached for the faces it uses, and Inter from the app itself.
 // Never downloads, so the site needs no font network; anything not embedded exactly as drawn is reported.
-export async function astroFonts(used: Used[], fonts?: Fonts, appRoot?: string) {
+export async function astroFonts(used: HandoffFont[], fonts?: Fonts, appRoot?: string) {
   const css: string[] = [], files = new Map<string, Uint8Array>(), notices: string[] = [], missing: string[] = [], substituted: string[] = [];
   const categories = new Map<string, string | undefined>();
   for (const font of used) {
     if (isSystemFontFamily(font.family)) continue;
-    const styles = [...new Set(font.styles.map(style => style === 'normal' ? 'normal' : 'italic'))];
+    const styles = [...new Set(font.styles.map(faceStyle))];
     if (appRoot && font.family.toLowerCase() === 'inter') {
       const bundled = await Promise.all(styles.map(style => readFile(join(appRoot, BUNDLED_INTER, interFile(style))).catch(() => undefined)));
       const owner = bundled.every(Boolean) ? copyright(bundled[0]!) : undefined;
@@ -75,8 +76,8 @@ export async function astroFonts(used: Used[], fonts?: Fonts, appRoot?: string) 
     if (info.license?.type !== 'OFL-1.1') { missing.push(`${font.family} (licence ${info.license?.type ?? 'unknown'})`); continue; }
     const owners = new Set<string>(), absent: string[] = [];
     let skipped = false;
-    // shortcut: Used keeps weights and styles apart, so every weight × style pair is checked and may over-report; pair them in handoff.ts if that misleads.
     for (const style of styles) for (const wanted of new Set(font.weights.map(Number).filter(Number.isFinite))) {
+      if (font.faces && !font.faces.some(([w, s]) => Number(w) === wanted && faceStyle(s) === style)) continue;
       const candidates = info.files.filter(file => file.style === style);
       // The Draft renders the nearest cached weight, so the site ships that same file.
       const best = candidates.reduce<typeof candidates[number] | undefined>((at, file) => !at || Math.abs(file.weight - wanted) < Math.abs(at.weight - wanted) || file.weight === at.weight && file.subset === 'latin' ? file : at, undefined);

@@ -32,6 +32,7 @@ type Entry = {
   layers: ShaderLayer[];
   layerSpecs: ReturnType<typeof compiledSpecs>[];
   hasFeedback: boolean;
+  usesMouse: boolean;
   usesScroll: boolean;
   colorCache: Map<string, string>;
   objectFit: string | null;
@@ -59,6 +60,13 @@ type Entry = {
 const MAX_PROGRAMS = 128;
 const MAX_COLOR_CACHE = 512;
 const EDITOR_BUFFER_CAP = 1024;
+
+function fragmentUsesMouse(fragment: string): boolean {
+  const stripped = fragment
+    .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '')
+    .replace(/\buniform\s+(?:(?:highp|mediump|lowp)\s+)?\w+\s+u_mouse\s*;/g, '');
+  return /\bu_mouse\b/.test(stripped);
+}
 
 // Resolve '#RRGGBB[AA]' or 'var(--token)' (including nested var aliases) against the element's computed styles.
 function resolveColorCss(raw: string, el: HTMLElement, cache?: Map<string, string>): string {
@@ -237,11 +245,24 @@ export class ShaderPainter {
       document.addEventListener('visibilitychange', this.visible);
       this.listening = true;
     }
-    if (this.editor && !this.pointerListening && typeof window !== 'undefined') {
-      window.addEventListener('pointermove', this.onPointerMove, { passive: true });
-      window.addEventListener('pointerdown', this.onPointerDown, { passive: true });
-      window.addEventListener('pointerup', this.onPointerUp, { passive: true });
-      this.pointerListening = true;
+    this.syncPointerListener();
+  }
+
+  private anyUsesMouse(): boolean {
+    for (const entry of this.entries.values()) if (entry.usesMouse) return true;
+    return false;
+  }
+
+  private syncPointerListener(): void {
+    if (this.editor && this.anyUsesMouse()) {
+      if (!this.pointerListening && typeof window !== 'undefined') {
+        window.addEventListener('pointermove', this.onPointerMove, { passive: true });
+        window.addEventListener('pointerdown', this.onPointerDown, { passive: true });
+        window.addEventListener('pointerup', this.onPointerUp, { passive: true });
+        this.pointerListening = true;
+      }
+    } else {
+      this.unlistenPointer();
     }
   }
 
@@ -262,25 +283,31 @@ export class ShaderPainter {
   private updatePointer(clientX: number, clientY: number, down: boolean, clicked: boolean): void {
     if (!this.entries.size) return;
     const nowSec = performance.now() / 1000;
-    let needsDraw = false;
+    const toDraw: string[] = [];
     for (const [id, entry] of this.entries) {
-      if (this.offscreen.has(entry.el) || !entry.el.isConnected) continue;
+      if (!entry.usesMouse || this.offscreen.has(entry.el) || !entry.el.isConnected) continue;
       const r = entry.el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
       const nx = (clientX - r.left) / r.width;
       const ny = (clientY - r.top) / r.height;
       const inside = nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1;
       if (inside) {
+        const d = down ? 1 : 0;
+        const changed = entry.mouse[0] !== nx || entry.mouse[1] !== ny || entry.mouse[2] !== d || clicked;
         entry.mouse[0] = nx;
         entry.mouse[1] = ny;
-        entry.mouse[2] = down ? 1 : 0;
+        entry.mouse[2] = d;
         if (clicked) entry.mouse[3] = nowSec;
-        if (!this.animates(entry)) { this.draw(id); needsDraw = true; }
+        if (changed && !this.animates(entry)) toDraw.push(id);
       } else if (entry.mouse[2] > 0 && !down) {
         entry.mouse[2] = 0;
+        if (!this.animates(entry)) toDraw.push(id);
       }
     }
-    if (needsDraw) this.loop();
+    if (toDraw.length) {
+      for (const id of toDraw) this.draw(id);
+      this.loop();
+    }
   }
 
   has(id: string): boolean { return this.entries.has(id); }
@@ -311,7 +338,7 @@ export class ShaderPainter {
       this.viewport.observe(el);
       entry = {
         el, media, canvas, ctx: canvas.getContext('2d'), shader: value, layers,
-        layerSpecs: [], hasFeedback: false, usesScroll: false,
+        layerSpecs: [], hasFeedback: false, usesMouse: false, usesScroll: false,
         colorCache: new Map(), objectFit: null,
         width: 0, height: 0, observer, phase: 0, frameCount: 0,
         mediaTex: null, mediaWidth: 0, mediaHeight: 0, mediaUploadedSrc: '',
@@ -329,7 +356,9 @@ export class ShaderPainter {
     entry.layers = layers;
     entry.layerSpecs = layers.map(l => l.enabled === false ? [] : compiledSpecs(l));
     entry.hasFeedback = entry.layerSpecs.some(specs => specs.some(s => s.pass.feedback));
+    entry.usesMouse = entry.layerSpecs.some(specs => specs.some(s => fragmentUsesMouse(s.pass.fragment)));
     entry.usesScroll = entry.layerSpecs.some(specs => specs.some(s => /\bu_scroll\b/.test(s.pass.fragment)));
+    this.syncPointerListener();
     entry.colorCache.clear();
     entry.objectFit = null;
     this.syncDepth(id, entry, depthUrl ?? '');
@@ -444,6 +473,7 @@ export class ShaderPainter {
     this.offscreen.delete(entry.el);
     entry.canvas.remove();
     this.entries.delete(id);
+    this.syncPointerListener();
     if (!this.entries.size && this.frame) { cancelAnimationFrame(this.frame); this.frame = 0; }
   }
 
@@ -487,7 +517,7 @@ export class ShaderPainter {
     for (const id of [...this.entries.keys()]) this.drop(id);
     if (this.frame) cancelAnimationFrame(this.frame);
     this.frame = 0;
-    this.cancelPendingPointer();
+    this.unlistenPointer();
     this.shrinkContextBuffer();
     this.failed = false;
     this.broken.clear();
@@ -570,7 +600,12 @@ export class ShaderPainter {
       const specs = compiledSpecs(layer);
       specs.forEach((spec, passIndex) => {
         const key = this.programKey(layer, passIndex, specs.length, spec.source);
-        if (this.programs.has(key)) return;
+        const cached = this.programs.get(key);
+        if (cached) {
+          this.programs.delete(key);
+          this.programs.set(key, cached);
+          return;
+        }
         const result = this.compileProgram(gl, spec.source, spec.preludeLines, spec.raw);
         if (!result.ok) {
           errors.push({ layer: layerIndex, pass: passIndex, message: result.error });
@@ -949,7 +984,14 @@ export class ShaderPainter {
   }
 
   private cacheProgram(gl: WebGL2RenderingContext, key: string, entry: ProgramEntry): void {
-    if (this.programs.size >= MAX_PROGRAMS && !this.programs.has(key)) {
+    const prev = this.programs.get(key);
+    if (prev) {
+      if (prev.program !== entry.program) {
+        if (this.activeProgram === prev.program) this.activeProgram = null;
+        gl.deleteProgram(prev.program);
+      }
+      this.programs.delete(key);
+    } else if (this.programs.size >= MAX_PROGRAMS) {
       const oldest = this.programs.keys().next().value;
       if (oldest !== undefined) {
         const stale = this.programs.get(oldest)!;
@@ -963,7 +1005,11 @@ export class ShaderPainter {
 
   private program(gl: WebGL2RenderingContext, key: string, source: string, preludeLines: number, raw: boolean): ProgramEntry | null {
     const cached = this.programs.get(key);
-    if (cached) return cached;
+    if (cached) {
+      this.programs.delete(key);
+      this.programs.set(key, cached);
+      return cached;
+    }
     if (this.broken.has(key)) return null;
     const compiled = this.compileProgram(gl, source, preludeLines, raw);
     if (!compiled.ok) {

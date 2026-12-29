@@ -42,7 +42,16 @@ export async function encodeVideo(format: VideoFormat, frames: (write: (jpeg: Ui
     const child = spawn(ffmpeg, ffmpegArgs(format, out), { stdio: ['pipe', 'ignore', 'pipe'] });
     let stderr = '';
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
-    const exited = new Promise<number | null>((done, fail) => { child.on('error', fail); child.on('close', done); });
+    let exitError: unknown = null;
+    let exitCode: number | null | undefined;
+    const exited = new Promise<number | null>((done, fail) => {
+      child.on('error', error => { exitError = error; fail(error); });
+      child.on('close', value => { exitCode = value; done(value); });
+    });
+    const settled = exited.then(
+      () => undefined,
+      (error: unknown) => { exitError = error; },
+    );
     let broken: Error | undefined;
     child.stdin.on('error', error => { broken = error; });
     let sent = 0, code: number | null;
@@ -52,20 +61,43 @@ export async function encodeVideo(format: VideoFormat, frames: (write: (jpeg: Ui
       const stalled = new Promise<never>((_done, fail) => { timer = setTimeout(() => fail(Error(`ffmpeg stopped responding for ${limit / 1000} seconds, so the video export was cancelled`)), limit); });
       try { return await Promise.race([work, stalled]); } finally { clearTimeout(timer); }
     };
+    const failMessage = (value: number | null) => `ffmpeg failed: ${stderr.trim().split('\n').at(-1) || (value === 0 ? 'exited early' : `exit ${value}`)}`;
+    const stdinClosed = () => !child.stdin.writable || child.stdin.destroyed;
+    const isAborted = () => exitError !== null || broken !== undefined || exitCode !== undefined || stdinClosed();
+    const throwIfAborted = () => {
+      if (exitError !== null) throw exitError;
+      if (broken) throw broken;
+      if (exitCode !== undefined) throw Error(failMessage(exitCode));
+      if (stdinClosed()) throw Error(`ffmpeg failed: ${stderr.trim().split('\n').at(-1) || 'stdin closed'}`);
+    };
     try {
       await frames(async jpeg => {
-        if (broken) throw broken;
+        throwIfAborted();
         sent++;
         if (!child.stdin.write(jpeg)) await answered(new Promise<void>(done => {
-          const finish = () => { child.stdin.off('drain', finish); child.stdin.off('close', finish); done(); };
+          const finish = () => {
+            child.stdin.off('drain', finish);
+            child.stdin.off('error', finish);
+            child.stdin.off('close', finish);
+            child.off('error', finish);
+            child.off('close', finish);
+            done();
+          };
+          if (isAborted()) { finish(); return; }
           child.stdin.once('drain', finish);
+          child.stdin.once('error', finish);
           child.stdin.once('close', finish);
+          child.once('error', finish);
+          child.once('close', finish);
         }));
+        throwIfAborted();
       });
-      child.stdin.end();
+      if (exitError !== null) throw exitError;
+      if (broken) throw broken;
+      if (exitCode === undefined && !child.stdin.destroyed && child.stdin.writable) child.stdin.end();
       code = await answered(exited);
-    } catch (error) { child.kill('SIGKILL'); await exited.catch(() => {}); throw error; }
-    if (code !== 0) throw Error(`ffmpeg failed: ${stderr.trim().split('\n').at(-1) || `exit ${code}`}`);
+    } catch (error) { child.kill('SIGKILL'); await settled; throw error; }
+    if (code !== 0) throw Error(failMessage(code));
     return new Uint8Array(await readFile(out));
   } finally { await rm(dir, { recursive: true, force: true }); }
 }

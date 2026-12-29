@@ -320,7 +320,7 @@ async function planTokens(root: string, doc: Doc, fontImports: string[], isNew: 
 
   if (entries.length) {
     const defined = new Set([...next.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map(m => m[1]));
-    const twMap = tailwindTokenMap(entries.map(([name]) => name), doc.tokenMeta);
+    const twMap = tailwindTokenMap(doc.tokens, doc.tokenMeta, doc.themes);
     const missingEntries = entries.filter(([name]) => {
       const tw = twMap.get(name) ?? name;
       return !defined.has(name) && !defined.has(tw);
@@ -395,9 +395,12 @@ function parsePortJsx(jsx: string) {
   return nodes;
 }
 
-export function diffPortJsx(oldJsx: string, newJsx: string): PortEdit[] {
+export function diffPortJsx(oldJsx: string, newJsx: string, warnings?: string[]): PortEdit[] {
   const before = parsePortJsx(oldJsx);
   const after = parsePortJsx(newJsx);
+  // The root always records a page note, even when blank, in snapshots that include state styles.
+  const legacy = before.values().next().value?.layer?.['page note'] === undefined;
+  if (legacy) warnings?.push('This reference predates state styles and page notes. Review those separately before replacing it.');
   const changes: (PortEdit & { rank: number })[] = [];
   for (const [nodeId, next] of after) {
     const prev = before.get(nodeId);
@@ -409,6 +412,7 @@ export function diffPortJsx(oldJsx: string, newJsx: string): PortEdit[] {
     // Legacy packets have no structural or theme baseline.
     if (prev.layer && next.layer) {
       for (const prop of new Set([...Object.keys(prev.layer), ...Object.keys(next.layer)])) {
+        if (legacy && (prop.startsWith('state ') || prop === 'page note' || prop === 'System note')) continue;
         const from = prev.layer[prop] ?? '', to = next.layer[prop] ?? '';
         if (from !== to) changes.push({ rank: 4, nodeId, name: next.name, prop, from, to });
       }
@@ -423,6 +427,10 @@ export function diffPortJsx(oldJsx: string, newJsx: string): PortEdit[] {
     if (!after.has(nodeId)) changes.push({ rank: 4, nodeId, name: prev.name, prop: 'layer', from: `${prev.name} (${nodeId})`, to: '' });
   }
   return changes.sort((a, b) => a.rank - b.rank).map(({ rank: _rank, ...change }) => change);
+}
+
+function systemNote(doc: Doc, pageId: string | undefined) {
+  return Object.values(doc.pages).find(item => item.id !== pageId && item.name.trim().toLowerCase() === 'system' && item.note)?.note;
 }
 
 // One flat element per layer so `chort code origin --diff` can key on node ids (board.jsx is Tailwind without them).
@@ -443,8 +451,18 @@ async function sourceSnapshot(deps: PromoteDeps, sourceFile: string, doc: Doc, b
     const { type, parent, order, theme, source, state, src, tag, note } = item;
     const layer: Record<string, string | undefined> = { type, parent, order, theme, source, state, src, tag, note };
     if (item.component) layer.component = 'true';
+    for (const [name, pairs] of Object.entries(item.states ?? {})) {
+      // The cascade depends on declaration order, including repeated properties.
+      layer[`state ${name}`] = pairs.map(([prop, value]) => `${prop}: ${value};`).join(' ') || '(empty)';
+    }
     if (item === node) {
-      for (let at = doc.nodes[parent]; at && !layer.theme; at = doc.nodes[at.parent]) layer.theme = at.theme;
+      let pageId = parent;
+      while (doc.nodes[pageId]) {
+        layer.theme ??= doc.nodes[pageId].theme;
+        pageId = doc.nodes[pageId].parent;
+      }
+      layer['page note'] = doc.pages[pageId]?.note ?? '';
+      layer['System note'] = systemNote(doc, pageId);
       for (const [key, value] of Object.entries(doc.tokens)) layer[`token ${key}`] = value;
       for (const [name, overrides] of Object.entries(doc.themes ?? {})) {
         for (const [key, value] of Object.entries(overrides)) layer[`theme ${name} ${key}`] = value;
@@ -506,7 +524,7 @@ type PacketFiles = [path: string, data: string | Uint8Array][];
 // Every file of a port packet, built before anything is written so a preview lists exactly what the write creates.
 function packetFiles(portId: string, data: PacketData): PacketFiles {
   const { root, page, width, height, notes, nodes, fonts, assets, warnings } = data.inspected;
-  const systemPage = Object.values(data.doc.pages).find(item => item.id !== page?.id && item.name.trim().toLowerCase() === 'system' && item.note);
+  const system = systemNote(data.doc, page?.id);
 
   const compCounts = new Map<string, number>();
   for (const n of nodes) {
@@ -525,7 +543,7 @@ function packetFiles(portId: string, data: PacketData): PacketFiles {
     exportedAt: new Date().toISOString(),
     size: width && height ? { width, height } : undefined,
     brief: data.doc.brief?.trim(),
-    systemNote: systemPage?.note,
+    systemNote: system,
     pageNote: page?.note,
     nodes,
     existingRepoMatches: data.existingRepoMatches,
@@ -549,7 +567,7 @@ function packetFiles(portId: string, data: PacketData): PacketFiles {
     width,
     height,
     brief: data.doc.brief?.trim(),
-    systemNote: systemPage?.note,
+    systemNote: system,
     pageNote: page?.note,
     notes,
     components,
@@ -1162,7 +1180,8 @@ export async function updateOrigin(
       const doc = openDoc.store.snapshot();
       const rev = openDoc.store.rev;
       const { snapshot } = await sourceSnapshot(deps, sourceFile, doc, buildByParent(doc), origin.nodeId);
-      const changes = diffPortJsx(saved, snapshot);
+      const warnings: string[] = [];
+      const changes = diffPortJsx(saved, snapshot, warnings);
       const token = digest(JSON.stringify([args.file, entry.id, entry.module, origin, rev, changes])).slice(0, 16);
       const names = new Map<string, string>();
       for (const { name, nodeId } of changes) names.set(name, names.has(name) && names.get(name) !== nodeId ? '' : nodeId);
@@ -1170,14 +1189,15 @@ export async function updateOrigin(
         .filter(thread => thread.status === 'open' && thread.edit);
       const label = (diff: PortEdit) => `Canvas tweak on ${JSON.stringify(diff.name)}${names.get(diff.name) ? '' : ` (${diff.nodeId})`}`;
       const existing = (diff: PortEdit) => open.find(thread => thread.edit!.prop === diff.prop && thread.edit!.to === diff.to && thread.messages[0]?.text.startsWith(label(diff) + ':'));
-      return { rev, changes, token, label, existing };
+      return { rev, changes, token, label, existing, warnings };
     };
 
     if (args.action === 'diff') {
-      const { changes, token, existing } = await review();
+      const { changes, token, existing, warnings } = await review();
       const offset = args.offset ?? 0, end = offset + REVIEW_PAGE;
       return {
         ok: true, origin, review: token, total: changes.length, offset,
+        ...(warnings.length ? { warnings } : {}),
         changes: changes.slice(offset, end).map((change, i) => ({ index: offset + i, ...change, requested: !!existing(change) })),
         ...(end < changes.length ? { nextOffset: end } : {}),
         next: `Read-only: nothing was posted. Request picked changes with \`chort code origin ${entry.id} --request INDEX[,INDEX] --review ${token}\`.`,

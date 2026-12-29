@@ -20,7 +20,7 @@ export const CORE_TOOLS = new Set([
   projectTool.name, 'finish_working_on_nodes',
   'open_file', 'get_basic_info', 'get_tree_summary', 'get_node_info', 'get_computed_styles',
   'find_nodes', 'get_screenshot', 'get_jsx', 'get_guide', 'get_font_family_info',
-  'create_artboard', 'write_html', 'update_styles', 'set_text_content', 'set_image',
+  'create_artboard', 'write_html', 'update_styles', 'set_text_content', 'set_image', 'sync_screens',
   'duplicate_nodes', 'move_nodes', 'delete_nodes', 'rename_nodes', 'set_tokens', 'check_design',
   'export', 'export_handoff', 'set_notes', 'import_tokens', 'list_comment_threads', 'get_comment_thread',
   'set_comment_thread_status', 'create_component', 'create_instance', 'manage_states', 'get_tokens',
@@ -31,8 +31,8 @@ export const CORE_TOOLS = new Set([
 
 const mutatingReads = new Set(['open_file', 'export', 'export_handoff', 'finish_working_on_nodes']);
 const destructive = new Set(['delete_nodes', 'archive_nodes', 'restore_checkpoint', 'manage_resources', 'detach_instance', 'write_html', 'set_tokens']);
-const idempotent = new Set(['finish_working_on_nodes', 'rename_nodes', 'set_notes', 'set_text_content', 'set_image', 'set_shader', 'set_motion', 'update_styles', 'set_comment_thread_status', 'update_pages', 'arrange_pages']);
-const openWorld = new Set(['snapshot_url', 'compare_url', 'write_html', 'update_styles', 'set_image', 'import_paper', 'get_font_family_info', 'export_handoff', 'search_icons', 'report_issue']);
+const idempotent = new Set(['finish_working_on_nodes', 'rename_nodes', 'set_notes', 'set_text_content', 'set_image', 'sync_screens', 'set_shader', 'set_motion', 'update_styles', 'set_comment_thread_status', 'update_pages', 'arrange_pages']);
+const openWorld = new Set(['snapshot_url', 'compare_url', 'write_html', 'update_styles', 'set_image', 'sync_screens', 'import_paper', 'get_font_family_info', 'export_handoff', 'search_icons', 'report_issue']);
 
 // Only hints that differ from the MCP defaults (readOnly false, destructive true, idempotent false, openWorld true); destructive and idempotent only mean something on a write.
 function annotations(tool: ReturnType<typeof createToolRegistry>['tools'][number]) {
@@ -54,9 +54,36 @@ function lean(value: unknown): unknown {
       : [[key, key === 'properties' ? Object.fromEntries(Object.entries(item as object).map(([name, schema]) => [name, lean(schema)])) : VALUES.has(key) ? item : lean(item)]]));
 }
 type Standard = { jsonSchema: { input: (options: unknown) => unknown } };
-const published = <T extends { '~standard': unknown }>(schema: T, override: object = {}) => {
+const publishedSchemaCache = new WeakMap<object, Map<string, unknown>>();
+function schemaOptionsKey(options: unknown): string | null {
+  if (options === undefined) return '';
+  if (!options || typeof options !== 'object') return String(options);
+  const rec = options as Record<string, unknown>;
+  const keys = Object.keys(rec);
+  if (keys.length === 1 && keys[0] === 'target' && typeof rec.target === 'string') return `target:${rec.target}`;
+  for (const val of Object.values(rec)) if (typeof val === 'function' || typeof val === 'symbol' || (val !== null && typeof val === 'object')) return null;
+  try { return JSON.stringify(rec, keys.sort()); } catch { return null; }
+}
+export const published = <T extends { '~standard': unknown }>(schema: T, override: object = {}) => {
   const standard = schema['~standard'] as Standard;
-  return { '~standard': { ...standard, ...override, jsonSchema: { ...standard.jsonSchema, input: (options: unknown) => lean(standard.jsonSchema.input(options)) } } } as unknown as T;
+  let byOptions = publishedSchemaCache.get(schema as object);
+  if (!byOptions) { byOptions = new Map(); publishedSchemaCache.set(schema as object, byOptions); }
+  return {
+    '~standard': {
+      ...standard,
+      ...override,
+      jsonSchema: {
+        ...standard.jsonSchema,
+        input: (options: unknown) => {
+          const key = schemaOptionsKey(options);
+          if (key !== null && byOptions.has(key)) return byOptions.get(key);
+          const built = lean(standard.jsonSchema.input(options));
+          if (key !== null) byOptions.set(key, built);
+          return built;
+        },
+      },
+    },
+  } as unknown as T;
 };
 
 const INITIALIZE_LIMIT = 64 * 1024, SESSION_NAMES = 500;
@@ -64,7 +91,7 @@ const INSTANCE = /^[\w.-]{1,64}$/;
 const pathClient = (pathname: string) => pathname.endsWith('/claude') ? 'Claude Code' : clients.find(client => pathname.endsWith(`/${client.id}`))?.name;
 const codeTurnKind = (action: string): 'read' | 'write' | 'check' => action === 'resolve' ? 'write' : action === 'check' || action === 'finish' ? 'check' : 'read';
 
-export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry>; code?: ReturnType<typeof createCode>; agents?: ReturnType<typeof createAgents>; turns?: ReturnType<typeof createTurns>; files?: Pick<ReturnType<typeof createFiles>, 'located'>; telemetry?: Telemetry; openCode?: (file: string, by: string) => Promise<void>; version?: string }) {
+export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry>; code?: ReturnType<typeof createCode>; agents?: ReturnType<typeof createAgents>; turns?: ReturnType<typeof createTurns>; files?: Pick<ReturnType<typeof createFiles>, 'located' | 'resolveFileId'>; telemetry?: Telemetry; openCode?: (file: string, by: string) => Promise<void>; version?: string }) {
   const page = createJsonPager();
   // 2025 clients on the base URL name themselves once, in initialize; their session id carries the name from then on.
   const sessionNames = new Map<string, string>();
@@ -95,9 +122,10 @@ export function createMcp(deps: { registry: ReturnType<typeof createToolRegistry
         const rawTarget = unified
           ? (action !== 'preview' && action !== 'create' && typeof args.fileId === 'string' ? args.fileId : undefined)
           : (typeof args.file === 'string' ? args.file : undefined);
-        const targetFile = rawTarget && isCodePath(rawTarget)
-          && (!deps.files || await deps.files.located(rawTarget).then(() => true, () => false))
-          ? rawTarget : undefined;
+        const resolvedTarget = rawTarget && deps.files?.resolveFileId ? await deps.files.resolveFileId(rawTarget) : rawTarget;
+        const targetFile = resolvedTarget && isCodePath(resolvedTarget)
+          && (!deps.files || await deps.files.located(resolvedTarget).then(() => true, () => false))
+          ? resolvedTarget : undefined;
         const turn = targetFile && deps.turns
           ? deps.turns.begin({ actor, file: targetFile, kind: codeTurnKind(action), sessionId, ...(typeof args.boardId === 'string' && { targets: [args.boardId] }) })
           : undefined;

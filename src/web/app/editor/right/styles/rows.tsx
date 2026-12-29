@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, GripVertical, Minus } from 'lucide-react';
 import type { Node } from '../../../../../shared/types.ts';
 import { IconButton } from '../../../ui/controls.tsx';
@@ -38,6 +38,8 @@ export function useReorder(count: number, move: (from: number, to: number) => vo
   const [drop, setDrop] = useState<{ from: number; gap: number } | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const dragged = useRef(false);
+  const cancelDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelDrag.current?.(), []);
   const to = (from: number, next: number) => {
     if (next === from || next < 0 || next >= count) return;
     move(from, next);
@@ -45,23 +47,38 @@ export function useReorder(count: number, move: (from: number, to: number) => vo
     requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-layer="${next}"] .ins-row-main`)?.focus());
   };
   const startDrag = (event: React.PointerEvent, from: number) => {
+    if (cancelDrag.current) return;
     dragged.current = false;
     if (event.button !== 0 || (event.target as HTMLElement).closest('button:not(.ins-row-main), input, [role="slider"]')) return;
-    const y0 = event.clientY;
-    const gapAt = (y: number) => [...list.current!.querySelectorAll<HTMLElement>('[data-layer]')].filter(el => { const box = el.getBoundingClientRect(); return box.top + box.height / 2 < y; }).length;
+    const el = list.current;
+    if (!el) return;
+    const { clientY: y0, pointerId } = event;
     let gap = -1;
     const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      if (list.current !== el) return cancel();
       if (!dragged.current && Math.abs(e.clientY - y0) < 3) return;
       dragged.current = true;
-      gap = gapAt(e.clientY);
+      gap = [...el.querySelectorAll('[data-layer]')].filter(row => { const box = row.getBoundingClientRect(); return box.top + box.height / 2 < e.clientY; }).length;
       setDrop({ from, gap });
     };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onUp);
+    const finish = (e?: PointerEvent) => {
+      if (e && e.pointerId !== pointerId) return;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('blur', cancel);
+      cancelDrag.current = null;
       setDrop(null);
-      if (dragged.current) to(from, gap > from ? gap - 1 : gap);
+      if (e?.type === 'pointerup' && list.current === el && dragged.current) to(from, gap > from ? gap - 1 : gap);
+      else dragged.current = false;
     };
-    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp); window.addEventListener('pointercancel', onUp);
+    const cancel = () => finish();
+    cancelDrag.current = cancel;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    window.addEventListener('blur', cancel);
   };
   const lineAt = drop && (drop.gap > drop.from ? drop.gap - 1 : drop.gap) !== drop.from ? drop.gap : -1;
   return {

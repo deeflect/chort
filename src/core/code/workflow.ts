@@ -8,7 +8,7 @@ const str = z.string().trim().min(1);
 const framework = z.enum(['astro','react']);
 export const projectTool = {
   name: 'code_project',
-  description: 'Preview Draft nodeId, create with expect=preview id. Edit on disk. Review with project fileId, steps e.g. [{click:"summary"}]; screenshot matrix shows every state and size. resolve.note posts a reply. Finish checks lint, format, build and renders.',
+  description: 'Preview Draft nodeId, create with expect=preview id. Edit on disk. Review with project fileId, steps e.g. [{click:"summary"}]; screenshot matrix shows every state and size. resolve.note posts a reply. Finish is only for standalone boards promoted from a Draft (for regular or linked boards, use check with final: true).',
   schema: z.strictObject({
     action: z.enum(['preview','create','boards','selection','screenshot','check','comments','resolve','finish']),
     fileId: str.optional(), name: str.optional(), nodeId: str.optional(), framework: framework.optional(),

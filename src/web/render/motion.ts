@@ -13,7 +13,7 @@ const SHAPES = 'path,line,polyline,polygon,circle,ellipse,rect';
 export class MotionPlayer {
   private entries = new Map<string, Entry>();
 
-  private bar(el: HTMLElement, motion: Motion, enters: boolean): Bar {
+  private bar(el: HTMLElement, motion: Motion, enters: boolean, moves: Motion[]): Bar {
     const timing: KeyframeAnimationOptions = { delay: motion.start * 1000, duration: motion.duration * 1000, easing: easeCss(motion.ease), fill: 'backwards' };
     const move = (target: Element, frames: Keyframe[], composite: CompositeOperation = 'replace') => {
       const animation = target.animate(frames, { ...timing, composite });
@@ -35,7 +35,10 @@ export class MotionPlayer {
         return length > 0 ? [move(shape, [{ strokeDasharray: dash, strokeDashoffset: `${length + 1}` }, { strokeDasharray: dash, strokeDashoffset: '0' }])] : [];
       }) };
       // The browser eases these too: an empty animation only keeps the time.
-      case 'control': return { motion, animations: [move(el, [])] };
+      case 'control':
+        // Only the first move sets this control before it starts. Later moves leave earlier beats and gaps alone.
+        if (moves.some(other => other.control === motion.control && other.start < motion.start)) timing.fill = 'none';
+        return { motion, animations: [move(el, [])] };
     }
   }
 
@@ -46,7 +49,7 @@ export class MotionPlayer {
       this.drop(node.id);
       // A layer appears once, with its earliest entrance: a later one fading too would hide it until then.
       const first = node.motion!.filter(motion => ENTRANCES.has(motion.effect)).reduce<Motion | undefined>((a, b) => a && a.start <= b.start ? a : b, undefined);
-      entry = { el, motion: node.motion!, svg: node.svg, bars: node.motion!.map(motion => this.bar(el, motion, motion === first)) };
+      entry = { el, motion: node.motion!, svg: node.svg, bars: node.motion!.map((motion, _, moves) => this.bar(el, motion, motion === first, moves)) };
       this.entries.set(node.id, entry);
     }
     for (const bar of entry.bars) for (const animation of bar.animations) animation.currentTime = seconds * 1000;

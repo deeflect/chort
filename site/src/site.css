@@ -203,11 +203,15 @@ main > .hero + .workbench { margin-top: 0; }
 @media (min-width: 640px) { .wb-tools { display: flex; } }
 .wb-grid { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); min-height: 0; }
 @media (min-width: 768px) {
+  .wb-grid-design { grid-template-columns: minmax(0, 1fr) 212px; }
+  .wb-grid-code { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 960px) {
   .wb-grid-design { grid-template-columns: 188px minmax(0, 1fr) 212px; }
   .wb-grid-code { grid-template-columns: 188px minmax(0, 1fr) minmax(0, 1fr); }
 }
 .wb-side { display: none; flex-direction: column; gap: 2px; min-width: 0; padding: 8px; border-right: 1px solid var(--l-border); }
-@media (min-width: 768px) { .wb-side { display: flex; } }
+@media (min-width: 960px) { .wb-side { display: flex; } }
 .wb-side-title { padding: 4px 8px 8px; font-size: 12px; font-weight: 500; color: var(--l-muted); }
 .layers { display: flex; flex-direction: column; gap: 2px; }
 .layer, .file { display: flex; align-items: center; gap: 8px; min-width: 0; height: 28px; padding-right: 8px; border-radius: 6px; color: var(--color-fg-2); transition: background-color 150ms var(--l-out), color 150ms var(--l-out), box-shadow 150ms var(--l-out); }
@@ -249,13 +253,13 @@ main > .hero + .workbench { margin-top: 0; }
 @media (hover: hover) and (pointer: fine) { .wb-tab:not(.is-on):hover { background: var(--l-glass-hover); color: var(--color-fg-2); } }
 .wb-project { display: none; margin-left: auto; color: var(--l-muted); }
 @media (min-width: 640px) { .wb-project { display: block; } }
-.wb-source { display: none; min-width: 0; overflow: hidden; border-right: 1px solid var(--l-border); }
-@media (min-width: 768px) { .wb-source { display: grid; } }
+.wb-source { display: grid; min-width: 0; overflow: hidden; }
+@media (min-width: 768px) { .wb-source { border-right: 1px solid var(--l-border); } }
 .wb-source-file { grid-area: 1 / 1; min-width: 0; opacity: 0; transition: opacity 180ms ease-out; }
 .wb-source-file.is-on { opacity: 1; }
 .code { padding: 12px 0; overflow: hidden; font: 12.5px/1.75 var(--font-code); color: var(--color-fg-2); }
 .code > div { display: flex; padding-right: 16px; }
-.code code { font: inherit; white-space: pre; }
+.code code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .code-n { flex: none; width: 36px; padding-right: 12px; text-align: right; color: var(--l-muted); user-select: none; }
 .code .is-hl { background: var(--l-primary-wash); }
 .code .is-hl .code-n { color: var(--l-primary-soft); }
@@ -268,6 +272,11 @@ main > .hero + .workbench { margin-top: 0; }
 .wb-system-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .wb-system-chips > span { display: flex; align-items: center; gap: 6px; height: 28px; padding-inline: 8px; border-radius: 6px; background: var(--color-raised); font: 11.5px/1 var(--font-code); color: var(--color-fg-2); }
 .wb-system-chips .swatch { width: 12px; height: 12px; box-shadow: inset 0 0 0 1px var(--l-border-strong); }
+@media (width < 768px) {
+  .wb-grid-code { grid-template-rows: 1fr auto; }
+  .wb-tab { gap: 5px; padding-inline: 6px; }
+  .wb-render-bar, .wb-render-canvas { display: none; }
+}
 .wb-term { display: flex; flex: none; align-items: center; gap: 12px; height: 40px; padding-inline: 12px; border-top: 1px solid var(--l-border); }
 .wb-term-cmd { color: var(--l-muted); }
 .wb-term-ok { display: flex; align-items: center; gap: 6px; color: var(--l-success); }
@@ -612,7 +621,7 @@ main > .hero + .workbench { margin-top: 0; }
   .cx-module h2 { font-size: 28px; line-height: 1.15; letter-spacing: -0.025em; }
   .cx-deeper { gap: 24px; }
 
-  .cx-meter { --dec: 96px; --tick-top: 24px; --sel-w: 620px; --note-x: 282px; --note-r: auto; padding: 28px 0 32px 32px; }
+  .cx-meter { --dec: 72px; --tick-top: 24px; --sel-w: 620px; --note-x: 282px; --note-r: auto; padding: 28px 0 32px 32px; }
   .cx-meter .ruler-label:nth-child(even) { display: block; }
   .cx-ruler-row { flex-direction: row; align-items: flex-end; gap: 0; height: 40px; }
   .cx-ruler-label { flex: none; width: 248px; }
@@ -657,6 +666,7 @@ main > .hero + .workbench { margin-top: 0; }
   .cx-close h2 { font-size: 40px; }
   .cx-close-band { flex-direction: row; justify-content: space-between; padding: 16px 48px; }
 }
+@media (min-width: 1024px) { .cx-meter { --dec: 96px; } }
 
 /* Questions */
 .faq { margin-top: 32px; }

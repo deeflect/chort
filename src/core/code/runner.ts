@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
+import { realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { readFile, realpath } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import type { Plugin, ViteDevServer } from 'vite';
 import type { Plugin as CssPlugin } from 'postcss';
@@ -16,6 +17,51 @@ import type { LocalPackage } from '../../shared/code.ts';
 // astro: true runs page frontmatter in the static preview. 'project' also runs the project's Astro config and integrations.
 export type ApprovedBundle = { dir: string; stamp: string; astro?: boolean | 'project' };
 export type RunnerOptions = { root: string; rootStamp: string; toolRoot: string; toolStamp: string; packages: LocalPackage[]; bundles: Record<string, ApprovedBundle>; parents: string[] };
+
+export function createRunnerLifecycle(deps: {
+  bundles: Map<string, ApprovedBundle>;
+  project: { start: () => Promise<unknown>; stop: () => Promise<void> };
+  getAstro: () => { clear: () => Promise<void> } | undefined;
+  closeServer: () => Promise<void>;
+  exit?: () => void;
+  logError?: (...args: unknown[]) => void;
+}) {
+  let tail: Promise<void> = Promise.resolve();
+  let stopping = false;
+  let stopPromise: Promise<void> | undefined;
+  const logError = deps.logError ?? console.error;
+  const exit = deps.exit ?? (() => process.exit());
+  const register = (entries: Record<string, ApprovedBundle>) => {
+    if (stopping) return Promise.resolve();
+    const prev = tail;
+    let release!: () => void;
+    tail = new Promise<void>(r => { release = r; });
+    return (async () => {
+      try {
+        await prev;
+        if (stopping) return;
+        for (const [key, bundle] of Object.entries(entries)) deps.bundles.set(key, bundle);
+        if ([...deps.bundles.values()].some(bundle => bundle.astro === 'project')) await deps.project.start();
+        else await deps.project.stop();
+      } finally {
+        release();
+      }
+    })();
+  };
+  const stop = () => {
+    if (stopPromise) return stopPromise;
+    stopping = true;
+    stopPromise = (async () => {
+      try { await tail; } catch (err) { logError('chort runner register wait:', err); }
+      try { await deps.project.stop(); } catch (err) { logError('chort runner project stop:', err); }
+      try { await deps.getAstro()?.clear(); } catch (err) { logError('chort runner astro clear:', err); }
+      try { await deps.closeServer(); } catch (err) { logError('chort runner server close:', err); }
+      exit();
+    })();
+    return stopPromise;
+  };
+  return { register, stop };
+}
 const refreshPath = '/@react-refresh', REFRESHED = /\.[jt]sx?(?:\?.*)?$/;
 // React Fast Refresh, built from the project's own Vite. Without it a saved board still updates, but starts over.
 async function refreshPlugins(internal: typeof import('vite/internal') | undefined): Promise<Plugin[] | undefined> {
@@ -247,11 +293,12 @@ async function run(options: RunnerOptions) {
     alias: spec => aliases.some(a => a.prefix && matchesAlias(spec, a)),
     onOrigin: projectOrigin => process.send?.({ projectOrigin }) });
   // The project server starts only for a bundle that holds the project grant, and before that bundle is acknowledged.
-  const register = async (entries: Record<string, ApprovedBundle>) => {
-    for (const [key, bundle] of Object.entries(entries)) bundles.set(key, bundle);
-    if ([...bundles.values()].some(bundle => bundle.astro === 'project')) await project.start();
-    else await project.stop();
-  };
+  const { register, stop } = createRunnerLifecycle({
+    bundles,
+    project,
+    getAstro: () => astro,
+    closeServer: () => server.close(),
+  });
   await register(options.bundles);
   process.on('message', (m: { bundles?: Record<string, ApprovedBundle> }) => {
     if (m.bundles) void register(m.bundles).then(
@@ -259,8 +306,13 @@ async function run(options: RunnerOptions) {
       error => { for (const key of Object.keys(m.bundles!)) process.send?.({ registered: key, refused: String(error) }); });
   });
   process.send?.({ origin: 'http://127.0.0.1:' + (server.httpServer!.address() as AddressInfo).port });
-  const stop = async () => { await project.stop().catch(() => {}); await astro?.clear(); await server.close(); process.exit(); };
-  process.on('disconnect', stop); process.on('SIGTERM', stop);
+  process.on('disconnect', () => { void stop(); });
+  process.on('SIGTERM', () => { void stop(); });
 }
 
-if (process.send) process.once('message', (options: RunnerOptions) => { void run(options).catch(error => { process.send?.({ failed: String(error) }, () => process.exit(1)); }); });
+const isEntrypoint = () => {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return resolve(process.argv[1]) === fileURLToPath(import.meta.url); }
+};
+if (process.send && isEntrypoint()) process.once('message', (options: RunnerOptions) => { void run(options).catch(error => { process.send?.({ failed: String(error) }, () => process.exit(1)); }); });

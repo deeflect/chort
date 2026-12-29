@@ -525,6 +525,76 @@ export function shaderPlanKey(layers: ShaderLayer[]): string {
   }).join('\x1d'));
 }
 
+function shakeGlslTopLevel(src: string): string {
+  const clean = stripGlslComments(src);
+  const chunks: { text: string; defs: Set<string> }[] = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean[i];
+    if (c === '{') depth++;
+    else if (c === '}') {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0 && !/^\s*struct\b/.test(clean.slice(start, i))) {
+        const text = clean.slice(start, i + 1).trim();
+        if (text) chunks.push({ text, defs: collectTopLevelIdentifiers(text) });
+        start = i + 1;
+      }
+    } else if (c === ';' && depth === 0) {
+      const text = clean.slice(start, i + 1).trim();
+      if (text) chunks.push({ text, defs: collectTopLevelIdentifiers(text) });
+      start = i + 1;
+    }
+  }
+  const tail = clean.slice(start).trim();
+  if (tail) chunks.push({ text: tail, defs: collectTopLevelIdentifiers(tail) });
+  if (chunks.length <= 1) return clean;
+  const keep = new Set<number>();
+  for (let i = 0; i < chunks.length; i++) {
+    if (!chunks[i].defs.size || chunks[i].defs.has('shade') || chunks[i].defs.has('main') || chunks[i].text.startsWith('#')) keep.add(i);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const activeSrc = [...keep].map(i => chunks[i].text).join('\n');
+    for (let i = 0; i < chunks.length; i++) {
+      if (keep.has(i)) continue;
+      for (const id of chunks[i].defs) {
+        if (new RegExp(`\\b${id}\\b`).test(activeSrc)) { keep.add(i); changed = true; break; }
+      }
+    }
+  }
+  return chunks.filter((_, i) => keep.has(i)).map(c => c.text).join('\n');
+}
+
+function compactGlsl(src: string): string {
+  const lines: { text: string; directive: boolean }[] = [];
+  let inDirective = false;
+  for (const raw of stripGlslComments(src).split('\n')) {
+    const t = raw.trim();
+    if (!t) { inDirective = false; continue; }
+    const directive: boolean = inDirective || t.startsWith('#');
+    inDirective = directive && t.endsWith('\\');
+    const text = directive
+      ? t
+      : t
+          .replace(/\s+/g, ' ')
+          .replace(/\s*([,;(){}[\]?:*/%&|^]|==|!=|<=|>=|<<|>>|[+\-*/%&^|]=|=)\s*/g, '$1');
+    lines.push({ text, directive });
+  }
+  let acc = '';
+  let prevDirective = false;
+  for (const { text, directive } of lines) {
+    if (!acc) {
+      acc = text;
+    } else {
+      const sep = directive || prevDirective ? '\n' : /[,;(){}?=]$/.test(acc) ? '' : ' ';
+      acc += sep + text;
+    }
+    prevDirective = directive;
+  }
+  return acc;
+}
+
 // Generates a self-contained, MIT-licensed, zero-dependency WebGL2 runtime tree-shaken to only the exported shaders.
 export function buildPortableRuntime(
   shaders: Shader[],
@@ -550,7 +620,7 @@ export function buildPortableRuntime(
     const meta = SHADER_PRESETS[kind];
     const layer: ShaderLayer = { kind, colors: meta.colors, speed: meta.speed, scale: meta.scale };
     singlePresetPasses.set(kind, passesOf(layer).map(pass => ({
-      source: stripGlslComments(pass.fragment).replace(/^\s+/gm, '').replace(/\n{2,}/g, '\n').trim(),
+      source: compactGlsl(shakeGlslTopLevel(pass.fragment)),
       downsample: pass.downsample ?? 1,
       feedback: Boolean(pass.feedback),
       controls: meta.controls,
@@ -575,7 +645,7 @@ export function buildPortableRuntime(
     Object.fromEntries([...flatPlans].map(([key, passes]) => [
       key,
       passes.map(p => ({
-        s: p.raw ? p.body : p.body.replace(/^\s+/gm, '').replace(/\n{2,}/g, '\n').trim(),
+        s: p.raw ? p.body : compactGlsl(p.body),
         ...(p.merged ? { m: 1 } : {}),
         ...(p.raw ? { r: 1 } : {}),
         ...(p.downsample !== 1 ? { d: p.downsample } : {}),
@@ -606,9 +676,9 @@ export function buildPortableRuntime(
         .replace(/uniform sampler2D u_depth_map;\nuniform int u_has_depth_map;\nuniform vec4 u_media_rect;\n/, '')
         .replace(/float sampleDepth\(vec2 uv\) \{[\s\S]*?vec3 sampleNormal\(vec2 uv, float strength\) \{[\s\S]*?\n\}\n/, '');
   if (!usesBaseSample) rawPrelude = rawPrelude.replace(/\/\/ The layer below[\s\S]*?vec4 baseSample\(vec2 uv\) \{[\s\S]*?\n\}\n/, '');
-  const preludeJson = JSON.stringify(stripGlslComments(rawPrelude).replace(/^\s+/gm, '').replace(/\n{2,}/g, '\n'));
-  const postludeJson = JSON.stringify(POSTLUDE.replace(/^\s+/gm, '').replace(/\n{2,}/g, '\n'));
-  const vertexJson = JSON.stringify(VERTEX_SOURCE);
+  const preludeJson = JSON.stringify(compactGlsl(rawPrelude));
+  const postludeJson = JSON.stringify(compactGlsl(POSTLUDE));
+  const vertexJson = JSON.stringify(compactGlsl(VERTEX_SOURCE));
   const tokenPattern = SHADER_TOKEN.source;
 
   const code = `/* Chort Portable WebGL2 Shader Runtime — MIT License (zero dependencies) */
@@ -744,16 +814,14 @@ class Runtime {
     this.pDown = e => this.onPtr(e, true, true);
     this.pUp = e => this.onPtr(e, false, false);
     this.mql = typeof matchMedia !== 'undefined' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
-    this.reduced = Boolean(this.mql && this.mql.matches);
+    this.reduced = !!(this.mql && this.mql.matches);
     this.onMotion = e => { this.reduced = e.matches; this.drawAll(); this.loop(); };
   }
   listen() {
     if (this.listening || typeof window === 'undefined') return;
     this.listening = true;
     document.addEventListener('visibilitychange', this.onVis);
-    window.addEventListener('pointermove', this.pMove, { passive: true });
-    window.addEventListener('pointerdown', this.pDown, { passive: true });
-    window.addEventListener('pointerup', this.pUp, { passive: true });
+    for (const [k, fn] of [['pointermove', this.pMove], ['pointerdown', this.pDown], ['pointerup', this.pUp]]) window.addEventListener(k, fn, { passive: true });
     this.mql?.addEventListener?.('change', this.onMotion);
     if (this.themeObs && document.documentElement) {
       this.themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
@@ -764,9 +832,7 @@ class Runtime {
     if (!this.listening || typeof window === 'undefined') return;
     this.listening = false;
     document.removeEventListener('visibilitychange', this.onVis);
-    window.removeEventListener('pointermove', this.pMove);
-    window.removeEventListener('pointerdown', this.pDown);
-    window.removeEventListener('pointerup', this.pUp);
+    for (const [k, fn] of [['pointermove', this.pMove], ['pointerdown', this.pDown], ['pointerup', this.pUp]]) window.removeEventListener(k, fn);
     this.mql?.removeEventListener?.('change', this.onMotion);
     this.themeObs?.disconnect();
   }
@@ -785,7 +851,7 @@ class Runtime {
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-      this.floatFbo = Boolean(gl.getExtension('EXT_color_buffer_float'));
+      this.floatFbo = !!gl.getExtension('EXT_color_buffer_float');
       this.dummyTex = this.mkTex(gl, 1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
       this.gl = gl;
     } catch { this.failed = true; }
@@ -794,16 +860,14 @@ class Runtime {
   mkTex(gl, w, h, inf, fmt, typ, data) {
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
     gl.texImage2D(gl.TEXTURE_2D, 0, inf, w, h, 0, fmt, typ, data);
     return t;
   }
+  delFbo(gl, f) { if (f) { gl.deleteFramebuffer(f.fb); gl.deleteTexture(f.tex); } }
   ensureFbo(gl, cur, w, h) {
     if (cur && cur.w === w && cur.h === h) return cur;
-    if (cur) { gl.deleteFramebuffer(cur.fb); gl.deleteTexture(cur.tex); }
+    this.delFbo(gl, cur);
     const mk = flt => {
       const tex = this.mkTex(gl, w, h, flt ? gl.RGBA16F : gl.RGBA8, gl.RGBA, flt ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
       const fb = gl.createFramebuffer();
@@ -811,7 +875,7 @@ class Runtime {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
       const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      if (!ok) { gl.deleteFramebuffer(fb); gl.deleteTexture(tex); return null; }
+      if (!ok) { this.delFbo(gl, { fb, tex }); return null; }
       return { fb, tex, w, h };
     };
     let out = this.floatFbo ? mk(true) : null;
@@ -898,15 +962,13 @@ class Runtime {
     const syncOverlay = () => {
       if (!isMedia) return;
       const cs = getComputedStyle(el);
-      canvas.style.position = cs.position === 'fixed' ? 'fixed' : 'absolute';
-      canvas.style.left = el.offsetLeft + 'px';
-      canvas.style.top = el.offsetTop + 'px';
-      canvas.style.width = el.offsetWidth + 'px';
-      canvas.style.height = el.offsetHeight + 'px';
-      canvas.style.borderRadius = cs.borderRadius;
-      canvas.style.transform = cs.transform;
-      canvas.style.transformOrigin = cs.transformOrigin;
-      canvas.style.zIndex = cs.zIndex;
+      Object.assign(canvas.style, {
+        position: cs.position === 'fixed' ? 'fixed' : 'absolute',
+        left: el.offsetLeft + 'px', top: el.offsetTop + 'px',
+        width: el.offsetWidth + 'px', height: el.offsetHeight + 'px',
+        borderRadius: cs.borderRadius, transform: cs.transform,
+        transformOrigin: cs.transformOrigin, zIndex: cs.zIndex,
+      });
     };
     const pk = planKeyOf(layers);
     ${hasDepth ? "const dSrc = el.getAttribute('data-depth-src') || '';" : ''}
@@ -962,7 +1024,7 @@ class Runtime {
     if (gl && !gl.isContextLost()) {
       if (entry.mediaTex) gl.deleteTexture(entry.mediaTex);
       if (entry.dTex) gl.deleteTexture(entry.dTex);
-      for (const p of entry.fb.values()) { gl.deleteFramebuffer(p.a.fb); gl.deleteTexture(p.a.tex); gl.deleteFramebuffer(p.b.fb); gl.deleteTexture(p.b.tex); }
+      for (const p of entry.fb.values()) { this.delFbo(gl, p.a); this.delFbo(gl, p.b); }
     }
     entry.canvas.remove();
     if (entry.saved.isMedia) {
@@ -1085,12 +1147,12 @@ class Runtime {
     const media = this.uploadMedia(gl, entry);
     ${hasDepth ? 'const depthTex = this.uploadDepth(gl, entry);' : ''}
     const mFit = media ? fitRect(getComputedStyle(entry.el).objectFit || 'fill', w, h, media.w, media.h) : [0, 0, 1, 1];
-    let curTex = media ? media.tex : null, curW = media ? media.w : w, curH = media ? media.h : h, curM = Boolean(media), curR = mFit;
+    let curTex = media ? media.tex : null, curW = media ? media.w : w, curH = media ? media.h : h, curM = !!media, curR = mFit;
     let origTex = curTex, origM = curM, origR = curR, opaque = !entry.media, finalW = w, finalH = h;
     const now = performance.now() / 1000, click = entry.mouse[3] >= 0 ? Math.max(0, now - entry.mouse[3]) : -1;
     for (let s = 0; s < steps.length; s++) {
       const st = steps[s], last = s === steps.length - 1;
-      const pr = this.prog(gl, wrapFrag(st.s, Boolean(st.r), Boolean(st.m), st.g[0]?.[3]), Boolean(st.r));
+      const pr = this.prog(gl, wrapFrag(st.s, !!st.r, !!st.m, st.g[0]?.[3]), !!st.r);
       if (!pr) return null;
       if (st.l) { origTex = curTex; origM = curM; origR = curR; }
       const ds = st.d || 1, pw = Math.max(1, Math.round(w * ds)), ph = Math.max(1, Math.round(h * ds));
@@ -1100,9 +1162,9 @@ class Runtime {
         const key = String(s);
         fbPair = entry.fb.get(key);
         if (!fbPair || fbPair.a.w !== pw || fbPair.a.h !== ph) {
-          if (fbPair) { gl.deleteFramebuffer(fbPair.a.fb); gl.deleteTexture(fbPair.a.tex); gl.deleteFramebuffer(fbPair.b.fb); gl.deleteTexture(fbPair.b.tex); }
+          if (fbPair) { this.delFbo(gl, fbPair.a); this.delFbo(gl, fbPair.b); }
           const fa = this.ensureFbo(gl, null, pw, ph), fb = fa ? this.ensureFbo(gl, null, pw, ph) : null;
-          if (!fa || !fb) { if (fa) { gl.deleteFramebuffer(fa.fb); gl.deleteTexture(fa.tex); } return null; }
+          if (!fa || !fb) { this.delFbo(gl, fa); return null; }
           fbPair = { a: fa, b: fb, flip: false };
           for (const t of [fbPair.a, fbPair.b]) { gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb); gl.viewport(0, 0, pw, ph); gl.clearColor(0.5, 0.5, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
           entry.fb.set(key, fbPair);
@@ -1142,7 +1204,7 @@ class Runtime {
           const uName = pfx ? 'u_' + pfx + (name[0] === '_' ? 'x' + name : name) : (name.startsWith('u_') ? name : 'u_' + name);
           const loc = u.get(uName);
           if (!loc) continue;
-          const raw = Object.prototype.hasOwnProperty.call(params, name) ? params[name] : def;
+          const raw = ({}).hasOwnProperty.call(params, name) ? params[name] : def;
           if (typ === 'f') gl.uniform1f(loc, typeof raw === 'number' && Number.isFinite(raw) ? Math.min(mx, Math.max(mn, raw)) : def);
           else if (typ === 'b') gl.uniform1i(loc, (typeof raw === 'boolean' ? raw : def) ? 1 : 0);
           else if (typ === 'v') { const pair = Array.isArray(raw) && raw.length === 2 ? raw : def; const cl = (v, fb) => { let n = typeof v === 'number' && Number.isFinite(v) ? v : fb; if (mn !== undefined) n = Math.max(mn, n); if (mx !== undefined) n = Math.min(mx, n); return n; }; gl.uniform2f(loc, cl(pair[0], def[0]), cl(pair[1], def[1])); }
@@ -1165,10 +1227,9 @@ class Runtime {
       i1('u_orig_media', origM ? 1 : 0);
       f4('u_orig_rect', origR[0], origR[1], origR[2], origR[3]);
       ${hasDepth ? 'f4(\'u_media_rect\', mFit[0], mFit[1], mFit[2], mFit[3]);' : ''}
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, curTex || this.dummyTex); i1('u_tex', 0);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, origTex || this.dummyTex); i1('u_orig', 1);
-      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, prevTex); i1('u_prev', 2);
-      ${hasDepth ? "gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, depthTex || this.dummyTex); i1('u_depth_map', 3); i1('u_has_depth_map', depthTex ? 1 : 0);" : ''}
+      const bind = (i, k, t) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t || this.dummyTex); i1(k, i); };
+      bind(0, 'u_tex', curTex); bind(1, 'u_orig', origTex); bind(2, 'u_prev', prevTex);
+      ${hasDepth ? "bind(3, 'u_depth_map', depthTex); i1('u_has_depth_map', depthTex ? 1 : 0);" : ''}
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (last && fbPair) {
         const wr = fbPair.flip ? fbPair.a : fbPair.b;
@@ -1189,7 +1250,7 @@ class Runtime {
     const gl = this.gl;
     for (const e of this.entries.values()) { e.mediaTex = null; e.mKey = ''; e.dTex = null; e.dKey = ''; e.fb.clear(); }
     if (gl && !gl.isContextLost()) {
-      for (const s of this.scratch) { gl.deleteFramebuffer(s.fb); gl.deleteTexture(s.tex); }
+      for (const s of this.scratch) this.delFbo(gl, s);
       if (this.dummyTex) gl.deleteTexture(this.dummyTex);
       if (delProgs) for (const p of this.progs.values()) if (p) gl.deleteProgram(p.p);
     }

@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { Play, Square } from 'lucide-react';
-import { motionLength } from '../../../shared/motion.ts';
+import { boardMotionLengths } from '../../../shared/motion.ts';
 import type { Doc } from '../../../shared/types.ts';
 import { client } from '../store.ts';
 import { Chip } from '../ui/Chip.tsx';
@@ -27,6 +27,15 @@ export function stopMotion(): void {
   set(null);
 }
 
+const motionLengthsByDoc = new WeakMap<Doc, { rev: number; lengths: Map<string, number> }>();
+function boardLengthsFor(doc: Doc, rev: number | undefined): Map<string, number> {
+  const cached = motionLengthsByDoc.get(doc);
+  if (cached && rev !== undefined && cached.rev === rev) return cached.lengths;
+  const lengths = boardMotionLengths(doc);
+  if (rev !== undefined) motionLengthsByDoc.set(doc, { rev, lengths });
+  return lengths;
+}
+
 // Plays to the board's live length, so clearing or shortening its motion mid-play ends it.
 export function playMotion(board: string): void {
   stopMotion();
@@ -35,7 +44,7 @@ export function playMotion(board: string): void {
   const tick = (now: number) => {
     started ||= now;
     const at = (now - started) / 1000, open = client.mirror.file === file ? client.documents.get(file) : undefined;
-    if (open && open.rev !== rev) { rev = open.rev; seconds = motionLength(open.doc, board); }
+    if (open && open.rev !== rev) { rev = open.rev; seconds = boardLengthsFor(open.doc, rev).get(board) ?? 0; }
     if (!open || at >= seconds || !client.mirror.renderer.element(board)) return stopMotion();
     client.mirror.renderer.setMotion(at, board);
     set({ file, board, at });
@@ -55,11 +64,13 @@ export const motionPlayShown = (width: number, covered: boolean, isPlaying: bool
 export function MotionPlay({ doc, id, rect, covered }: { doc: Doc; id: string; rect: { x: number; y: number; width: number }; covered: boolean }) {
   // The doc is patched in place, so its rev is what changes when motion does.
   const rev = client.documents.get(client.mirror.file)?.rev;
-  const seconds = useMemo(() => motionLength(doc, id), [doc, rev, id]);
-  const at = useSyncExternalStore(subscribe, () => playing?.board === id ? label(playing.at) : null);
+  const seconds = useMemo(() => boardLengthsFor(doc, rev).get(id) ?? 0, [doc, rev, id]);
+  const snap = () => playing?.file === client.mirror.file && playing.board === id ? label(playing.at) : null;
+  const at = useSyncExternalStore(subscribe, snap, snap);
   if (!seconds || !motionPlayShown(rect.width, covered, at !== null)) return null;
+  // Placed with standalone `translate` so `:active { scale: 0.97 }` scales in place instead of multiplying the offset.
   return <Chip icon={at === null ? Play : Square} className="motion-play" aria-label={at === null ? `Play motion, ${label(seconds)}` : 'Stop motion'}
-    style={{ transform: `translate(${rect.x + rect.width}px, ${rect.y - 26}px) translateX(-100%)` }}
+    style={{ left: 0, top: 0, translate: `calc(${rect.x + rect.width}px - 100%) ${rect.y - 26}px` }}
     onPointerDown={event => event.stopPropagation()} onClick={() => at === null ? playMotion(id) : stopMotion()}>
     {at ?? label(seconds)}
   </Chip>;

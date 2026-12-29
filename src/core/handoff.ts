@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Doc, Node } from '../shared/types.ts';
-import { mainOf } from '../shared/states.ts';
-import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss } from '../shared/tokens.ts';
+import { isBoundary, mainOf, stateStyles } from '../shared/states.ts';
+import { formatShadcnTokensCss, formatTailwindTokensCss, formatThemeBlocksCss, isSafeTokenDeclaration } from '../shared/tokens.ts';
 import type { Capture } from './export.ts';
 import { unknownNode } from './doc/ops.ts';
 import { buildPortableRuntime, collectSubtreeShaders, PORTABLE_RUNTIME_DTS } from './shader-export.ts';
@@ -29,7 +29,7 @@ export type BatchHandoffInput = {
   readAsset: (path: string) => Promise<Uint8Array | undefined>;
   fontSource?: (family: string) => Promise<string | undefined>;
 };
-type Font = { family: string; weights: string[]; styles: string[]; source?: string };
+export type HandoffFont = { family: string; weights: string[]; styles: string[]; source?: string; faces?: [weight: string, style: string][] };
 export type DocCapturer = (file: string, doc: Doc, nodeId: string, scale?: number, options?: { withThumb?: boolean }) => Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; thumbnail?: Uint8Array; boardThumbnail?: Uint8Array }>;
 
 export async function captureReference(
@@ -98,11 +98,11 @@ export function buildByParent(doc: Doc): Map<string, Node[]> {
 }
 
 export function formatTokensCss(doc: Doc, format?: HandoffFormat): string | undefined {
-  const tokens = Object.entries(doc.tokens);
+  const tokens = Object.entries(doc.tokens).filter(([name, value]) => isSafeTokenDeclaration(name, value));
   if (!tokens.length) return undefined;
   if (format === 'shadcn') return `${formatShadcnTokensCss(tokens, doc.tokenMeta, tokens, doc.themes).css}\n`;
   if (format === 'tailwind') return `${formatTailwindTokensCss(tokens, doc.tokenMeta, tokens, doc.themes).css}\n`;
-  const blocks = [`:root {\n${tokens.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes, undefined, { entries: tokens })];
+  const blocks = [`:root {\n${tokens.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes, undefined, { entries: tokens, included: new Set(tokens.map(([name]) => name)) })];
   return `${blocks.join('\n\n')}\n`;
 }
 
@@ -140,48 +140,70 @@ export async function inspectBoard(
   const themes = new Map<string, string | undefined>();
   for (const node of [...ancestors, ...subtree]) themes.set(node.id, node.theme ?? themes.get(node.parent));
   type Face = { family?: string; weight: string; style: string };
-  const apply = (node: Node, inherited: Face): Face => {
+  const initial: Face = { family: undefined, weight: '400', style: 'normal' };
+  const apply = (node: Node, inherited: Face, styles = node.styles): Face => {
     const face = { ...inherited };
-    for (const [name, raw] of node.styles) {
+    for (const [name, raw] of styles) {
+      if (!/^font(?:-family|-weight|-style)?$/.test(name)) continue;
       const value = resolve(raw, themes.get(node.id)).replace(/\s*!important\s*$/i, '').trim();
-      if (name === 'font-family') face.family = firstFamily(value) ?? face.family;
-      if (name === 'font-weight') face.weight = weightWord[value] ?? value;
-      if (name === 'font-style') face.style = value;
+      const keyword = value.toLowerCase();
+      const reset = keyword === 'initial' ? initial : /^(inherit|unset|revert|revert-layer)$/.test(keyword) ? inherited : undefined;
+      if (name === 'font-family') face.family = reset ? reset.family : firstFamily(value);
+      if (name === 'font-weight') face.weight = reset?.weight ?? weightWord[keyword] ?? value;
+      if (name === 'font-style') face.style = reset?.style ?? keyword;
       if (name === 'font') {
+        if (reset) { Object.assign(face, reset); continue; }
         // shortcut: shorthand split on the size token only; system-font keywords (caption, menu…) are ignored.
         const match = /^(.*?)(?:^|\s)[\d.]+(?:px|em|rem|%|pt)(?:\/\S+)?\s+(.+)$/.exec(value);
         if (!match) continue;
-        face.family = firstFamily(match[2]) ?? face.family;
+        face.family = firstFamily(match[2]);
         face.style = /\b(italic|oblique)\b/.exec(match[1])?.[1] ?? 'normal';
         face.weight = /\b([1-9]00)\b/.exec(match[1])?.[1] ?? weightWord[/\bbold\b/.test(match[1]) ? 'bold' : 'normal'];
       }
     }
     return face;
   };
-  let base: Face = { weight: '400', style: 'normal' };
+  let base = initial;
   for (const node of ancestors) base = apply(node, base);
-  const fonts = new Map<string, Font>();
-  const visit = (node: Node, inherited: Face) => {
-    const face = apply(node, inherited);
-    const declares = (styles: [string, string][]) => styles.some(([name]) => name === 'font' || name.startsWith('font-'));
-    const record = (face: Face) => {
-      if (!face.family) return;
-      const font = fonts.get(face.family) ?? { family: face.family, weights: [], styles: [] };
-      if (!font.weights.includes(face.weight)) font.weights.push(face.weight);
-      if (!font.styles.includes(face.style)) font.styles.push(face.style);
-      fonts.set(face.family, font);
-    };
-    if (node.type === 'text' || declares(node.styles)) record(face);
+  const fonts = new Map<string, HandoffFont>();
+  const declares = (styles: Node['styles']) => styles.some(([name]) => name === 'font' || name.startsWith('font-'));
+  const record = ({ family, weight, style }: Face) => {
+    if (!family) return;
+    const font: HandoffFont = fonts.get(family) ?? { family, weights: [], styles: [] };
+    if (!font.weights.includes(weight)) font.weights.push(weight);
+    if (!font.styles.includes(style)) font.styles.push(style);
+    const faces = font.faces ??= [];
+    if (!faces.some(([w, s]) => w === weight && s === style)) faces.push([weight, style]);
+    fonts.set(family, font);
+  };
+  const visit = (node: Node, inherited: Map<string, Face[]>) => {
+    // A nested component inherits every possible parent face, but controls its own state names.
+    if (inherited.size > 1 && isBoundary(doc.nodes, node)) {
+      const distinct = new Map([...inherited.values()].flat().map(face => [JSON.stringify(face), face]));
+      inherited = new Map([['', [...distinct.values()]]]);
+    }
+    const names = new Set(inherited.keys());
+    for (const [name, pairs] of Object.entries(node.states ?? {})) if (declares(pairs)) names.add(name);
+    const faces = new Map<string, Face[]>();
+    for (const name of names) {
+      const styles = stateStyles(node.styles, node.states, name);
+      faces.set(name, (inherited.get(name) ?? inherited.get('')!).map(face => apply(node, face, styles)));
+    }
+    const all = [...faces.values()].flat();
+    if (node.type === 'text') all.forEach(record);
+    else if (declares(node.styles)) record(all[0]);
     // Rich-text runs carry their own inline style; a family set there needs loading too.
     // shortcut: each run is read against the text node's face, not its enclosing run; fine while runs are not nested with partial font overrides.
     if (node.type === 'text') for (const [, double, single] of (node.text ?? '').matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
       const styles = (double ?? single).replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').split(';').map(part => part.split(':')).filter(pair => pair.length > 1).map(([name, ...value]) => [name.trim().toLowerCase(), value.join(':').trim()] as [string, string]);
-      if (declares(styles)) record(apply({ ...node, styles }, face));
+      if (declares(styles)) for (const face of all) record(apply(node, face, styles));
     }
-    kids(node.id).forEach(child => visit(child, face));
+    kids(node.id).forEach(child => visit(child, faces));
   };
-  visit(root, base);
+  visit(root, new Map([['', [base]]]));
   for (const font of fonts.values()) {
+    // Preserve the compact manifest when the weight and style lists already describe every pair.
+    if (font.faces?.length === font.weights.length * font.styles.length) delete font.faces;
     font.weights.sort();
     let source: string | undefined;
     if (fontCache.has(font.family)) source = fontCache.get(font.family);
@@ -308,7 +330,7 @@ export async function buildBatchHandoff(input: BatchHandoffInput) {
   const assetCache = new Map<string, Uint8Array | undefined>();
   const fontCache = new Map<string, string | undefined>();
   const files: Record<string, string | Uint8Array> = {};
-  const sharedFonts = new Map<string, Font>();
+  const sharedFonts = new Map<string, HandoffFont>();
   const sharedAssets = new Map<string, { path: string; bytes: number; usedBy: string[] }>();
   const batchShaders = input.boards.flatMap(item => collectSubtreeShaders(doc, item.nodeId).map(s => s.shader));
   const batchShaderBundle = batchShaders.length ? buildPortableRuntime(batchShaders) : undefined;

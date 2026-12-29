@@ -12,7 +12,7 @@
 }
 @media (prefers-reduced-motion: reduce) { :root { --fast: 0s; } }
 *, *::before, *::after { box-sizing: border-box; }
-html { background: var(--canvas); -webkit-text-size-adjust: 100%; }
+html { scroll-padding-top: 88px; background: var(--canvas); -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--canvas); color: var(--fg); font: 17px/28px var(--sans); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; display: flex; flex-direction: column; align-items: center; overflow-x: clip; }
 h1, h2, h3 { text-wrap: balance; }
 p { text-wrap: pretty; }
@@ -102,11 +102,11 @@ h1 { margin: 0; font-size: 40px; line-height: 48px; font-weight: 500; letter-spa
 .row:hover svg, .row:focus-visible svg { color: var(--fg); }
 
 /* Closing call: the landing's red card, one row */
-.call { display: flex; align-items: center; gap: 20px; margin-top: 72px; padding: 24px 24px 24px 28px; border-radius: 16px; background: var(--mark); color: var(--on-mark); }
+.call { display: flex; align-items: center; gap: 20px; margin-top: 72px; padding: 24px 24px 24px 28px; border-radius: 16px; background: #B6322D; color: var(--on-mark); }
 .call p { flex: 1; margin: 0; font-size: 26px; line-height: 32px; font-weight: 500; letter-spacing: -0.02em; }
 .call-actions { display: flex; gap: 12px; }
 .call:has(.cta-note) { flex-wrap: wrap; row-gap: 12px; }
-.call .cta-note { flex-basis: 100%; font-size: 13px; line-height: 20px; font-weight: 400; letter-spacing: 0; text-align: right; opacity: .8; } /* the beta note, its own row under the buttons */
+.call .cta-note { flex-basis: 100%; font-size: 13px; line-height: 20px; font-weight: 400; letter-spacing: 0; text-align: right; } /* the beta note, its own row under the buttons */
 .cta { display: flex; align-items: center; gap: 8px; height: 40px; padding-inline: 16px; border-radius: 12px; font-size: 13px; line-height: 20px; }
 .cta-quiet { box-shadow: inset 0 0 0 1px #FFFFFF66; }
 .cta-quiet:hover { background: #FFFFFF1A; }

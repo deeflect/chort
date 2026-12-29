@@ -182,6 +182,49 @@ function resolveColorTokenValue(tokens: Record<string, string>, name: string): s
   return '';
 }
 
+const WILL_CHANGE_FIXED = new Set([
+  'transform', 'perspective', 'filter', 'backdrop-filter', '-webkit-backdrop-filter',
+  'transform-style', 'contain', 'translate', 'rotate', 'scale', 'zoom',
+]);
+
+export type FixedContainingStyle = Partial<Pick<CSSStyleDeclaration,
+  'display' | 'transform' | 'translate' | 'rotate' | 'scale' | 'perspective' |
+  'filter' | 'backdropFilter' | 'contain' | 'willChange' | 'transformStyle' | 'zoom'
+>> & {
+  webkitBackdropFilter?: string;
+  'backdrop-filter'?: string;
+  '-webkit-backdrop-filter'?: string;
+  'transform-style'?: string;
+  'will-change'?: string;
+  getPropertyValue?: (property: string) => string;
+};
+
+export function containsFixed(style: FixedContainingStyle): boolean {
+  const read = (camel: keyof FixedContainingStyle, kebab?: string): string => {
+    const direct = style[camel] ?? (kebab ? style[kebab as keyof FixedContainingStyle] : undefined);
+    if (typeof direct === 'string' || typeof direct === 'number') return String(direct).trim().toLowerCase();
+    return style.getPropertyValue?.(kebab ?? String(camel)).trim().toLowerCase() ?? '';
+  };
+  if (read('display') === 'contents') return false;
+  for (const prop of ['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter'] as const) {
+    const val = read(prop);
+    if (val && val !== 'none') return true;
+  }
+  const backdrop = read('backdropFilter', 'backdrop-filter') || read('webkitBackdropFilter', '-webkit-backdrop-filter');
+  if (backdrop && backdrop !== 'none') return true;
+  if (read('transformStyle', 'transform-style') === 'preserve-3d') return true;
+  const contain = read('contain');
+  if (contain && contain !== 'none' && contain.split(/\s+/).some(token => token === 'paint' || token === 'layout' || token === 'strict' || token === 'content')) return true;
+  const willChange = read('willChange', 'will-change');
+  if (willChange && willChange !== 'auto' && willChange.split(',').some(token => WILL_CHANGE_FIXED.has(token.trim()))) return true;
+  const zoom = read('zoom');
+  if (zoom && zoom !== 'normal') {
+    const factor = zoom.endsWith('%') ? Number(zoom.slice(0, -1)) / 100 : Number(zoom);
+    if (Number.isFinite(factor) && factor > 0 && factor !== 1) return true;
+  }
+  return false;
+}
+
 function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<string, string[]>, only?: string[]): DesignReport {
   const onlySet = only ? new Set(only) : null;
   const issues: DesignIssue[] = [];
@@ -244,16 +287,24 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
     const css = getComputedStyle(element);
     const board = artboard(node);
     const isMedia = node.type === 'image' || node.type === 'video' || node.type === 'svg';
+    let fixed = css.position === 'fixed' && css.display !== 'contents';
     const ancestors: Node[] = [];
     let current = renderer.doc.nodes[node.parent];
     while (current) {
       const currentEl = renderer.element(current.id);
-      const overflow = currentEl ? getComputedStyle(currentEl).overflow : '';
-      // Media cropped inside a clipping ancestor is intentional; stop walking since the clip also prevents artboard escape.
-      if (isMedia && current.id !== board.id && /hidden|clip/.test(overflow)) break;
-      // A scroller brings its content into view, so nothing from it outward bounds the node.
-      if (current.id !== board.id && /scroll|auto/.test(overflow)) break;
-      if (current.id === board.id || /hidden|clip/.test(overflow)) ancestors.push(current);
+      const currentCss = currentEl ? getComputedStyle(currentEl) : null;
+      if (fixed && currentCss && containsFixed(currentCss)) fixed = false;
+      const overflow = currentCss?.overflow ?? '';
+      if (!fixed) {
+        // Media cropped inside a clipping ancestor is intentional; stop walking since the clip also prevents artboard escape.
+        if (isMedia && current.id !== board.id && /hidden|clip/.test(overflow)) break;
+        // A scroller brings its content into view, so nothing from it outward bounds the node.
+        if (current.id !== board.id && /scroll|auto/.test(overflow)) break;
+        if (current.id === board.id || /hidden|clip/.test(overflow)) ancestors.push(current);
+      } else if (current.id === board.id) {
+        ancestors.push(current);
+      }
+      if (currentCss?.position === 'fixed' && currentCss.display !== 'contents') fixed = true;
       current = renderer.doc.nodes[current.parent];
     }
     for (const boundary of ancestors) {

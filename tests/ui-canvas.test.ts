@@ -91,4 +91,33 @@ describe('board labels', () => {
     expect([...coveredLabels([board('lower', 0, 110, 100), board('upper', 0, 0, 100), board('clear', 300, 124, 100), board('beside', 300, 0, 100)])]).toEqual(['lower']);
     expect([...coveredLabels([board('a', 0, 0, 100), board('b', 50, 50, 100)])]).toEqual(['b']);
   });
+
+  it('matches brute-force coveredLabels across dense multi-row, overlapping and negative-coordinate boards', () => {
+    const reference = (boards: { id: string; x: number; y: number; width: number; height: number; label: number }[]) => {
+      const kept: typeof boards = [], hidden = new Set<string>();
+      for (const box of boards) {
+        const across = (x: number, width: number) => box.x < x + width && x < box.x + box.label;
+        if (boards.some(other => other !== box && across(other.x, other.width) && box.y - 24 < other.y + other.height && other.y < box.y - 4)
+          || kept.some(other => across(other.x, other.label) && Math.abs(box.y - other.y) < 20)) hidden.add(box.id);
+        else kept.push(box);
+      }
+      return hidden;
+    };
+    let seed = 0x12345678;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    for (let trial = 0; trial < 30; trial++) {
+      const boards = Array.from({ length: 80 }, (_, i) => ({
+        id: `b${i}`,
+        x: Math.round((rand() - 0.3) * 600),
+        y: Math.round((rand() - 0.3) * 200),
+        width: Math.round(rand() * 180),
+        height: Math.round(rand() * 140),
+        label: Math.round(rand() * 160),
+      }));
+      expect([...coveredLabels(boards)]).toEqual([...reference(boards)]);
+    }
+  });
 });

@@ -74,9 +74,10 @@ export const KNOWN_API_METHODS = [
   'files.list', 'files.create', 'files.importFrom', 'files.importPaper', 'files.move', 'files.rename', 'files.duplicate', 'files.archive', 'files.reveal', 'files.unsaved', 'files.export',
   'folders.list', 'folders.create', 'folders.delete', 'agents.list', 'agents.connect', 'history.list', 'history.diff',
   'tokens.importCss', 'tokens.get', 'icons.list', 'fonts.list', 'fonts.info',
-  'nodes.check', 'nodes.import', 'nodes.snapshot', 'export', 'export.handoff',
+  'nodes.check', 'nodes.import', 'nodes.snapshot', 'screens.sync', 'export', 'export.handoff',
   'comments.list', 'depth.status', 'depth.prepare', 'depth.save',
-  'code/create', 'code/boards', 'code/capture', 'code/check', 'code/comments', 'code/resolve',
+  'code/create', 'code/open', 'code/start', 'code/status', 'code/stop', 'code/restart', 'code/layout', 'code/boards', 'code/capture', 'code/check', 'code/comments', 'code/comment', 'code/reply', 'code/delete-comment', 'code/resolve',
+  'code/anchors', 'code/selection', 'code/props', 'code/prop', 'code/style', 'code/text', 'code/tokens', 'code/token', 'code/drift', 'code/origin', 'code/impact', 'code/compare', 'code/to-canvas', 'code/handoff', 'code/promote', 'code/promote-preview',
   'code/setup-inspect', 'code/setup-open', 'code/setup-packages', 'code/link', 'code/trust', 'code/project-mode', 'code/preview', 'code/finish',
   'unknown',
 ] as const;
@@ -84,14 +85,14 @@ export const KNOWN_API_METHODS = [
 export const KNOWN_MCP_TOOLS = [
   'open_file', 'get_basic_info', 'get_tree_summary', 'get_node_info', 'get_computed_styles', 'get_children', 'get_selection',
   'find_nodes', 'get_screenshot', 'get_jsx', 'get_guide', 'get_font_family_info', 'get_tokens', 'get_fill_image',
-  'create_artboard', 'write_html', 'update_styles', 'set_text_content', 'set_image', 'set_shader', 'set_motion',
+  'create_artboard', 'write_html', 'update_styles', 'set_text_content', 'set_image', 'set_shader', 'set_motion', 'sync_screens',
   'duplicate_nodes', 'move_nodes', 'delete_nodes', 'archive_nodes', 'rename_nodes', 'set_tokens', 'import_tokens', 'check_design',
   'export', 'export_handoff', 'set_notes', 'import_paper', 'snapshot_url', 'compare_url',
   'list_comment_threads', 'get_comment_thread', 'set_comment_thread_status',
   'create_component', 'create_instance', 'detach_instance', 'manage_states',
   'create_page', 'update_pages', 'arrange_pages', 'list_resources', 'manage_resources',
   'list_checkpoints', 'restore_checkpoint', 'search_icons', 'finish_working_on_nodes', 'report_issue',
-  'code_project:boards', 'code_project:capture', 'code_project:screenshot', 'code_project:check', 'code_project:comments', 'code_project:resolve', 'code_project:create', 'code_project:preview', 'code_project:finish',
+  'code_project:boards', 'code_project:selection', 'code_project:capture', 'code_project:screenshot', 'code_project:check', 'code_project:comments', 'code_project:resolve', 'code_project:create', 'code_project:preview', 'code_project:finish',
   'list_boards', 'capture_board', 'check_board', 'list_comments', 'resolve_comment', 'finish_code',
   'unknown',
 ] as const;
@@ -285,10 +286,12 @@ export function classifyErrorKind(error: unknown): TelemetryErrorKind {
     if (typeof code === 'string' && ERROR_KIND_SET.has(code)) return code as TelemetryErrorKind;
     if (typeof error.name === 'string' && error.name !== 'Error' && ERROR_KIND_SET.has(error.name)) return error.name as TelemetryErrorKind;
     const msg = typeof error.message === 'string' ? error.message : '';
-    if (msg.startsWith('External edit conflicts')) return 'ConflictError';
-    if (msg.includes('Trust this Code project') || msg.includes('click Trust')) return 'TrustError';
-    if (msg.startsWith('Unknown node') || msg.startsWith('Unknown file')) return 'NotFoundError';
+    if (/^(?:External edit conflicts|Write conflict:|Stale write:|Document revision conflict:|Manifest changed|Project changed)/.test(msg)) return 'ConflictError';
+    if (msg.includes('Trust this Code project') || msg.includes('click Trust') || msg.includes('Link the trusted repo checkout first')) return 'TrustError';
+    if (/^(?:Unknown (?:node|file|page|board|state|comment thread|tool)\b|File not loaded:)/.test(msg)) return 'NotFoundError';
     if (msg.includes('timed out') || msg.includes('Timeout')) return 'TimeoutError';
+    if (msg.includes('did not run: its arguments do not match.') || /^(?:Invalid request:|Expected |Not a text node:|Not an image or video node:|Provide |GLSL compile failed)/.test(msg)) return 'ValidationError';
+    if (error.name === 'ProtocolError' || error.name === 'TargetCloseError' || /(?:Session closed|Target closed|Execution context was destroyed|Chrome not found|Worker unavailable|Node has no rendered box)/.test(msg)) return 'BrowserError';
     return 'Error';
   }
   return 'other';

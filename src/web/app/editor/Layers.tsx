@@ -128,12 +128,18 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
   const start = virtual ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN) : 0;
   const end = virtual ? Math.min(rows.length, Math.ceil((scrollTop + viewHeight) / ROW_HEIGHT) + OVERSCAN) : rows.length;
   const visible = virtual ? rows.slice(start, end) : rows;
-  const anySelected = visible.some(row => selection.includes(row.node.id));
-  const own = useDots(turn), touched = turns.length > 1 ? Object.assign({}, ...turns.map(({ touched }) => touched), own) as Turn['touched'] : own;
+  const selectionKey = selection.join('\0');
+  const selectionSet = useMemo(() => new Set(selection), [selectionKey]);
+  const anySelected = visible.some(row => selectionSet.has(row.node.id));
+  const own = useDots(turn), rawTouched = turns.length > 1 ? Object.assign({}, ...turns.map(({ touched }) => touched), own) as Turn['touched'] : own;
+  const touchedKey = Object.keys(rawTouched).filter(id => rawTouched[id]).join('\0');
+  const touched = useMemo(() => rawTouched, [touchedKey]);
   // What a call names glows at least 600 ms (stepMarks), on the row that is open to show it, as the dots do.
   const calls = useTurnMarks(turns, 'targets');
-  const named = Object.fromEntries(calls.shown.map(id => [id, '*' as const])), glows = dotRows(doc, page, named, expanded, kids);
-  const dots = useMemo(() => dotRows(doc, page, touched, expanded, kids), [doc, page, touched, expanded, kids]);
+  const shownKey = calls.shown.join('\0');
+  const named = useMemo(() => Object.fromEntries(calls.shown.map(id => [id, '*' as const])), [shownKey]);
+  const glows = useMemo(() => shownKey ? dotRows(doc, page, named, expanded, kids) : new Set<string>(), [doc, rev, page, shownKey, named, expanded, kids]);
+  const dots = useMemo(() => touchedKey ? dotRows(doc, page, touched, expanded, kids) : new Set<string>(), [doc, rev, page, touchedKey, touched, expanded, kids]);
 
   useEffect(() => {
     const el = list.current;
@@ -154,7 +160,7 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
   useEffect(() => {
     if (!selection.length && !renaming) return;
     if (virtual && list.current) {
-      const idx = rows.findIndex(row => renaming ? row.node.id === renaming : selection.includes(row.node.id));
+      const idx = rows.findIndex(row => renaming ? row.node.id === renaming : selectionSet.has(row.node.id));
       if (idx < 0) return;
       const top = idx * ROW_HEIGHT, height = list.current.clientHeight || viewHeight;
       if (top < list.current.scrollTop) { list.current.scrollTop = top; setScrollTop(top); }
@@ -186,7 +192,7 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
     cancelDrag.current?.();
     const originFile = getUi().active;
     const originPage = page;
-    const ids = selection.includes(id) ? selection : [id];
+    const ids = selectionSet.has(id) ? selection : [id];
     const startY = event.clientY;
     let target: Drop | null = null, dragging = false;
     dragged.current = false;
@@ -240,7 +246,7 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
     else if (event.key === 'ArrowLeft') { const parent = rows.findIndex(item => item.node.id === row.node.parent); if (parent < 0) return; focus(parent); }
     else if (event.key === 'Enter' || event.key === ' ') select([row.node.id]);
     else if (event.key === 'F2') setRenaming(row.node.id);
-    else if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) { select(selection.includes(row.node.id) ? selection : [row.node.id]); setMenu((event.currentTarget as HTMLElement).getBoundingClientRect()); }
+    else if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) { select(selectionSet.has(row.node.id) ? selection : [row.node.id]); setMenu((event.currentTarget as HTMLElement).getBoundingClientRect()); }
     else return;
     event.preventDefault();
     event.stopPropagation();
@@ -301,7 +307,7 @@ export function Layers({ project, doc, rev, page, selection, turn, turns = liveT
       const writing = glows.has(node.id) ? touchedWithin(doc, named, [node.id]) : [];
       const caller = calls.by.get(writing.find(id => !calls.leaving.includes(id)) ?? writing[0]);
       const indicator = drop && drop.index === index && !drop.inside ? ' drop-before' : drop && drop.index === index + 1 && !drop.inside && !(rows[index + 1]) ? ' drop-after' : '';
-      const selected = selection.includes(node.id);
+      const selected = selectionSet.has(node.id);
       // Tab must always enter the tree: when no rendered row is selected the first rendered one takes the stop.
       const focusable = selected || (!anySelected && offset === 0);
       return <Row key={node.id} project={project} twin={twins.get(node.id)} doc={doc} rev={rev} node={node} index={index} depth={row.depth} hasChildren={row.hasChildren} expanded={row.expanded}

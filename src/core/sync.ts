@@ -140,7 +140,7 @@ function extractTokenBodies(css: string): { body: string; theme: string | null }
   return bodies;
 }
 
-export function parseCssTokens(css: string): ParseCssTokensResult {
+export function parseCssTokens(css: string, { baseOnly = false } = {}): ParseCssTokensResult {
   const warnings: string[] = [];
   const cleaned = stripCssComments(css);
   const bodies = extractTokenBodies(cleaned);
@@ -155,6 +155,7 @@ export function parseCssTokens(css: string): ParseCssTokensResult {
   const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
 
   for (const { body, theme } of bodies) {
+    if (baseOnly && theme) continue;
     for (const rawDecl of splitDeclarations(body)) {
       const decl = rawDecl.trim();
       if (!decl || !decl.startsWith('--')) continue;

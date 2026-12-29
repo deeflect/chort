@@ -1,6 +1,7 @@
 import { flows, isAstroSystemComponent, projectLinks, projectPages, sharedElements, type ProjectIndex } from '../../shared/project-nav.ts';
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { FileInfo } from '../../shared/types.ts';
 import { manifestSchema } from '../../shared/code.ts';
 import { readManifest } from '../code/manifest.ts';
@@ -119,6 +120,27 @@ export function createFiles(deps: Deps) {
   }
   // Exact paths win for legacy documents left in place, including conflicting or unsafe entries.
   async function resolveFileId(file: string) {
+    let normalized = file;
+    if (normalized.startsWith('~/') || normalized === '~') {
+      normalized = join(homedir(), normalized.slice(1));
+    }
+    if (isAbsolute(normalized)) {
+      const absRoot = await realpath(root).catch(() => root);
+      const candidate = resolve(normalized);
+      const candidateReal = await realpath(candidate).catch(() => candidate);
+      outer: for (const base of new Set([root, absRoot])) {
+        for (const target of new Set([candidate, candidateReal])) {
+          if (target.startsWith(`${base}${sep}`)) {
+            const rel = relative(base, target).split(sep).join('/');
+            if (isDocumentPath(rel) && validPath(stripDocumentSuffix(rel))) {
+              normalized = rel;
+              break outer;
+            }
+          }
+        }
+      }
+    }
+    file = normalized;
     const aliases = deps.state.get().legacyFiles;
     if (!file.endsWith(LEGACY_DOCUMENT_SUFFIX) || !aliases) return file;
     const from = path(file), requested = stripDocumentSuffix(file) + DOCUMENT_SUFFIX;

@@ -1,5 +1,5 @@
 /* Motion (beta): play on a board, the inspector section and its preset menu. */
-.motion-play { pointer-events: auto; }
+.motion-play { pointer-events: auto; font-variant-numeric: tabular-nums; }
 .motion-play svg { fill: currentColor; }
 .motion-play + .artboard-label { padding-right: calc(var(--container-header) + var(--spacing-4)); } /* the name ends before play */
 .ins-beta { margin-left: var(--space-compact); color: var(--color-fg-3); }

@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { sanitizeSvgBytes } from './assets.ts';
 import { localIconLibrary, type IconStyle } from './icon-library.ts';
 import { workspaceMetadataDir } from './workspace/metadata.ts';
 
@@ -33,12 +34,6 @@ async function readLimited(response: Response, max = MAX_RESPONSE_BYTES): Promis
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function sanitizeBody(body: string): string {
-  return body
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-}
-
 function buildSvg(entry: IconEntry, size?: number): string {
   const left = entry.left ?? 0;
   const top = entry.top ?? 0;
@@ -46,7 +41,8 @@ function buildSvg(entry: IconEntry, size?: number): string {
   const h = entry.height || 24;
   const outW = size ?? w;
   const outH = size ? Math.round((size * h) / w) : h;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${left} ${top} ${w} ${h}" width="${outW}" height="${outH}">${sanitizeBody(entry.body)}</svg>`;
+  // Remote Iconify bodies are third-party markup; the same sanitizer as uploaded SVG files.
+  return Buffer.from(sanitizeSvgBytes(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${left} ${top} ${w} ${h}" width="${outW}" height="${outH}">${entry.body}</svg>`))).toString('utf8');
 }
 
 export function createIcons({ root, metadata = workspaceMetadataDir(root), fetch: request = globalThis.fetch }: {
@@ -153,7 +149,7 @@ export function createIcons({ root, metadata = workspaceMetadataDir(root), fetch
     const prefix = args.prefix?.trim().toLowerCase();
     if (prefix && !PREFIX_RE.test(prefix)) throw Error(`Invalid icon prefix: ${args.prefix}`);
     if (args.icons?.length) {
-      const list = [...new Set(args.icons.map(s => s.trim().toLowerCase()))].slice(0, 20);
+      const list = [...new Set(args.icons.map(s => s.trim().toLowerCase()))].slice(0, 60);
       const results = new Map<string, IconResult>();
       const remote: string[] = [];
       for (const id of list) {

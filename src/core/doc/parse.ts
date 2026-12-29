@@ -6,7 +6,7 @@ import { controlUniformName, MAX_SHADER_CONTROLS, MAX_SHADER_FRAGMENT_CHARS, MAX
 import { isMotionList, MAX_MOTION_SECONDS, MAX_MOTIONS, MIN_MOTION_SECONDS, MOTION_EASES, MOTION_EFFECTS } from '../../shared/motion.ts';
 import type { Motion, MotionEase, MotionEffect, Shader, ShaderControl, ShaderLayer } from '../../shared/types.ts';
 import { stateName } from '../../shared/states.ts';
-import { themeName } from '../../shared/tokens.ts';
+import { isSafeTokenValue, themeName, TOKEN_NAME } from '../../shared/tokens.ts';
 
 const id = z.string().min(1).max(100);
 const ids = z.array(id).min(1).max(10_000);
@@ -73,7 +73,8 @@ const guides = z.array(z.object({ axis: z.enum(['x', 'y']), at: z.number().int()
 const grids = z.array(z.union([z.object({ kind: z.enum(['columns', 'rows']), count: z.number().int().min(1).max(1000), gutter: px, margin: px }).strict(), z.object({ kind: z.literal('grid'), size: z.number().int().min(1).max(10_000) }).strict()])).max(20);
 const state = z.string().refine(stateName, 'State names are lowercase letters, digits and dashes, start with a letter, at most 32 characters, and not "default"');
 const theme = z.string().refine(themeName, 'Theme names are lowercase letters, digits and dashes, start with a letter, at most 32 characters, and not "default"');
-const tokenName = z.string().regex(/^--[a-zA-Z0-9_-]+$/);
+const tokenName = z.string().regex(TOKEN_NAME);
+const tokenValue = z.string().refine(isSafeTokenValue, 'Invalid token declaration');
 const states = z.record(state, styles);
 type InputNode = { type: 'frame' | 'text' | 'svg' | 'image' | 'video'; name: string; styles: [string, string][]; off?: [string, string, number?][]; id?: string; tag?: string; text?: string; svg?: string; src?: string; depthSrc?: string; alt?: string; inputType?: string; placeholder?: string; video?: z.infer<typeof video>; shader?: z.infer<typeof shader>; motion?: Motion[]; guides?: z.infer<typeof guides>; grids?: z.infer<typeof grids>; source?: string; over?: string[]; states?: Record<string, [string, string][]>; state?: string; theme?: string; layoutSet?: string; children?: InputNode[] };
 const node: z.ZodType<InputNode> = z.lazy(() => z.object({ type: z.enum(['frame', 'text', 'svg', 'image', 'video']), name: z.string(), styles, off: disabled.optional(), id: id.optional(), tag: z.string().optional(), text: z.string().optional(), svg: z.string().optional(), src: z.string().optional(), depthSrc: z.string().regex(ASSET_PATH).optional(), alt: z.string().optional(), inputType: z.string().optional(), placeholder: z.string().optional(), video: video.optional(), shader: shader.optional(), motion: motion.optional(), guides: guides.min(1).optional(), grids: grids.min(1).optional(), source: id.optional(), over: z.array(z.string().min(1).max(200)).optional(), states: states.optional(), state: state.optional(), theme: theme.optional(), layoutSet: z.uuid().optional(), children: z.array(node).optional() }).strict()
@@ -103,7 +104,7 @@ const schemas = {
   editStates: z.object({ id, add: z.array(state).max(100).optional(), remove: z.array(state).max(100).optional() }).strict(),
   pickState: z.object({ ids, state: state.nullable() }).strict(),
   resetOverrides: z.object({ id, keys: z.array(z.string().min(1).max(200)).min(1).optional(), deep: z.boolean().optional() }).strict(),
-  setTokens: z.object({ createOnly: z.boolean().optional(), set: z.record(z.string(), z.string()).optional(), remove: z.array(z.string()).optional(), rename: z.record(z.string(), tokenName).optional(), meta: z.record(z.string(), z.object({ type: z.string().optional(), description: z.string().optional() })).optional(), themes: z.record(theme, z.record(z.string(), z.string().nullable()).nullable()).optional() }).strict(),
+  setTokens: z.object({ createOnly: z.boolean().optional(), set: z.record(tokenName, tokenValue).optional(), remove: z.array(z.string()).optional(), rename: z.record(z.string(), tokenName).optional(), meta: z.record(z.string(), z.object({ type: z.string().optional(), description: z.string().optional() })).optional(), themes: z.record(theme, z.record(tokenName, tokenValue.nullable()).nullable()).optional() }).strict(),
   setTheme: z.object({ ids, theme: theme.nullable() }).strict(),
   addPage: z.object({ name: z.string().min(1), background: z.string().optional(), icon: z.string().optional() }).strict(),
   updatePage: z.object({ id, name: z.string().min(1).optional(), background: z.string().optional(), icon: z.string().nullable().optional() }).strict(),

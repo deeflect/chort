@@ -123,10 +123,12 @@ export function createTelemetry(options: TelemetryOptions) {
   const lockedByEnv = isTelemetryEnvDisabled(env);
   const forcedOn = (env.CHORT_TELEMETRY ?? '').trim() === '1';
   const isTest = Boolean(env.VITEST) || env.NODE_ENV === 'test';
+  // Under a test runner, never hit the default production telemetry URL even if a test overrides `env: {}`.
+  const blockedProdInTest = (Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test') && !explicitUrl && !options.fetch;
   const packaged = options.packaged ?? env.CHORT_TELEMETRY_PACKAGED === '1';
   const hasExplicitConfig = Boolean(options.configPath || env.CHORT_TELEMETRY_CONFIG);
   // Only packaged production builds (or explicit test/dev overrides) touch production telemetry or send over the network.
-  const transportAllowed = !lockedByEnv && (Boolean(explicitUrl) || forcedOn || (!isTest && options.dev === false && packaged));
+  const transportAllowed = !lockedByEnv && !blockedProdInTest && (Boolean(explicitUrl) || forcedOn || (!isTest && options.dev === false && packaged));
   const diskAllowed = hasExplicitConfig || (!isTest && (packaged || forcedOn || Boolean(explicitUrl)));
 
   const system = normalizeSystem(options.system);
@@ -138,6 +140,7 @@ export function createTelemetry(options: TelemetryOptions) {
   let queue: TelemetryEvent[] = [];
   const mcpBuckets = new Map<string, McpBucket>();
   const seenSessionFeatures = new Set<string>();
+  const seenSessionOpens = new Set<string>();
   let errorEventsSent = 0;
   let apiCalls = 0;
   let mcpCalls = 0;
@@ -159,6 +162,7 @@ export function createTelemetry(options: TelemetryOptions) {
     queue = [];
     mcpBuckets.clear();
     seenSessionFeatures.clear();
+    seenSessionOpens.clear();
     errorEventsSent = 0;
     apiCalls = 0;
     mcpCalls = 0;
@@ -338,6 +342,13 @@ export function createTelemetry(options: TelemetryOptions) {
       if (!isActive() || closed || seenSessionFeatures.has(feature)) return;
       seenSessionFeatures.add(feature);
       this.track('feature_used', { feature });
+    },
+    trackFileOpenedOnce(file: string, kind: 'draft' | 'code', by: 'editor' | 'agent') {
+      if (!isActive() || closed) return;
+      const key = `${file}\0${by}`;
+      if (seenSessionOpens.has(key)) return;
+      if (seenSessionOpens.size < 1_000) seenSessionOpens.add(key);
+      this.track('file_opened', { kind, by });
     },
     recordApiCall() { if (isActive() && !closed) apiCalls++; },
     recordCommit() { if (isActive() && !closed) docCommits++; },
